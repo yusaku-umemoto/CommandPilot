@@ -58,7 +58,8 @@ The apps are not signed with a certificate your OS trusts, nor notarized, so you
 ### macOS
 
 1. Open the dmg and move `CommandPilot.app` to **`/Applications`** (or `~/Applications`) before opening it. Inside the dmg, App Translocation can keep it from finding other Pilot series apps.
-2. If macOS blocks it, right-click the app → **Open**, or choose **Open Anyway** in System Settings → Privacy & Security.
+2. The first time you open it, macOS blocks it, because CommandPilot is not notarized by Apple. Choose **Done** (not **Move to Trash**), then open System Settings → **Privacy & Security**, scroll down, and choose **Open Anyway** next to CommandPilot.
+   - On macOS 14 or earlier, you can also right-click the app → **Open**. This no longer works on macOS 15 and later.
 3. When the Keychain asks, choose **Always Allow** so it does not ask again (device passwords and API keys are stored there). The microphone is requested only for voice input.
 
 The bundle identifier is `io.github.yusaku-umemoto.commandpilot`.
