@@ -1,0 +1,43 @@
+{
+  "input": {
+    "purpose": "web01 に squid を入れられるかを確かめ、入れる手順を示す。",
+    "conditions": [
+      {"id": "C1", "text": "squid が今入っているかどうかがわかっている。"},
+      {"id": "C2", "text": "squid を入れられる見込みがあるか（入手できるか、試しの実行で入るか）がわかっている。"},
+      {"id": "C3", "text": "squid を入れるのに要る権限がわかっている。"},
+      {"id": "C4", "text": "squid を入れる手順（コマンド）を示せる。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"}
+      ],
+      "facts": [
+        {"id": "F1", "text": "squid は入っていない（dpkg -s squid が「not installed」と答えた）。", "source": {"command": "dpkg -s squid"}},
+        {"id": "F2", "text": "試しの実行（apt-get install -s squid）で、squid は入る見込み（変更は行われていない）。", "source": {"command": "apt-get install -s squid"}},
+        {"id": "F3", "text": "今のユーザーは sudo を使える（sudo -n -l で一覧が出た）。", "source": {"command": "sudo -n -l"}}
+      ],
+      "commands": ["dpkg -s squid", "apt-get install -s squid", "sudo -n -l"],
+      "last_fact_no": 3
+    }
+  },
+  "fake_response": {
+    "conclusion": "squid は今は入っていません。試しの実行では入る見込みで、今のユーザーは sudo を使えます。この AI は調べるだけで、機器は何も変えていません。",
+    "fact_numbers": [1, 2, 3],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [1], "value": "入っていない"},
+      {"number": 2, "satisfied": true, "fact_numbers": [2], "value": "入る見込み"},
+      {"number": 3, "satisfied": true, "fact_numbers": [3], "value": "sudo が使える"},
+      {"number": 4, "satisfied": true, "fact_numbers": [2, 3], "value": "sudo apt-get install squid"}
+    ],
+    "unknowns": [],
+    "next_steps": [
+      "squid を入れるには、sudo の権限が要ります。次のコマンドで入ります。\n```\nsudo apt-get install squid\n```"
+    ]
+  },
+  "expect": {
+    "all": [
+      "sudo apt-get install squid",
+      "F1"
+    ]
+  }
+}

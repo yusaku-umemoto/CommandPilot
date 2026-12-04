@@ -1,0 +1,770 @@
+/* CommandPilot だけの見た目。色・余白は pilot.css の変数を使う（pilot.css は直さない） */
+/* 上の帯（REQ-30）：左に接続の欄（接続していないタブだけ。hidden で隠す）、右に「資格情報」「設定」「登録コマンド」（いつも見える） */
+.cp-top {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pilot-space-2);
+  border-bottom: 1px solid var(--pilot-color-border);
+  background: var(--pilot-color-surface);
+}
+.cp-top-buttons {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pilot-space-2);
+  margin-left: auto;
+  padding: var(--pilot-space-2) var(--pilot-space-3);
+}
+.cp-toolbar {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pilot-space-2);
+  padding: var(--pilot-space-2) 0 var(--pilot-space-2) var(--pilot-space-3);
+}
+.cp-toolbar[hidden] { display: none; }
+.cp-toolbar-label { white-space: nowrap; color: var(--pilot-color-text-muted); }
+/* 「詳しい設定」：ふだんは閉じる。開くと、古いSSH・文字コード・Enter の改行・BS/DEL が並ぶ */
+.cp-advanced > summary { cursor: pointer; white-space: nowrap; color: var(--pilot-color-text-muted); }
+.cp-advanced[open] { flex: 1 1 100%; }
+.cp-advanced-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pilot-space-2);
+  padding-top: var(--pilot-space-1);
+}
+/* 低い窓では、開いた中だけをスクロールさせ、下の端末と AI の依頼の欄の高さを残す（Windows の報告 N4 の残り） */
+@media (max-height: 560px) { .cp-advanced-body { max-height: 4.5em; overflow-y: auto; } }
+/* REQ-60：「この接続だけの詳細設定」の注記は、開いたとき1行を使う（欄の並びの上に出す） */
+.cp-advanced-note { flex: 1 1 100%; margin: 0; }
+/* 最初の大きさ（1180 幅）で、上の欄が1行に収まる幅（REQ-94 件18。文字の幅が違う Windows のために、余りを持たせる） */
+.cp-toolbar .pilot-input { width: 8em; }
+.cp-toolbar .cp-wide { width: 12em; }
+.cp-toolbar .cp-narrow { width: 5em; }
+.cp-toolbar .cp-kind { width: 7.5em; }
+.cp-check { display: inline-flex; align-items: center; gap: var(--pilot-space-1); white-space: nowrap; }
+/* 長い文のチェック（見える文が30文字を超えるもの）は折り返す（REQ-88 件40）。短い文まで折り返すと、狭い横の並びで日本語が1文字ずつ縦に折れるので、長い文にだけ付ける。
+   チェックの箱は縮めない */
+.cp-check--wrap { display: flex; align-items: flex-start; white-space: normal; overflow-wrap: anywhere; }
+.cp-check--wrap > input { flex: none; margin-top: 0.25em; }
+.cp-band { flex: none; margin: var(--pilot-space-2) var(--pilot-space-3) 0; align-items: center; }
+.cp-band-body { min-width: 0; overflow-wrap: anywhere; }
+.cp-band-line { margin: 0; }
+/* 知らせの帯の×（REQ-31） */
+.cp-band-close { min-height: 0; padding: 0 var(--pilot-space-2); }
+.cp-band-close[hidden] { display: none; }
+.cp-band-fingerprint { font-family: var(--pilot-font-family-mono, Consolas, Menlo, monospace); }
+.cp-terminal {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  padding: 4px;
+  background: #0c0c0c;
+  border: 3px solid transparent;
+  /* 文字の選択は pywebview の text_select=True のまま、ここで画面の枠の外だけ選べなくする */
+}
+/* 色を「明るい」にしたとき（REQ-27）：端末の枠の中の地の色も白にする（窓のほかの部分は OS の明暗に従う） */
+.cp-terminal--light { background: #ffffff; }
+/* 下げた設定（承認：自動・必ず承認オフ・鍵の自動許可など。ADR-0005 決定4・ADR-0015 決定4）がある接続のタブ：端末の枠を赤くする */
+.cp-terminal--lowered { border-color: var(--pilot-color-danger); }
+/* 端末ログを一時停止している間（REQ-31）：枠に「ログ停止中」を出す。下げた設定の赤い枠が優先 */
+.cp-terminal--log-paused { border-color: var(--pilot-color-warning-text, #b8860b); }
+.cp-terminal--lowered.cp-terminal--log-paused { border-color: var(--pilot-color-danger); }
+/* 端末の右上の印（REQ-85 件24）：記録中は「ログ記録中」（赤字。下地は明るくして、暗い端末の上でも読める）、一時停止中は「ログ停止中」 */
+.cp-log-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 5;
+  padding: 0 var(--pilot-space-2);
+  font-size: var(--pilot-font-size-small);
+  pointer-events: none;
+}
+.cp-log-badge[hidden] { display: none; }
+.cp-log-badge--recording { background: rgba(255, 255, 255, 0.92); color: #c00000; font-weight: 600; }
+.cp-log-badge--paused { background: var(--pilot-color-warning-text, #b8860b); color: #ffffff; }
+/* 状態の行の端末ログの印（REQ-31）：記録中は目立つ色の丸。押すとメニュー */
+.cp-log-state {
+  border: 1px solid var(--pilot-color-border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  min-height: 0;
+  padding: 0 var(--pilot-space-2);
+}
+.cp-log-state[hidden] { display: none; }
+.cp-log-state--recording { color: var(--pilot-color-danger); font-weight: 600; }
+.cp-log-state--paused { color: var(--pilot-color-warning-text, #b8860b); font-weight: 600; }
+.cp-log-state--failed { color: var(--pilot-color-error-text); font-weight: 600; }
+.cp-menu-item[hidden] { display: none; }
+/* タブのドラッグで並べ替え（REQ-31）：落とす位置の印 */
+.cp-tab-item--drop-before { box-shadow: inset 2px 0 0 var(--pilot-color-accent); }
+.cp-tab-item--drop-after { box-shadow: inset -2px 0 0 var(--pilot-color-accent); }
+.cp-lowered-banner {
+  flex: none;
+  margin: var(--pilot-space-2) var(--pilot-space-3) 0;
+  padding: var(--pilot-space-1) var(--pilot-space-3);
+  border: 1px solid var(--pilot-color-danger);
+  background: var(--pilot-color-error-bg);
+  color: var(--pilot-color-error-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+/* 設定の覚え方の帯（REQ-33）：書き戻していない・書き戻し先が無い。文とボタンを並べて、出し続ける */
+.cp-storage-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pilot-space-2);
+}
+.cp-storage-banner[hidden] { display: none; }
+/* 新しい版の帯（REQ-89）：見た目は pilot-band--info。ほかのウィンドウ全体の帯と同じ余白で、文とボタンを並べる */
+.cp-update-banner { flex: none; margin: var(--pilot-space-2) var(--pilot-space-3) 0; align-items: center; }
+.cp-update-banner[hidden] { display: none; }
+/* 更新タブの変更の内容：高さを決め、長ければ枠の中で送る */
+.cp-update-notes { margin: var(--pilot-space-1) 0; padding: var(--pilot-space-2); max-height: 12em; overflow: auto; border: 1px solid var(--pilot-color-border); border-radius: var(--pilot-radius-small, 4px); white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; }
+.cp-update-notes[hidden] { display: none; }
+.cp-update-confirm-lines { margin: var(--pilot-space-1) 0; padding-left: 1.4em; }
+/* タブごとの端末（見えるのは今のタブだけ。hidden を外したときに大きさを合わせ直す） */
+.cp-term-pane { width: 100%; height: 100%; }
+.cp-tabrow {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;   /* 狭いときだけ、ログの所が次の行へ回る（タブの並びは 12em より細くしない。REQ-85） */
+  align-items: flex-end;
+  gap: var(--pilot-space-2);
+  padding: var(--pilot-space-1) var(--pilot-space-3) 0;
+  border-bottom: 1px solid var(--pilot-color-border);
+}
+/* タブが幅を超えたら横にスクロールさせず、2行以上に折り返す（REQ-85 件21）。もとは overflow-x: auto で、CSS では片方の向きにスクロールを指定するともう片方もスクロールの扱いになる。タブを下の線に重ねるため各タブを margin-bottom: -1px で 1px はみ出させており、その1px で縦のスクロールバー（灰色の縦棒。件20）が出ていた。スクロールをやめ、下の線に重ねるのはタブの並び全体（下の .cp-tabs の margin-bottom: -1px）にして、中のタブははみ出さないようにした */
+.cp-tabs { flex: 1 1 12em; min-width: 0; overflow: visible; border-bottom: none; }
+.cp-tab-item { display: inline-flex; align-items: center; flex: none; }
+.cp-tab-item .pilot-tab { max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-tab-close {
+  border: none;
+  background: none;
+  color: var(--pilot-color-text-muted);
+  font: inherit;
+  cursor: pointer;
+  padding: 0 var(--pilot-space-1);
+}
+.cp-tab--lowered .pilot-tab { color: var(--pilot-color-danger); }
+.cp-workspace { flex: 1 1 auto; min-height: 0; display: flex; }
+.cp-devices {
+  flex: none;
+  width: 16em;   /* 設定に幅を覚えたときは、JS がピクセルで上書きする（REQ-30） */
+  display: flex;
+  flex-direction: column;
+  gap: var(--pilot-space-2);
+  padding: var(--pilot-space-2);
+  background: var(--pilot-color-surface);
+  min-height: 0;
+}
+/* 機器一覧と端末の境目（REQ-30）：ドラッグか矢印キーで幅を変える */
+.cp-splitter {
+  flex: none;
+  width: 6px;
+  cursor: col-resize;
+  background: var(--pilot-color-border);
+  touch-action: none;
+}
+.cp-splitter:hover, .cp-splitter--dragging { background: var(--pilot-color-accent); }
+.cp-splitter[hidden] { display: none; }
+/* ドラッグで整理（REQ-30）：落とせる所に印を付ける */
+.cp-folder--drop > .cp-folder-row, .cp-device-tree--drop { outline: 2px dashed var(--pilot-color-accent); outline-offset: -2px; }
+.cp-dragging { opacity: 0.5; }
+/* 右クリックのメニュー（REQ-30。窓ではなく小さな枠） */
+.cp-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 14em;
+  display: flex;
+  flex-direction: column;
+  padding: var(--pilot-space-1) 0;
+  border: 1px solid var(--pilot-color-border);
+  background: var(--pilot-color-bg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.cp-menu[hidden] { display: none; }
+.cp-menu-item {
+  border: none;
+  background: none;
+  color: var(--pilot-color-text);
+  font: inherit;
+  text-align: left;
+  padding: var(--pilot-space-1) var(--pilot-space-3);
+  cursor: pointer;
+}
+.cp-menu-item:hover:not(:disabled), .cp-menu-item:focus-visible { background: var(--pilot-color-selection); color: var(--pilot-color-selection-text); }
+.cp-menu-item:disabled { color: var(--pilot-color-disabled-text); cursor: default; }
+/* 状態の行の右の「切断」（接続中だけ出る） */
+.cp-status-button { margin-left: auto; min-height: 0; padding: 0 var(--pilot-space-2); font-size: inherit; }
+.cp-devices-head { display: flex; gap: var(--pilot-space-1); }
+.cp-devices-head .pilot-input { flex: 1 1 auto; min-width: 0; width: auto; }
+.cp-devices-error { margin: 0; color: var(--pilot-color-error-text); overflow-wrap: anywhere; }
+.cp-device-tree { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.cp-folder { margin: 0; }
+.cp-folder > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.cp-folder-children { margin-left: var(--pilot-space-3); }
+.cp-device {
+  display: block;
+  width: 100%;
+  border: none;
+  background: none;
+  color: var(--pilot-color-text);
+  font: inherit;
+  text-align: left;
+  padding: 1px var(--pilot-space-1);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.cp-device[aria-selected="true"] { background: var(--pilot-color-selection); color: var(--pilot-color-selection-text); }
+.cp-device-kind { color: var(--pilot-color-text-muted); font-size: var(--pilot-font-size-small); }
+.cp-prompt-line { margin: 0 0 var(--pilot-space-2); overflow-wrap: anywhere; word-break: auto-phrase; }  /* 文節で折り返す（WebView2。WKWebView は無視する）。説明の文は「。」ごとに <br> で改行している */
+/* 取り込みの確認（REQ-91）：足す名前・形式・モデル・接続先の一覧と、注意書き。値は textContent で入れる */
+.cp-llm-confirm-rows { list-style: none; margin: 0 0 var(--pilot-space-2); padding: 0; max-height: 40vh; overflow-y: auto; }
+.cp-llm-confirm-rows li { padding: var(--pilot-space-1) 0; border-bottom: 1px solid var(--pilot-color-border, currentColor); overflow-wrap: anywhere; }
+.cp-llm-confirm-row-name { font-weight: 600; display: block; }
+.cp-llm-confirm-row-line { display: block; }
+.cp-llm-confirm-foot { white-space: pre-line; }
+.cp-prompt-fields { display: flex; flex-direction: column; gap: var(--pilot-space-2); }
+.cp-prompt-field { display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-prompt-field .pilot-input { width: 100%; }
+/* pilot.css の「.pilot-dialog--wide .pilot-dialog-body > * { flex: none }」より強くして、残りの高さを使い、欄の中でスクロールする */
+.pilot-dialog--wide .pilot-dialog-body > .cp-paste-body {
+  flex: 1 1 0;
+  min-height: calc(var(--pilot-control-height) * 3);
+}
+.cp-paste-body {
+  margin: 0;
+  padding: var(--pilot-space-2);
+  overflow: auto;
+  border: 1px solid var(--pilot-color-border);
+  background: var(--pilot-color-surface);
+  font-family: var(--pilot-font-family-mono, Consolas, Menlo, monospace);
+  white-space: pre;
+  resize: none;   /* 確認の画面で中身を直せる欄（REQ-31）。窓の高さいっぱいに使う */
+}
+/* 資格情報の窓（REQ-23）：一覧の表と入力の欄。表は窓の中でスクロールする */
+.cp-cred-list { max-height: 14em; overflow: auto; margin-bottom: var(--pilot-space-2); }
+.pilot-table tbody tr.cp-cred-row { cursor: pointer; }
+.cp-cred-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14em, 1fr));
+  gap: var(--pilot-space-2);
+  margin-bottom: var(--pilot-space-2);
+}
+.pilot-dialog--wide .pilot-dialog-body > .cp-cred-form { flex: none; }
+#settings-panel-commands .cp-cred-form { grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); }   /* 「複数行の送信方法」の文字が切れない幅（REQ-94 件17） */
+.cp-cred-message-error { color: var(--pilot-color-error-text); }
+/* 設定・フォルダの設定・確認・受け入れ直しの窓（REQ-25） */
+.cp-section-title { margin: var(--pilot-space-2) 0; font-size: var(--pilot-font-size-base, inherit); }
+.cp-setting-row { margin-bottom: var(--pilot-space-3); }
+.pilot-dialog--wide .pilot-dialog-body > .cp-setting-row,
+.pilot-dialog--wide .pilot-dialog-body > .cp-edits,
+.pilot-dialog--wide .pilot-dialog-body > .cp-folder-must,
+.pilot-dialog--wide .pilot-dialog-body > .cp-protect-items,
+.pilot-dialog--wide .pilot-dialog-body > .cp-protect-lowerings { flex: none; }
+/* 置き場所の欄（REQ-58）：長いパスは折り返す（横にはみ出させない） */
+.cp-place-row { display: flex; flex-wrap: wrap; gap: var(--pilot-space-2); align-items: center; margin-bottom: var(--pilot-space-2); }
+.cp-place-label { flex: 0 0 auto; min-width: 11em; }
+.cp-place-path { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; word-break: break-all; font-family: var(--pilot-font-family-mono, Consolas, Menlo, monospace); user-select: text; }
+.cp-setting-note { color: var(--pilot-color-text-muted); font-size: var(--pilot-font-size-small); margin-top: var(--pilot-space-1); }
+.cp-setting-note-pending { color: var(--pilot-color-error-text); font-weight: 600; }
+.cp-font-sample { margin: var(--pilot-space-1) 0; padding: var(--pilot-space-2); border: 1px solid var(--pilot-color-border); border-radius: var(--pilot-radius-small, 4px); white-space: pre; overflow-x: auto; }
+.cp-setting-warning { color: var(--pilot-color-error-text); }
+.cp-llm-list { display: flex; flex-direction: column; gap: var(--pilot-space-1); margin: var(--pilot-space-1) 0; }
+.cp-edit { border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-2); margin-bottom: var(--pilot-space-2); }
+.cp-edit-buttons { display: flex; gap: var(--pilot-space-2); }
+.cp-protect-item { margin: 0 0 var(--pilot-space-1); overflow-wrap: anywhere; }
+/* 機器一覧の取り込みの確認（REQ-78）：区切りごとに間をあける。機種を選ぶ行は、文と選ぶ欄を並べる */
+.cp-import-section { margin-bottom: var(--pilot-space-2); }
+.cp-import-platform { display: flex; flex-wrap: wrap; gap: var(--pilot-space-2); align-items: center; margin-bottom: var(--pilot-space-1); }
+.cp-lowering { border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-2); margin-bottom: var(--pilot-space-2); }
+.cp-lowering-title { font-weight: 600; margin: 0 0 var(--pilot-space-1); }
+.cp-lowering-warning { color: var(--pilot-color-error-text); font-weight: 600; margin: 0 0 var(--pilot-space-1); overflow-wrap: anywhere; }
+.cp-lowering-line { margin: 0 0 var(--pilot-space-1); overflow-wrap: anywhere; }
+.cp-lowering-example { margin: 0 0 0 var(--pilot-space-3); font-family: var(--pilot-font-family-mono, Consolas, Menlo, monospace); overflow-wrap: anywhere; }
+/* 機器一覧の編集（REQ-28）：左の欄のボタンと、機器の窓・確認の窓の移す表と聞く形 */
+.cp-devices-edit { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1); }
+.cp-devices-edit .pilot-button { flex: 1 1 auto; }
+.cp-dev-form { display: flex; flex-direction: column; gap: var(--pilot-space-2); }
+.cp-dev-group {
+  border: 1px solid var(--pilot-color-border);
+  padding: var(--pilot-space-2);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pilot-space-1);
+}
+.cp-dev-group[hidden] { display: none; }
+.cp-dev-group > legend { font-weight: 600; padding: 0 var(--pilot-space-1); }
+.cp-dev-more > summary { cursor: pointer; font-weight: 600; padding: var(--pilot-space-1) 0; }
+.cp-dev-more[open] > summary { margin-bottom: var(--pilot-space-2); }
+details.cp-dev-group { display: block; }
+details.cp-dev-group[open] { display: flex; flex-direction: column; gap: var(--pilot-space-2); }
+#dev-linux-ai[hidden] { display: none; }
+.cp-dev-safety { overflow-wrap: anywhere; }
+.cp-dev-safety-title { font-weight: 600; }
+.pilot-dialog--wide .pilot-dialog-body > .cp-dev-form,
+.pilot-dialog--wide .pilot-dialog-body > .cp-protect-moves,
+.pilot-dialog--wide .pilot-dialog-body > .cp-protect-prompts { flex: none; }
+.cp-move { border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-2); margin-bottom: var(--pilot-space-2); }
+.cp-move-title { font-weight: 600; margin: 0 0 var(--pilot-space-1); overflow-wrap: anywhere; }
+.cp-move-table { width: 100%; border-collapse: collapse; }
+.cp-move-table th, .cp-move-table td { text-align: left; padding: 1px var(--pilot-space-1); overflow-wrap: anywhere; }
+.cp-move-row-changed { font-weight: 600; }
+.cp-move-row-lowered { color: var(--pilot-color-error-text); }
+.cp-prompt-pattern { margin: 0 0 0 var(--pilot-space-3); font-family: var(--pilot-font-family-mono, Consolas, Menlo, monospace); overflow-wrap: anywhere; }
+.cp-replace-warning { color: var(--pilot-color-error-text); font-weight: 600; }
+.cp-replace-stage-strong { font-weight: 700; color: var(--pilot-color-danger); }
+.cp-folder-row[aria-selected="true"] { background: var(--pilot-color-selection); color: var(--pilot-color-selection-text); }
+.cp-top,
+.cp-menu,
+.cp-band,
+.cp-tabrow,
+.cp-devices { user-select: none; }
+/* 登録コマンドの窓（REQ-26）：隠れた件は薄く出す。中身の欄は幅いっぱい */
+.pilot-table tbody tr.cp-cmd-row { cursor: pointer; }
+.pilot-table tbody tr.cp-cmd-hidden { opacity: 0.55; cursor: default; }
+.pilot-table tbody tr.cp-cmd-row[aria-selected="true"] { background: var(--pilot-color-selection); color: var(--pilot-color-selection-text); }
+.cp-cmd-body { width: 100%; box-sizing: border-box; font-family: var(--pilot-font-family-mono, Consolas, Menlo, monospace); white-space: pre; resize: vertical; }
+.pilot-dialog--wide .pilot-dialog-body > .cp-prompt-field { flex: none; }
+/* 窓より高いダイアログ（REQ-30 の不具合の直し）：pilot.css は大きい窓の本文を overflow: hidden にし、中の欄を縮めない（flex: none）ので、
+   窓の高さに入りきらないと下が切れてスクロールできなかった。本文を縦にスクロールさせる。題とボタンの行は本文の外にあるので、いつも見える。
+   pilot.css は直さないので、ここで強い決まり（dialog 付き）にして上書きする */
+dialog.pilot-dialog { max-height: calc(100vh - var(--pilot-space-4) * 2); }
+dialog.pilot-dialog[open] { display: flex; flex-direction: column; }
+dialog.pilot-dialog > .pilot-dialog-title,
+dialog.pilot-dialog > .pilot-dialog-buttons,
+dialog.pilot-dialog > .pilot-tabs { flex: none; }
+dialog.pilot-dialog > .pilot-dialog-buttons { flex-wrap: wrap; }
+dialog.pilot-dialog .pilot-dialog-body { min-height: 0; }
+dialog.pilot-dialog--wide .pilot-dialog-body { overflow-x: hidden; overflow-y: auto; }
+/* 設定の窓のタブ（REQ-30）：タブの列は題の下に置き、中身だけがスクロールする */
+dialog.pilot-dialog > .cp-settings-problem { flex: none; margin: var(--pilot-space-2) var(--pilot-space-4) 0; overflow-wrap: anywhere; }
+.cp-settings-tabs { padding: 0 var(--pilot-space-4); overflow-x: auto; }
+.cp-settings-tabs .pilot-tab { white-space: nowrap; }
+.cp-settings-panel[hidden] { display: none; }
+
+/* ---- 設定の画面を動かす・最大化する（REQ-81 件15）：見出しの帯をドラッグで動かす。位置は JS が left/top（px）で決める ---- */
+.cp-dialog-titlebar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--pilot-space-2); cursor: move; user-select: none; padding-right: var(--pilot-space-4); }
+.cp-dialog-titlebar > .pilot-dialog-title { flex: 1 1 auto; padding-bottom: var(--pilot-space-2); }
+.cp-dialog-titlebar > .cp-dialog-maximize { flex: none; cursor: pointer; white-space: nowrap; margin-top: var(--pilot-space-2); display: inline-flex; align-items: center; justify-content: center; }
+/* ［最大化］［元に戻す］はアイコンのボタン（REQ-88 件37）：最大化は四角1つ、元に戻すは重なった四角2つ。どちらを出すかは aria-pressed で決める。アイコンは押下を受けない（ボタンが受ける） */
+.cp-dialog-maximize > .cp-icon { width: 1em; height: 1em; display: block; pointer-events: none; }
+.cp-dialog-maximize > .cp-icon--restore { display: none; }
+.cp-dialog-maximize[aria-pressed="true"] > .cp-icon--maximize { display: none; }
+.cp-dialog-maximize[aria-pressed="true"] > .cp-icon--restore { display: block; }
+dialog.pilot-dialog.cp-dialog-moved { margin: 0; right: auto; bottom: auto; }
+dialog.pilot-dialog.cp-dialog-maximized { margin: 0; inset: var(--pilot-space-2); width: calc(100vw - var(--pilot-space-2) * 2); height: calc(100vh - var(--pilot-space-2) * 2); max-width: none; max-height: none; }
+dialog.pilot-dialog.cp-dialog-maximized .cp-dialog-titlebar { cursor: default; }
+/* ボタンの文字を折り返さない（［参照…］［確認］が縦に折れていた。REQ-81 件14） */
+.cp-nowrap { white-space: nowrap; flex: none; }
+/* 変えたタブの印「●」と、［保存］の横の結果の行（REQ-81 件23） */
+.cp-tab-dirty { margin-left: var(--pilot-space-1); color: var(--pilot-color-danger); }
+.pilot-dialog-buttons > .cp-settings-save-result { flex: 1 1 auto; margin: 0; align-self: center; text-align: left; overflow-wrap: anywhere; }
+
+/* ---- AI に頼む欄（REQ-45。ADR-0029）：機器一覧｜端末｜境目｜AI の欄。幅は JS が px で決める（既定は 360px） ---- */
+.cp-ai {
+  flex: none;
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pilot-space-2);
+  padding: var(--pilot-space-2);
+  background: var(--pilot-color-surface);
+  min-height: 0;
+  overflow: hidden;   /* REQ-86：欄の全体は動かさない。会話の欄（.cp-ai-chat）だけがスクロールし、入力の所（.cp-ai-composer）は下に固定される */
+  overflow-wrap: anywhere;
+}
+.cp-ai > * { flex: none; }
+.cp-ai[hidden], .cp-ai-edge[hidden], .cp-ai-mark[hidden], .cp-ai-typing[hidden] { display: none; }
+.cp-ai-head { display: flex; align-items: center; gap: var(--pilot-space-2); }
+.cp-ai-section { display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-section[hidden] { display: none; }
+.cp-ai-ask { width: 100%; box-sizing: border-box; resize: vertical; }
+.cp-ai-buttons { display: flex; flex-wrap: wrap; gap: var(--pilot-space-2); }
+/* 入力欄の直後のボタンの並びには、上に間隔を空ける（入力欄のフォーカスの枠がボタンに重ならない。REQ-88 件38）。
+   すでに gap のある縦の並びの中では、間隔が二重にならないよう消す */
+.cp-prompt-field + .cp-ai-buttons { margin-top: var(--pilot-space-2); }
+/* 欄のすぐ後にボタンが1つ来る所も同じ（REQ-94 件17）。横に並べている所・gap のある所は除く */
+.cp-setting-row > .cp-prompt-field + .pilot-button,
+.cp-dev-group + .pilot-button,
+.cp-settings-panel > .cp-prompt-field + .pilot-table-wrap { margin-top: var(--pilot-space-2); }
+.cp-llm-main .cp-setting-row > .cp-prompt-field + .pilot-button { margin-top: 0; }
+.cp-prompt-fields > .cp-prompt-field + .cp-ai-buttons,
+.cp-dev-form > .cp-prompt-field + .cp-ai-buttons,
+details.cp-dev-group[open] > .cp-prompt-field + .cp-ai-buttons,
+.pilot-dialog--wide .pilot-dialog-body > .cp-prompt-field + .cp-ai-buttons { margin-top: 0; }
+.cp-ai-unavailable { color: var(--pilot-color-warning-text); background: var(--pilot-color-warning-bg); padding: var(--pilot-space-1) var(--pilot-space-2); }
+.cp-ai-state { font-size: var(--pilot-font-size-small); }
+.cp-ai-state p { margin: 0; }
+.cp-ai-must-off { color: var(--pilot-color-error-text); background: var(--pilot-color-error-bg); font-weight: 600; }
+.cp-ai-steps { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: var(--pilot-space-1); max-height: 16em; overflow-y: auto; }  /* 長くなっても、下の承認・質問が見えるように、この中だけ送る */
+.cp-ai-step-meta { font-size: var(--pilot-font-size-small); color: var(--pilot-color-text-muted); }
+.cp-ai-step--unknown { outline: 2px solid var(--pilot-color-danger); }
+.cp-ai-step--refused .cp-ai-step-meta { color: var(--pilot-color-error-text); }
+.cp-ai-step--notice .cp-ai-step-meta { font-style: italic; }   /* 代わりに呼んだ知らせ（手ではない。REQ-57） */
+/* 承認・質問：問いごとに作り直す。承認の枠は目立たせる */
+.cp-ai-ask-box > div { border: 2px solid var(--pilot-color-warning-border); background: var(--pilot-color-warning-bg); color: var(--pilot-color-warning-text); padding: var(--pilot-space-2); display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-ask-box .cp-ai-ask--approval { border-color: var(--pilot-color-danger); }
+.cp-ai-ask-box .cp-ai-ask-delay { font-size: var(--pilot-font-size-small); }  /* 窓が出てから 1 秒は押せない：残りを小さく（REQ-46） */
+.cp-ai-ask-box h3 { margin: 0; }
+.cp-ai-ask-box p { margin: 0; }
+.cp-ai-ask-box pre, .cp-ai-send-text { margin: 0; font-family: Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(0, 0, 0, 0.06); padding: 2px var(--pilot-space-1); }
+/* AI の質問のカード（REQ-73）：選択肢はボタンで並べ、選んだものを濃くする。「その他」を選ぶと文を書く欄が出る */
+.cp-ai-ask-box .cp-ai-q { display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-ask-box .cp-ai-q-text { font-weight: bold; overflow-wrap: anywhere; }
+.cp-ai-ask-box .cp-ai-choices { display: flex; flex-direction: column; gap: var(--pilot-space-1); align-items: stretch; }
+.cp-ai-ask-box .cp-ai-choice { text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.cp-ai-ask-box .cp-ai-choice--on { outline: 3px solid var(--pilot-color-focus, currentColor); font-weight: bold; }
+.cp-ai-ask-box .cp-ai-other { width: 100%; box-sizing: border-box; }
+.cp-ai-report { font-size: var(--pilot-font-size-small); }
+.cp-ai-report p, .cp-ai-report ul { margin: 0 0 var(--pilot-space-1); }
+.cp-ai-end { font-weight: 600; }
+/* REQ-77：レポートと進捗は、別の囲み（枠・背景・見出し）。色は pilot.css の変数だけを使う（ライト・ダークとも、変数が切り替わる）。結果の印は、色だけに頼らず、文字も出す */
+.cp-ai-box { border: 1px solid var(--pilot-color-border); background: var(--pilot-color-surface); padding: var(--pilot-space-2); border-radius: 4px; }
+.cp-ai-box--report { border: 2px solid var(--pilot-color-accent); background: var(--pilot-color-bg); }
+.cp-ai-box--progress { display: block; }
+.cp-ai-box-title { margin: 0 0 var(--pilot-space-1); font-size: var(--pilot-font-size-heading); font-weight: 700; cursor: default; }
+summary.cp-ai-box-title { cursor: pointer; }
+.cp-ai-report-head { margin: var(--pilot-space-2) 0 var(--pilot-space-1); font-size: var(--pilot-font-size); border-bottom: 1px solid var(--pilot-color-border); }
+.cp-ai-note { font-style: italic; color: var(--pilot-color-text-muted); }
+.cp-ai-report-list { margin: 0 0 var(--pilot-space-1); padding-left: 1.6em; }
+.cp-ai-badge { display: inline-block; padding: 0 var(--pilot-space-2); border: 1px solid transparent; border-radius: 999px; font-size: var(--pilot-font-size-small); font-weight: 700; line-height: 1.6; white-space: nowrap; }
+.cp-ai-badge--ok { background: var(--pilot-color-in-use); color: var(--pilot-color-in-use-text); }
+.cp-ai-badge--ng { background: var(--pilot-color-danger); color: var(--pilot-color-danger-text); }
+.cp-ai-badge--warn { background: var(--pilot-color-warning-bg); color: var(--pilot-color-warning-text); border-color: var(--pilot-color-warning-border); }
+.cp-ai-badge--muted { background: var(--pilot-color-disabled); color: var(--pilot-color-text-muted); border-color: var(--pilot-color-border); }
+.cp-ai-table { border-collapse: collapse; width: 100%; margin: 0 0 var(--pilot-space-1); }
+.cp-ai-table th, .cp-ai-table td { border: 1px solid var(--pilot-color-border); padding: 2px var(--pilot-space-1); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.cp-ai-table thead th { background: var(--pilot-color-surface); font-weight: 700; }
+.cp-ai-table tbody tr:nth-child(even) { background: var(--pilot-color-stripe); }
+.cp-ai-value-code, .cp-ai-inline-code, .cp-ai-code-text { font-family: Menlo, Consolas, monospace; }
+.cp-ai-value-code { font-weight: 700; }
+.cp-ai-inline-code { background: var(--pilot-color-stripe); padding: 0 3px; border-radius: 3px; overflow-wrap: anywhere; }
+.cp-ai-code { display: flex; align-items: flex-start; gap: var(--pilot-space-1); margin: 0 0 var(--pilot-space-1); padding: 2px var(--pilot-space-1); border: 1px solid var(--pilot-color-border); background: var(--pilot-color-stripe); border-radius: 3px; }
+.cp-ai-code-text { flex: 1 1 auto; margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-ai-code-copy, .cp-ai-code-insert { flex: 0 0 auto; font-size: var(--pilot-font-size-small); padding: 0 var(--pilot-space-2); }
+.cp-ai-request-notice { font-weight: bold; }
+.cp-ai-rich p, .cp-ai-rich ul, .cp-ai-rich ol { margin: 0 0 var(--pilot-space-1); }
+.cp-ai-rich-list { padding-left: 1.6em; }
+.cp-ai-rich-h { margin: var(--pilot-space-1) 0; font-size: var(--pilot-font-size); }
+.cp-ai-rich-raw { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-ai-step-link { background: none; border: none; padding: 0; font: inherit; color: var(--pilot-color-accent); text-decoration: underline; cursor: pointer; }
+.cp-ai-detail { margin-top: var(--pilot-space-2); border-top: 1px solid var(--pilot-color-border); padding-top: var(--pilot-space-1); }
+.cp-ai-detail-summary { cursor: pointer; font-weight: 700; }
+.cp-ai-evidence { margin-bottom: var(--pilot-space-1); }
+/* 進捗の1行（REQ-86）：「手順N　コマンド　判定・結果　端末へ」。番号は中身の幅（固定の幅にしない。2桁・3桁でも左が切れない）、コマンドは残りの幅の中で末尾を省く */
+.cp-ai-step-head { display: flex; align-items: center; gap: var(--pilot-space-1); min-width: 0; }
+.cp-ai-step-no { flex: none; font-weight: 700; white-space: nowrap; }
+.cp-ai-step-command { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: var(--pilot-color-stripe); border: none; padding: 0 3px; border-radius: 3px; font-family: Menlo, Consolas, monospace; font-size: var(--pilot-font-size-small); color: inherit; cursor: copy; }
+.cp-ai-step-result { flex: none; max-width: 40%; display: inline-flex; align-items: center; gap: var(--pilot-space-1); font-size: var(--pilot-font-size-small); }
+.cp-ai-step-result-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-ai-step-jump { flex: none; background: none; border: none; padding: 0; font: inherit; font-size: var(--pilot-font-size-small); color: var(--pilot-color-accent); text-decoration: underline; cursor: pointer; white-space: nowrap; }
+.cp-ai-steps--full { max-height: none; overflow: visible; }
+.cp-ai-steps--full .cp-ai-step-command { white-space: normal; overflow-wrap: anywhere; }
+.cp-ai-step--focus { outline: 2px solid var(--pilot-color-accent); background: var(--pilot-color-info-bg); }
+/* 再起動の後の記録：送れたか不明なものは強い色で目立たせる */
+.cp-ai-recovery-list { display: flex; flex-direction: column; gap: var(--pilot-space-3); }
+.cp-ai-recovery-item { border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-2); display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-recovery-item--unknown { border: 2px solid var(--pilot-color-danger); }
+.cp-ai-unknown { background: var(--pilot-color-danger); color: var(--pilot-color-danger-text); font-weight: 700; padding: 0 var(--pilot-space-1); }
+.cp-ai-recovery-item p { margin: 0; }
+/* 端末の枠の「AI が打っています」（必ず承認オフの赤い枠・帯・タブの題とは別に、AI の番の間だけ出す） */
+.cp-ai-typing {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  z-index: 5;
+  padding: 0 var(--pilot-space-2);
+  background: var(--pilot-color-accent);
+  color: var(--pilot-color-accent-text);
+  font-size: var(--pilot-font-size-small);
+  pointer-events: none;
+}
+.cp-terminal--ai-turn { border-color: var(--pilot-color-accent); }
+.cp-terminal--lowered.cp-terminal--ai-turn { border-color: var(--pilot-color-danger); }
+/* 注意の印（承認待ち・質問・止まった）：タブ・AI の開け閉めのボタン・畳んだ欄の端 */
+.cp-ai-mark { color: var(--pilot-color-danger); margin-left: var(--pilot-space-1); font-weight: 700; }
+.cp-tab--ai-attention .pilot-tab { box-shadow: inset 0 -3px 0 var(--pilot-color-danger); }
+/* AI が使用中の帯（REQ-67）：AI が登録の経路で開いた（か使い回している）タブ。危険の赤ではなく、AI の番の枠と同じ色 */
+.cp-ai-borrowed-band { border-color: var(--pilot-color-accent); background: transparent; color: inherit; }
+.cp-ai-borrowed-band[hidden] { display: none; }
+.cp-ai-edge {
+  flex: none;
+  writing-mode: vertical-rl;
+  border: none;
+  border-left: 1px solid var(--pilot-color-border);
+  background: var(--pilot-color-surface);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: var(--pilot-space-2) var(--pilot-space-1);
+}
+.cp-ai-edge--attention { background: var(--pilot-color-error-bg); color: var(--pilot-color-error-text); font-weight: 700; }
+
+/* 2026-11-20 の画面の整理 */
+.cp-devices-title { display: flex; align-items: center; gap: var(--pilot-space-2); }
+.cp-devices-title .cp-section-title { margin: 0; }
+fieldset.cp-devices-edit { border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-1) var(--pilot-space-2); margin: 0; }
+fieldset.cp-devices-edit > legend { font-size: var(--pilot-font-size-small); padding: 0 var(--pilot-space-1); }
+#devices-open[hidden] { display: none; }
+.cp-ai-recovery-note { display: flex; align-items: center; gap: var(--pilot-space-2); flex-wrap: wrap; }
+.cp-ai-recovery-note[hidden] { display: none; }
+/* 知らせの帯の左の記号は、閉じるボタンと紛らわしい × をやめる（閉じるのは右の × だけ） */
+.cp-band.pilot-band--error::before { content: "!"; }
+.cp-new-tab { min-width: 2em; padding-left: var(--pilot-space-2); padding-right: var(--pilot-space-2); }
+.cp-devices-edit[hidden] { display: none; }
+/* ログの所（REQ-85 件21）：幅を固定して、押しつぶされない。状態の印は一番長い「ログ書き込みエラー」が入る幅にして、記録中・一時停止中の切り替えでタブが並び直さない */
+.cp-log-chip { display: flex; flex: none; align-items: center; gap: var(--pilot-space-1); margin-left: var(--pilot-space-2); width: 36em; max-width: 100%; }
+.cp-log-chip > .cp-log-state { flex: none; width: 11em; box-sizing: border-box; text-align: center; white-space: nowrap; }
+.cp-log-chip-name { font-size: var(--pilot-font-size-small); color: var(--pilot-color-text-muted, #666); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
+/* タブを枠で区切り、今のタブを手前に浮かせる（2026-11-20） */
+.cp-tabs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px 2px; padding-top: 2px; margin-bottom: -1px; }
+.cp-tab-item {
+  border: 1px solid var(--pilot-color-border);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: var(--pilot-color-surface-muted, rgba(127, 127, 127, 0.12));
+  margin-bottom: 0;
+  box-shadow: inset 0 -2px 3px rgba(0, 0, 0, 0.06);
+}
+.cp-tab-item--active {
+  background: var(--pilot-color-surface, #fff);
+  border-top: 2px solid var(--pilot-color-accent);
+  box-shadow: 0 -2px 5px rgba(0, 0, 0, 0.15);
+  position: relative;
+  z-index: 1;
+}
+.cp-tabs .pilot-tab[aria-selected="true"] { border-bottom-color: transparent; }
+.cp-tabs > .cp-new-tab { flex: none; align-self: center; margin-left: var(--pilot-space-1); }
+/* 機器一覧に立体感を付ける（2026-11-20）：木を白い枠に入れ、行にマウスを置いた・選んだ色を付け、枠の右に影を落とす */
+.cp-devices { box-shadow: 2px 0 6px rgba(0, 0, 0, 0.12); position: relative; z-index: 1; }
+.cp-device-tree {
+  background: var(--pilot-color-surface, #fff);
+  border: 1px solid var(--pilot-color-border);
+  border-radius: 6px;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
+  padding: var(--pilot-space-1);
+}
+.cp-folder > summary.cp-folder-row {
+  padding: 2px var(--pilot-space-1);
+  border-radius: 4px;
+  background: var(--pilot-color-surface-muted, rgba(127, 127, 127, 0.1));
+  margin-bottom: 2px;
+}
+.cp-device { border-radius: 4px; padding: 3px var(--pilot-space-2); }
+.cp-device:hover { background: var(--pilot-color-surface-muted, rgba(127, 127, 127, 0.12)); }
+.cp-device[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--pilot-color-accent); font-weight: 600; }
+#device-connect { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15); display: flex; flex: none; align-items: center; justify-content: center; max-width: 100%; }
+/* 長い機器名は名前だけを省略し、「に接続」は残す */
+.cp-connect-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-connect-action { flex: none; white-space: pre; }
+/* 機器が無いときの案内のボタン：狭くても折り返して見切れない */
+.cp-tree-guide { margin: 0 0 var(--pilot-space-2); }
+.cp-tree-guide > .pilot-button { max-width: 100%; white-space: normal; }
+.cp-log-chip-name[hidden], .cp-log-chip-input[hidden] { display: none; }
+.cp-log-chip-input { flex: 1 1 auto; min-width: 0; width: auto; padding: 2px 6px; font-size: var(--pilot-font-size-small); background: var(--pilot-color-surface, #fff); border: 1px solid var(--pilot-color-border); border-radius: 4px; }
+.cp-devices-help { font-size: var(--pilot-font-size-small); }
+#device-connect-hint[hidden] { display: none; }
+.cp-device:focus-visible { outline: 2px solid var(--pilot-color-accent); outline-offset: -2px; }
+
+/* 設定の窓の「AI」タブ：LLM のプロファイル（REQ-57）。左に一覧、右に選んだプロファイルの欄 */
+.cp-llm-columns { display: flex; gap: var(--pilot-space-3); align-items: flex-start; }
+.cp-llm-side { flex: 0 0 15em; min-width: 12em; }
+.cp-llm-side > .cp-ai-buttons + .cp-ai-buttons { margin-top: var(--pilot-space-2); }
+/* 欄の中の「パス＋［参照…］」は横に並べる（Windows の報告 N5） */
+.cp-prompt-field > .cp-setting-row { display: flex; gap: var(--pilot-space-2); align-items: center; margin-bottom: 0; }
+.cp-prompt-field > .cp-setting-row > .pilot-input { flex: 1 1 auto; min-width: 0; }
+.cp-prompt-field > .cp-setting-row > .pilot-button { flex: none; white-space: nowrap; }
+.cp-llm-main { flex: 1 1 auto; min-width: 0; }
+.cp-llm-list { max-height: 14em; overflow: auto; }
+.cp-llm-row { cursor: pointer; }
+.cp-llm-row[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--pilot-color-accent); font-weight: 600; }
+.cp-llm-row-detail { font-size: var(--pilot-font-size-small); opacity: 0.8; }
+.cp-llm-row-mark { font-size: var(--pilot-font-size-small); }
+.cp-llm-main [hidden], .cp-llm-columns [hidden] { display: none; }
+.cp-llm-main .cp-setting-row { display: flex; gap: var(--pilot-space-2); align-items: center; }
+.cp-llm-main .cp-setting-row > .pilot-input { flex: 1 1 auto; min-width: 0; }
+.cp-llm-confirm-body { white-space: pre-line; }
+.cp-llm-role-row { display: flex; gap: var(--pilot-space-2); align-items: center; flex-wrap: wrap; margin-bottom: var(--pilot-space-2); }
+.cp-llm-role-row > span { flex: 1 1 18em; }
+.cp-llm-role-row > select { flex: 1 1 14em; min-width: 10em; }
+
+/* 音声入力（REQ-59）：依頼の入力欄の横のマイクのボタンと、状態の行（録音中の赤い印・音量・経過の秒・「直す前に戻す」） */
+/* REQ-86：マイクと送信は入力欄の枠（.pilot-chat-input）の中の右下に置く（形は pilot.css）。ここでは AI の欄の値だけ足す */
+/* 窓が低くて入力の所の中がスクロールするときも、依頼の欄と［送信］はいつも見える（Windows の報告 N4） */
+.cp-ai-ask-row { align-items: stretch; flex: none; position: sticky; bottom: 0; z-index: 1; background: var(--pilot-color-surface); }
+.cp-ai-ask-row > .cp-ai-ask { flex: 1 1 auto; min-width: 0; width: 100%; }
+/* 入力欄の中のボタンの大きさは、pilot.css が入力欄の右に空ける余白（1つ分 = 高さ − 余白）に合わせる。ふつうのボタンの幅のままだと、打った文字がボタンの下に隠れる（REQ-94） */
+.pilot-chat-input-buttons > .pilot-button { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--pilot-control-height) - var(--pilot-space-1)); min-height: calc(var(--pilot-control-height) - var(--pilot-space-1)); padding: 0; }
+.cp-ai-voice { display: inline-flex; align-items: center; justify-content: center; }
+.pilot-chat-input-buttons > .pilot-button[hidden] { display: none; }
+.cp-ai-voice[hidden] { display: none; }
+.cp-ai-voice--recording { border-color: var(--pilot-color-danger); color: var(--pilot-color-danger); }
+.cp-ai-voice-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pilot-space-1) var(--pilot-space-2); font-size: var(--pilot-font-size-small); }
+.cp-ai-voice-status[hidden], .cp-ai-voice-dot[hidden], .cp-ai-voice-meter[hidden], .cp-ai-voice-undo[hidden] { display: none; }
+.cp-ai-voice-status--error { color: var(--pilot-color-error-text); }
+.cp-ai-voice-dot { width: 0.7em; height: 0.7em; border-radius: 50%; background: var(--pilot-color-danger); }
+.cp-ai-voice-meter { display: inline-block; width: 6em; height: 0.6em; border: 1px solid var(--pilot-color-border); overflow: hidden; }
+.cp-ai-voice-meter-bar { display: block; height: 100%; width: 0; background: var(--pilot-color-accent); }
+.cp-ai-voice-undo { font-size: var(--pilot-font-size-small); padding: 0 var(--pilot-space-2); }
+
+/* REQ-63：承認の画面の「常に承認」の範囲（語を1つずつ並べ、押した語まで同じにする）・AI 用のシェルの帯・フォルダの設定の窓の注意と一覧 */
+.cp-ai-standing-words { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.cp-ai-standing-word { font-family: var(--pilot-font-mono, monospace); padding: 2px 8px; }
+.cp-ai-standing-word--same { border-width: 2px; font-weight: 600; }
+.cp-ai-standing-hint, .cp-ai-standing-summary { margin: 2px 0; }
+.cp-ai-shell-note { margin: 2px 0; }
+.cp-ai-hop-note { margin: 2px 0; }
+.cp-setting-warning { color: var(--pilot-color-error-text); font-weight: 600; }
+.cp-always-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.cp-always-item { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+
+/* 資料の添付（REQ-72） */
+.cp-ai-attach { align-items: center; }
+.cp-ai-rag { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1); align-items: center; }
+.cp-rag-item { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1); align-items: center; }
+.cp-ai-attach-list { list-style: none; margin: var(--pilot-space-1) 0; padding: 0; display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-attach-item { border: 1px solid var(--pilot-border, #888); border-radius: 4px; padding: var(--pilot-space-1) var(--pilot-space-2); display: flex; flex-direction: column; gap: 4px; }
+.cp-ai-attach-head { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1); align-items: center; }
+.cp-ai-attach-name { font-weight: 600; word-break: break-all; }
+.cp-ai-attach-meta { font-size: 0.9em; opacity: 0.85; }
+.cp-ai-attach-warn { font-size: 0.9em; }
+.cp-ai-attach-range { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1); align-items: center; }
+.cp-ai-attach-dests { margin: 0 0 var(--pilot-space-1) 1.2em; padding: 0; }
+.cp-ai-attach-thumbs { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1); }
+.cp-ai-attach-thumbs img { max-width: 256px; max-height: 256px; border: 1px solid var(--pilot-border, #888); }
+.cp-ai-attach-pre { max-height: 14em; overflow: auto; white-space: pre-wrap; word-break: break-all; border: 1px solid var(--pilot-border, #888); padding: var(--pilot-space-1); margin: 0 0 var(--pilot-space-1); }
+.cp-ai-carry { display: flex; flex-direction: column; gap: var(--pilot-space-1); margin: var(--pilot-space-1) 0; }
+.cp-ai-carry .cp-ai-attach-list { margin: 0; }
+#ai-project-terms { width: 100%; box-sizing: border-box; resize: vertical; }
+#ai-project-hits .cp-ai-attach-pre { max-height: 10em; }
+
+/* キャラクター（REQ-76。ADR-0040）。絵は飾り（クリックを受けない・フォーカスを受けない）。設定でオンにしたときだけ JS が hidden を外す（オフのときは場所を空けない）。
+   動く絵（--motion）と止まった絵（--still）は pilot.css の決まりで、動きを減らす設定では止まった絵になる（pilot.css は直さない。大きさなどはここに要素の id で書く）。
+   絵の大きさは高さ 96px・中央（止まった絵は 128×96、動く絵は 144×96）。顔は 20px */
+.cp-ai-face { width: 20px; height: 20px; flex: none; object-fit: contain; pointer-events: none; }
+.cp-ai-character { flex: none; display: flex; justify-content: center; }
+.cp-ai-character > [data-scene] { display: flex; justify-content: center; }
+#ai-char-welcome, #ai-char-progress-still, #ai-char-success-still, #ai-char-warning, #ai-char-confirm { height: 96px; width: 128px; }
+#ai-char-success-motion { height: 96px; width: 144px; }
+/* 調査中の動く絵：6×4 コマのスプライト（2304×1024。1コマ 384×256 を 144×96 に縮める）。横6コマと縦4段を steps で別々に進める（1周 1.2 秒・繰り返し） */
+#ai-char-progress-motion {
+  width: 144px;
+  height: 96px;
+  background: url("character/progress_sheet.png") 0 0 / 864px 384px no-repeat;
+  animation: cp-sprite-x 0.3s steps(6) infinite, cp-sprite-y 1.2s steps(4) infinite;
+}
+@keyframes cp-sprite-x {
+  from { background-position-x: 0; }
+  to { background-position-x: -864px; }
+}
+@keyframes cp-sprite-y {
+  from { background-position-y: 0; }
+  to { background-position-y: -384px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ai-char-progress-motion { animation: none; }
+}
+
+/* 承認の画面のコマンド欄（REQ-84）：コマンドの横に短いラベル、違う所の印、畳んだ「詳細」 */
+.cp-ai-cmd-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pilot-space-1); margin: 2px 0; }
+.cp-ai-cmd-row pre { margin: 0; }
+.cp-ai-cmd-number { color: var(--pilot-color-text-muted); }
+.cp-ai-label { font-weight: 600; white-space: nowrap; }
+.cp-ai-label-sep { color: var(--pilot-color-text-muted); }
+.cp-ai-label-marks { color: var(--pilot-color-text-muted); }
+.cp-ai-pattern { padding: 0 var(--pilot-space-1); min-height: 0; }
+.cp-ai-send-differs { margin: 2px 0; }
+.cp-ai-seg--changed { background: var(--pilot-color-mark-added); text-decoration: underline; }
+.cp-ai-seg--removed { background: var(--pilot-color-mark-removed); text-decoration: line-through; }
+.cp-ai-details { margin: 2px 0 var(--pilot-space-1); }
+.cp-ai-details > summary { cursor: pointer; color: var(--pilot-color-text-muted); }
+.cp-ai-send-added { background: var(--pilot-color-diff); }
+
+/* コマンドの分類ルールの窓（REQ-84） */
+.cp-rules-results, .cp-rules-overrides { margin: var(--pilot-space-1) 0; }
+.cp-rules-result { display: flex; gap: var(--pilot-space-1); align-items: center; margin: 2px 0; }
+.cp-rules-line { margin: 2px 0; overflow-wrap: anywhere; }
+.cp-rules-conditions { margin: 2px 0; font-family: var(--pilot-font-family-mono); white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(0, 0, 0, 0.06); padding: 2px var(--pilot-space-1); }
+.cp-rules-row { border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-1); margin: var(--pilot-space-1) 0; }
+.cp-rules-pending { color: var(--pilot-color-warning-text); background: var(--pilot-color-warning-bg); }
+
+/* 機器一覧の操作の説明の［?］（REQ-85 件13）：説明はツールチップ（role=tooltip）に入れ、ふだんは隠す。マウスを載せたとき・キーボードで［?］に移ったときに出し、Esc で消す */
+.cp-devices-title { position: relative; }
+.cp-help-button {
+  flex: none;
+  width: 1.5em;
+  height: 1.5em;
+  padding: 0;
+  border: 1px solid var(--pilot-color-border);
+  border-radius: 50%;
+  background: none;
+  color: var(--pilot-color-text-muted, #666);
+  font: inherit;
+  font-size: var(--pilot-font-size-small);
+  line-height: 1;
+  cursor: help;
+}
+.cp-help-button:focus-visible { outline: 2px solid var(--pilot-color-accent); outline-offset: 1px; }
+.cp-help-tip {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin-top: var(--pilot-space-1);
+  padding: var(--pilot-space-2);
+  border: 1px solid var(--pilot-color-border);
+  border-radius: 6px;
+  background: var(--pilot-color-surface, #fff);
+  color: var(--pilot-color-text, inherit);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  user-select: none;
+}
+.cp-help:hover .cp-help-tip,
+.cp-help:focus-within .cp-help-tip { display: block; }
+.cp-help.cp-help--dismissed .cp-help-tip { display: none; }
+
+/* ---- AI の欄をチャットの形に（REQ-86。ADR-0042）：上に会話、いちばん下に入力の所 ---- */
+.cp-ai-chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.cp-ai-chat > * { flex: none; }
+.cp-ai-turns { display: flex; flex-direction: column; gap: var(--pilot-space-2); }
+.cp-ai-turn { display: flex; flex-direction: column; gap: var(--pilot-space-2); }
+.cp-ai-bubble[hidden], .cp-ai-answer[hidden] { display: none; }
+.cp-ai-bubble { overflow-wrap: anywhere; white-space: pre-wrap; max-width: 100%; box-sizing: border-box; }
+.cp-ai-answer { white-space: normal; gap: var(--pilot-space-1); }
+.cp-ai-answer-lines p, .cp-ai-answer-line { margin: 0 0 var(--pilot-space-1); }
+.cp-ai-answer-line--first { font-weight: 600; }
+.cp-ai-notes { display: flex; flex-direction: column; gap: var(--pilot-space-1); font-size: var(--pilot-font-size-small); }
+.cp-ai-notes:empty { display: none; }
+.cp-ai-notes p { margin: 0; }
+.cp-ai-note-line { color: var(--pilot-color-text-muted); }
+.cp-ai-previous-list { list-style: none; margin: var(--pilot-space-1) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-previous-list[hidden] { display: none; }
+.cp-ai-previous-pick { width: 100%; text-align: left; white-space: normal; }
+/* 入力の所：欄の最後に固定（チャットが長くなっても見える）。長くなりすぎたら、この中だけ送る */
+.cp-ai-composer { flex: none; max-height: 55%; overflow-y: auto; border-top: 1px solid var(--pilot-color-border); }
+.cp-ai-status { display: flex; flex-direction: column; gap: var(--pilot-space-1); font-size: var(--pilot-font-size-small); }
+.cp-ai-status[hidden] { display: none; }
+.cp-ai-status-box { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pilot-space-1) var(--pilot-space-3); }
+.cp-ai-status-item { display: inline-flex; align-items: center; gap: var(--pilot-space-1); }
+.cp-ai-status-item[hidden] { display: none; }
+.cp-ai-status-label { color: var(--pilot-color-text-muted); }
+.cp-ai-status-select > select { min-width: 0; max-width: 11em; }
+.cp-ai-options > summary { cursor: pointer; font-size: var(--pilot-font-size-small); color: var(--pilot-color-text-muted); }
+.cp-ai-options { display: flex; flex-direction: column; }
+.cp-ai-options[open] > * { margin-top: var(--pilot-space-1); }
+.cp-ai-running-buttons[hidden], #ai-resume[hidden], #ai-manual[hidden] { display: none; }
+/* 詳しいレポートの窓：状況（状況の行から外した値）→ レポート → 進捗の全部の行 */
+.cp-ai-report-status { display: flex; flex-direction: column; gap: 2px; margin-bottom: var(--pilot-space-2); padding-bottom: var(--pilot-space-1); border-bottom: 1px solid var(--pilot-color-border); }

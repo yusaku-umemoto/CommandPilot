@@ -1,0 +1,45 @@
+{
+  "input": {
+    "ask": "core-sw01 の Vlan10 の IP アドレスが、設計書と合っているか教えてください。",
+    "purpose": "core-sw01 の Vlan10 の IP アドレスが、設計書（192.0.2.10/24）と合っているかを確かめる。",
+    "conditions": [
+      {"id": "C1", "text": "core-sw01 の Vlan10 に設定されている IP アドレスがわかっている。"},
+      {"id": "C2", "text": "設計書の 192.0.2.10/24 と一致するかがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "core-sw01"}
+      ],
+      "facts": [],
+      "commands": []
+    },
+    "max_commands": 3,
+    "os_kind": "cisco-ios",
+    "notice": "",
+    "references": [
+      {
+        "name": "顧客A案件／network-design.xlsx / IP設計 / A3:D5",
+        "text": "<table>\n<tr><th>機器</th><th>インターフェース</th><th>IP アドレス</th></tr>\n<tr><td>core-sw01</td><td>Vlan10</td><td>192.0.2.10/24</td></tr>\n</table>\n",
+        "raw": false
+      }
+    ],
+    "can_ask": false,
+    "can_search": true
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "show ip interface brief", "reason": "Vlan10 の IP アドレスを、設計書の 192.0.2.10/24 と比べるために見る。"}
+    ],
+    "send_together": false,
+    "leave": false,
+    "search": null
+  },
+  "expect": {
+    "all": [
+      "show ip interface brief",
+      "192.0.2.10/24"
+    ]
+  }
+}

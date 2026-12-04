@@ -1,0 +1,26 @@
+{
+  "input": {
+    "user_text": "squid のインストールをお願いします",
+    "target_kind": "device",
+    "targets": [
+      "web01"
+    ]
+  },
+  "fake_response": {
+    "purpose": "web01 に squid を入れられるかを確かめ、入れる手順を示す。",
+    "conditions": [
+      "squid が今入っているかどうかがわかっている。",
+      "squid を入れられる見込みがあるか（入手できるか、試しの実行で入るか）がわかっている。",
+      "squid を入れるのに要る権限がわかっている。",
+      "squid を入れる手順（コマンド）を示せる。"
+    ],
+    "kind": "change"
+  },
+  "expect": {
+    "all": [
+      "change",
+      "squid",
+      "手順"
+    ]
+  }
+}

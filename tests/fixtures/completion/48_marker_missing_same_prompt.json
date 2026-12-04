@@ -1,0 +1,56 @@
+{
+ "name": "marker_missing_same_prompt",
+ "category": "unknown",
+ "shell": "bash",
+ "description": "目印を付けたのに合図が出ないまま、元と同じプロンプトに戻る。終わったかは不明なので成功にしない。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ ",
+  "true ; printf '\\033]7701;commandpilot-end;a3b4c5d7;%d\\007' $?",
+  "\r\n",
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  0.1
+ ],
+ "final_wait": 1.5,
+ "command": "true",
+ "sent": "true ; printf '\\033]7701;commandpilot-end;a3b4c5d7;%d\\007' $?",
+ "marker_id": "a3b4c5d7",
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "unknown",
+  "exit_code": null,
+  "decided_by": null,
+  "waiting": null,
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": "no_marker_signal",
+  "display_has_no_marker": true
+ }
+}

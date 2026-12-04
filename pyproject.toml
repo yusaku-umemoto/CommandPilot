@@ -1,0 +1,68 @@
+[project]
+name = "commandpilot"
+# 版は src/commandpilot/__init__.py の __version__ の1か所だけ（REQ-89。下の [tool.setuptools.dynamic] で読む）
+dynamic = ["version"]
+description = "Terminal for network devices and servers, with LLM-assisted investigation (read-only)"
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "cryptography>=50.0",  # ssh-rsa（SHA-1）の署名の確かめ（ConvoyPilot の link/hostkey.py から引き継ぎ）
+    # paramiko の中の名前（_preferred_kex など）に頼るので版を固定する（ConvoyPilot と同じ。上げるときは古い SSH の確認をし直す）
+    "paramiko==5.1.0",
+    "pyserial>=3.5",
+    # OpenAI 互換の API（bearer 認証）への接続。DriftPilot の openai_client から引き継ぎ（truststore は足さない）。
+    # 版の範囲は写し元の DriftPilot の pyproject と同じ（決定者の指示）。Responses API（client.responses）を持つ版だけを許す
+    "openai>=3.31,<4",
+    "keyring>=25.7,<26",  # LLM の API キーを OS の資格情報保管から読む（ADR-0005 決定5。DriftPilot と同じ版の範囲）
+    "pywebview>=6.0",  # 画面。Windows は WebView2、Mac は WKWebView
+    # 部品の入出力の型（REQ-05）と LLM の関所の答えの型（REQ-04）を、同じ1つの正本（pydantic のモデル）にする。
+    # openai が使うので .venv には入っている（2.14.3）。版の範囲は決定者の回答（REQ-04 の質問2）
+    "pydantic>=2.10,<3",
+    # 端末の「見えない画面」（カーソルの行・代替画面の中かの判定）。LGPL-3.0 だが、改造せず別のライブラリのまま使い、
+    # 同梱してよいと決まっている（ADR-0009、ADR-0002 決定4）。版を固定する（REQ-12 の試しで 0.8.2 を確かめた。NOTICE に書いた）
+    "pyte==0.8.2",
+    # 機器一覧の取り込みで Excel（.xlsx の最初のシート）を読む（REQ-16。MIT）。使う所の中で import するので、
+    # 入っていなくても devices list などは動き、.xlsx の取り込みだけが「入っていません」で止まる
+    "openpyxl>=3.1,<4",
+    # 右クリックの貼り付けのクリップボードを Python の側で読む（REQ-31。Mac だけ。AppKit の NSPasteboard を直接 import する）。
+    # pywebview が Mac で連れてくる部品でもあるが、直接 import するので書く。関数の中で import するので、入っていなくても読み込みはできる
+    "pyobjc-framework-Cocoa>=12; sys_platform == 'darwin'",
+    # コマンドの分類の一覧（safety/rules/*.yaml と、利用者の追加 user-rules/*.yaml）を読む（REQ-36。MIT）。読むのは safe_load だけ。
+    # 分類の部品の中で、読み込むときにだけ import する。6.0.3 から Python 3.14 の配布物がある
+    "PyYAML>=6.0.3,<7",
+    # 共通部品 pilot_attachments（資料の読み取り。REQ-71）。使う所の中で import するので、無くても読み込みはでき、読むときに
+    # AttachmentError("dependency_missing") になる。pypdfium2：PDF の文字とページの画像（Apache-2.0 または BSD-3。PDFium 本体を含む。
+    # 5.x の PdfDocument・get_textpage・render の形に頼るので 6 の手前まで）。Pillow：画像のメタデータを除いて作り直す（MIT-CMU。
+    # 13 以上にするのは、信用できない資料を読む部品なので、12.x にある既知の弱点（12.0〜12.2 の PSD の範囲外書き込みなど）を外すため。
+    # 14 の手前まで）。この機械で確かめた版は pypdfium2 5.15.2・Pillow 13.0.0
+    "pypdfium2>=5.15,<6",
+    "Pillow>=13,<14",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+commandpilot-cli = "commandpilot.cli.main:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "ui: 画面を開くテスト。既定では流れない（pytest -m ui）",
+    "device: 実機・VM・Docker へ接続するテスト。既定では流れない（pytest -m device）",
+    "llm: 本物の LLM を呼ぶテスト。既定では流れない（pytest -m llm）",
+    "partspilot: 本物の PartsPilot を呼ぶテスト。既定では流れない",
+    "lab: 実験室のテスト。既定では流れない",
+    "external: 外のネットワークを使うテスト。既定では流れない",
+    "windows: Windows でだけ意味のあるテスト（ジョブオブジェクトなど）。Mac・Linux では skip される。既定の絞り込みには入れない",
+]
+addopts = "-m 'not ui and not device and not llm and not partspilot and not lab and not external'"
+
+[tool.setuptools.dynamic]
+version = { attr = "commandpilot.__version__" }
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

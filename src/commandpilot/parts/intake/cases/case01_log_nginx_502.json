@@ -1,0 +1,25 @@
+{
+  "input": {
+    "user_text": "昨日の夕方に www.example.com で 502 が出ました。nginx のログを見て、原因を調べてください。",
+    "target_kind": "log",
+    "targets": [
+      "nginx_error_20261114.log",
+      "nginx_access_20261114.log"
+    ]
+  },
+  "fake_response": {
+    "purpose": "www.example.com で昨日の夕方に出た 502 Bad Gateway の原因を、nginx のログから調べる。",
+    "conditions": [
+      "502 が返った時間帯が、アクセスログから特定できている。",
+      "エラーログに、502 の直前の upstream への接続の失敗が書かれているかがわかっている。",
+      "502 の原因として考えられることと、その根拠のログの行がまとまっている。"
+    ],
+    "kind": "investigate"
+  },
+  "expect": {
+    "all": [
+      "502",
+      "investigate"
+    ]
+  }
+}

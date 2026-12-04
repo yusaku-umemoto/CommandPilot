@@ -1,0 +1,58 @@
+{
+ "name": "zsh_exit0",
+ "category": "linux_end",
+ "shell": "zsh",
+ "description": "zsh。終了コード 0。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "user@web01:~% ",
+  "true ; printf '\\033]7701;commandpilot-end;3c4d5e6f;%d\\007' $?",
+  "\r\n",
+  "\u001b]7701;commandpilot-end;3c4d5e6f;0\u0007",
+  "user@web01:~% "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  0.05,
+  0.05
+ ],
+ "final_wait": 0,
+ "command": "true",
+ "sent": "true ; printf '\\033]7701;commandpilot-end;3c4d5e6f;%d\\007' $?",
+ "marker_id": "3c4d5e6f",
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "zsh",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "finished",
+  "exit_code": 0,
+  "decided_by": "marker",
+  "waiting": null,
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

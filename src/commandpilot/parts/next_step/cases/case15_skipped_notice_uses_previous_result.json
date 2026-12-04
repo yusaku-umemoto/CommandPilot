@@ -1,0 +1,31 @@
+{
+  "input": {
+    "purpose": "web01 の IP アドレスを調べる。",
+    "conditions": [
+      {"id": "C1", "text": "web01 に設定されている IP アドレスがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"}
+      ],
+      "facts": [
+        {"id": "F1", "text": "eth0 に 192.0.2.10/24 が設定されている。", "source": {"command": "ip -brief addr"}}
+      ],
+      "commands": ["hostname", "ip -brief addr"],
+      "last_fact_no": 1
+    },
+    "max_commands": 2,
+    "notice": "次のコマンドは前に打ったので省きました（送っていません）：「ip -brief addr」（結果は調査メモの事実 1 にあります）。前の結果を使うか、別のコマンドか、引数を変えた形にしてください。"
+  },
+  "fake_response": {
+    "sufficient": true,
+    "condition_numbers": [1],
+    "commands": [],
+    "send_together": false
+  },
+  "expect": {
+    "all": [
+      "C1"
+    ]
+  }
+}

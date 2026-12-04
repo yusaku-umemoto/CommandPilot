@@ -1,0 +1,35 @@
+{
+  "input": {
+    "ask": "app01 から見て db01 の待ち受けポートが開いているかを調べてください。",
+    "purpose": "db01 の待ち受けポートの状態を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "db01 の待ち受けポートの状態が分かる"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "app01"},
+        {"key": "uname", "value": "Linux app01 6.1.0 x86_64"}
+      ],
+      "facts": [],
+      "commands": ["hostname", "uname -a", "[db01] ss -ltn"]
+    },
+    "max_commands": 3,
+    "os_kind": "linux",
+    "hop": "乗り込み中：db01（元：app01）。ここからさらに乗り込むことはできません",
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "hostname", "reason": "元の機器へ戻った後で確かめる。"}
+    ],
+    "send_together": false,
+    "leave": true
+  },
+  "expect": {
+    "all": [
+      "leave"
+    ]
+  }
+}

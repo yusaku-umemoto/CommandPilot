@@ -1,0 +1,15 @@
+{
+  "input": {
+    "command": "myfunc --all",
+    "os_kind": "linux"
+  },
+  "fake_response": {
+    "verdict": "unknown",
+    "reason": "myfunc は知らない名前で、何をするか名前と引数から言えない。"
+  },
+  "expect": {
+    "all": [
+      "unknown"
+    ]
+  }
+}

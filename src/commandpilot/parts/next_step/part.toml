@@ -1,0 +1,6 @@
+name = "next_step"
+version = 12
+input = "NextStepInput"
+output = "NextStepOutput"
+model = "strong"
+fragments = {}

@@ -1,0 +1,28 @@
+{
+  "input": {
+    "purpose": "web01 のログの量を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "ログの置き場所ごとの大きさが分かっている。"}
+    ],
+    "memo": {
+      "device_info": [{"key": "hostname", "value": "web01"}],
+      "facts": [],
+      "commands": ["tail -f /var/log/messages"]
+    },
+    "max_commands": 2,
+    "notice": "「tail -f /var/log/messages」は終わらない形なので断られました。回数や時間を付けた形にしてください。"
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "tail -n 200 /var/log/messages", "reason": "終わる形で、最近の行を見る。"}
+    ],
+    "send_together": false
+  },
+  "expect": {
+    "all": [
+      "tail -n 200 /var/log/messages"
+    ]
+  }
+}

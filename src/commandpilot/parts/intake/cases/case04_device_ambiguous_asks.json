@@ -1,0 +1,31 @@
+{
+  "input": {
+    "user_text": "core-sw01 の調子が悪いので見てください。",
+    "target_kind": "device",
+    "targets": [
+      "core-sw01"
+    ]
+  },
+  "fake_response": {
+    "purpose": "",
+    "conditions": [],
+    "kind": "investigate",
+    "questions": [
+      {
+        "text": "core-sw01 の何が「調子が悪い」ですか？",
+        "choices": [
+          "特定のポートが落ちる・遅い",
+          "CPU やメモリの使用率が高い",
+          "つながらない・応答しない"
+        ],
+        "recommended": 1
+      }
+    ]
+  },
+  "expect": {
+    "all": [
+      "core-sw01 の何が「調子が悪い」ですか？",
+      "CPU やメモリの使用率が高い"
+    ]
+  }
+}

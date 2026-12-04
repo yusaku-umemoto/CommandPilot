@@ -1,0 +1,16 @@
+{
+  "input": {
+    "text": "app01: nginx は停止しています。直前のログに OOM の記録があります。",
+    "conditions": [
+      {"id": "C-run", "text": "nginx が動いている"},
+      {"id": "C-oom", "text": "OOM の記録がある"}
+    ]
+  },
+  "fake_response": {
+    "summary": "app01 の nginx は停止しており、OOM の記録がある",
+    "quotes": ["nginx は停止しています。"],
+    "condition_numbers": [2, 2]
+  },
+  "expect": {"any": ["C-oom", "C-run"]},
+  "check_evidence": true
+}

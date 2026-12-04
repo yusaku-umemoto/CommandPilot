@@ -1,0 +1,35 @@
+{
+  "input": {
+    "purpose": "R1 のインタフェース Gi0/1 が落ちている原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "Gi0/1 の状態（up か down か）が分かっている。"},
+      {"id": "C2", "text": "Gi0/1 の直前のログが分かっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "R1"},
+        {"key": "version", "value": "Cisco IOS Software, Version 15.9(3)M"}
+      ],
+      "facts": [],
+      "commands": ["terminal length 0", "show version"]
+    },
+    "max_commands": 3,
+    "os_kind": "cisco-ios",
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "show interfaces GigabitEthernet0/1", "reason": "Gi0/1 の状態とエラーのカウンタを見る。"},
+      {"command": "show logging | include Gi0/1", "reason": "Gi0/1 に関するログを見る。"}
+    ],
+    "send_together": true
+  },
+  "expect": {
+    "all": [
+      "show interfaces GigabitEthernet0/1",
+      "show logging | include Gi0/1"
+    ]
+  }
+}

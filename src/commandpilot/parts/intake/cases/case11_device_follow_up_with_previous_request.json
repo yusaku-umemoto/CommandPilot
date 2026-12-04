@@ -1,0 +1,31 @@
+{
+  "input": {
+    "user_text": "さっきの機器の DNS サーバーも教えて",
+    "target_kind": "device",
+    "targets": [
+      "web01"
+    ],
+    "previous_request": {
+      "ask": "web01 の IP アドレスを調べて",
+      "purpose": "web01 の IP アドレスを調べる。",
+      "conditions": [
+        {"id": "C1", "text": "web01 に設定されている IP アドレスがわかっている。", "satisfied": true}
+      ],
+      "devices": [
+        "web01"
+      ]
+    }
+  },
+  "fake_response": {
+    "purpose": "web01 が使っている DNS サーバーを調べる。",
+    "conditions": [
+      "web01 が参照している DNS サーバーのアドレスがわかっている。"
+    ],
+    "kind": "investigate"
+  },
+  "expect": {
+    "all": [
+      "DNS サーバー"
+    ]
+  }
+}

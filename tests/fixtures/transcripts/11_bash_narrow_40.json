@@ -1,0 +1,17 @@
+{
+ "name": "bash_narrow_40",
+ "shell": "bash",
+ "description": "40桁の狭い窓で、出力の長い行が折り返す（ちょうど40桁の行も含む）。",
+ "width": 40,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ ",
+  "ls -l /var/log",
+  "\r\n\u001b[?2004l\r",
+  "total 24\r\n-rw-r--r-- 1 root root 12345 Nov  1 09:00 syslog\r\n-rw-r--r-- 1 root root  777 Nov  1 08:30\r\n-rw-r--r-- 1 root root  4096 Oct 31 23:59 auth.log\r\ndrwxr-xr-x 2 root root  4096 Oct 30 06:25 apt\r\n",
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ "
+ ],
+ "command_sent_at": 1,
+ "command": "ls -l /var/log",
+ "answer": {"prompt_line": "user@web01:~$", "echo_text": "ls -l /var/log", "fullscreen": false}
+}

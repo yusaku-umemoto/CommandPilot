@@ -1,0 +1,17 @@
+{
+ "name": "zsh_rprompt",
+ "shell": "zsh",
+ "description": "zsh の左のプロンプトのほかに、右のプロンプト（時刻）を出す。カーソルは位置を動かす制御で左のプロンプトの後ろへ戻る。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[0m\u001b[27m\u001b[24m\u001b[Juser@web01 ~ %                                                         10:42:07\u001b[64D\u001b[?1h\u001b=\u001b[?2004h",
+  "ls",
+  "\u001b[?1l\u001b>\u001b[?2004l\r\r\n",
+  "Desktop  Documents  notes.txt\r\n",
+  "\u001b[0m\u001b[27m\u001b[24m\u001b[Juser@web01 ~ %                                                         10:42:09\u001b[64D\u001b[?1h\u001b=\u001b[?2004h"
+ ],
+ "command_sent_at": 1,
+ "command": "ls",
+ "answer": {"prompt_line": "user@web01 ~ %", "echo_text": "ls", "fullscreen": false}
+}

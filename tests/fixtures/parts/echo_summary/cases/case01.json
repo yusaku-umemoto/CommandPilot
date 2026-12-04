@@ -1,0 +1,16 @@
+{
+  "input": {
+    "text": "web01 の ens3 は 192.0.2.10/24 で up です。\nログに link flap はありません。",
+    "conditions": [
+      {"id": "C-link", "text": "ens3 が up である"},
+      {"id": "C-flap", "text": "link flap が起きていない"}
+    ]
+  },
+  "fake_response": {
+    "summary": "web01 の ens3 は up で、link flap はない",
+    "quotes": ["ens3 は 192.0.2.10/24 で up です。", "ログに link flap はありません。"],
+    "condition_numbers": [1, 2]
+  },
+  "expect": {"all": ["web01", "C-link", "C-flap"]},
+  "check_evidence": true
+}

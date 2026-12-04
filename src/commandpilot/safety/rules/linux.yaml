@@ -1,0 +1,352 @@
+# コマンドの分類の一覧：Linux（ADR-0014 決定5。REQ-36）
+# 中身は docs/notes/classification-draft-linux.md の表を、決定者の4つの決定（2026-11-17）を当てて写したもの。
+# 形の説明は src/commandpilot/safety/classify/loader.py と matcher.py の説明を見る。形が違うと起動時の誤りになる（黙って無視しない）。
+# 利用者の追加は、設定の置き場所の user-rules/linux.yaml に書く。足せるのは厳しくする向きだけ。
+#
+# 項目の書き方（1項目＝1行の { } か、複数行の対応表）：
+#   command      コマンド名（名前か名前の並び。* が使える）。YAML では yes・no・on・off は引用符で囲む（"yes"）
+#   subcommand   サブコマンドの形。語を空白で区切り、| で言い換え、末尾の語が ? で終われば省略できる。並べると「どれかに当たれば」
+#                語の末尾の ~ は「その語の頭だけに縮めた形（d・de・del…）も当たる」（iproute2・nmcli は動詞を頭の一致で受け付ける。危険・印の項目だけで使う）
+#   オプションの形  -x は まとめ書きの中の x／-exec はその語そのもの／--long は --long と --long=…／末尾の * は前方一致／=-b はその語そのものだけ。
+#                長いオプション（--long）は、頭だけに縮めた形（--lon）も、with_any と、読み取り・危険・変更の without では当たったとみなす（厳しい側。GNU のコマンドは縮めても受け付ける）
+#   value_options 値を取るオプション（位置引数の数え方を正しくするため）
+#   with_any     どれかがあれば当たる   without  どれも無いときだけ当たる   unless_all  組の全部がそろっていなければ当たる
+#   only_options 使ってよいオプションをこれだけに限る
+#   args_any・args_all・args_none・max_args・min_args  位置引数（サブコマンドの後ろ）の形
+#   check        データで書けない判定の名前（classify/checks.py）
+#   example      終わらない形の項目に要る。回数や時間を付けた形の例（before → after）
+version: 1
+
+# ---------------------------------------------------------------------------
+# 読み取り（コマンド名＋許すサブコマンド＋外すオプション＋条件）
+# ---------------------------------------------------------------------------
+read:
+  # ファイル・文字
+  - {command: [cat, head, tail, ls, stat, wc, du, df, readlink, realpath, basename, dirname, strings, od, hexdump, md5sum, sha1sum, sha256sum, sha512sum, diff, cmp, grep, egrep, fgrep, zcat, zgrep, xzcat, bzcat, cut, tr, column, nl, jq], note: "ファイル・文字を読む（tail -f は参照系のまま「終わらない」の印を付ける）"}
+  - {command: [echo, printf, pwd, "true", "false"], note: "文字を出すだけ（> などのリダイレクトは別に見る）"}
+  - {command: file, without: [-C, --compile], note: "ファイルの種類を調べる"}
+  - {command: tree, without: [-o], value_options: [-L, -P, -I, --charset], note: "出力ファイルを指す -o は外す"}
+  - {command: rg, without: ["--pre*", "--hostname-bin*"], note: "検索（外のコマンドを動かす --pre は外す）"}
+  - {command: xxd, max_args: 1, value_options: [-c, -g, -l, -s, -o], note: "出力ファイルの引数は外す"}
+  - {command: sort, without: [-o, "--output*", "--compress-program*"], value_options: [-k, -t, -T, -S, --key, --field-separator], note: "出力ファイルを指す -o は外す"}
+  - {command: uniq, max_args: 1, value_options: [-f, -s, -w, --skip-fields, --skip-chars, --check-chars], note: "出力ファイルの引数は外す"}
+  - {command: find, without: ["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint*", "-fls"], value_options: [-name, -iname, -path, -ipath, -wholename, -regex, -iregex, -type, -xtype, -mtime, -atime, -ctime, -mmin, -amin, -cmin, -newer, -newermt, -size, -user, -group, -uid, -gid, -perm, -maxdepth, -mindepth, -links, -inum, -samefile, -fstype, -printf, -lname, -ilname, -used], note: "-exec・-delete・-fprint などを含まないときだけ"}
+  - {command: find, with_any: ["-exec", "-execdir"], check: find_exec_runs_reads, value_options: [-name, -iname, -path, -ipath, -wholename, -regex, -iregex, -type, -xtype, -mtime, -atime, -ctime, -mmin, -amin, -cmin, -newer, -newermt, -size, -user, -group, -uid, -gid, -perm, -maxdepth, -mindepth, -links, -inum, -samefile, -fstype, -printf, -lname, -ilname, -used], note: "-exec・-execdir の後ろが、中身を出さない読むだけのコマンド（ls・stat・file・wc・du・md5sum など）だけのとき。cat・head・tail・grep は、見つけたファイルが秘密ファイルか分からないので外す（-ok・-delete も外す。決定者の決定 2026-11-20。EXP-0030）"}
+  - {command: [test, "["], note: "条件を確かめるだけ（ファイルがあるか・読めるか など。秘密ファイルは印が付く。決定者の決定 2026-11-20。EXP-0030）"}
+  - {command: [awk, gawk, mawk, nawk], check: awk_program_is_safe, note: "プログラムの字を丸ごと見て、最初の print より後ろに > か | が無く、system・getline・close・fflush・@ の字が無いときだけ"}
+  - {command: sed, without: [-i, "--in-place*"], check: sed_script_is_safe, note: "-i が無く、スクリプトに w・W・e・r・R の命令が無いときだけ"}
+  - {command: getent, note: "名前の問い合わせ（shadow・gshadow は秘密ファイルの印）"}
+  - {command: [which, whereis, type], note: "コマンドの場所を調べる"}
+  - {command: command, with_any: [-v, -V], only_options: [-v, -V, -p], min_args: 1, note: "コマンドの場所を調べるだけ（-v・-V。後ろにコマンドを付けて動かす形は opaque のまま。決定者の決定 2026-11-19）"}
+  - {command: passwd, with_any: [-S, --status], only_options: [-S, --status], max_args: 1, note: "パスワードの状態を見るだけ（-S・--status と利用者の名前0個か1個。ほかのオプションが1つでもあれば変更。縮めた形（--stat）も変更。決定者の決定 2026-11-19）"}
+  - {command: chage, with_any: [-l, --list], only_options: [-l, --list], min_args: 1, max_args: 1, note: "パスワードの期限を見るだけ（-l・--list と利用者の名前ちょうど1個。ほかのオプションが1つでもあれば変更。縮めた形（--li）も変更。決定者の決定 2026-11-19）"}
+  - {command: namei, note: "パスの各段の種類・権限を並べるだけ（書き込むオプションを持たない。オプションを問わず参照系。秘密ファイルは印が付く。決定者の決定 2026-11-19）"}
+  - {command: sshd, with_any: [-T, -t, -G], only_options: [-T, -t, -G, "=-C", "=-f"], value_options: [-C, -f], max_args: 0, note: "sshd の設定を表示・確かめるだけ（-T・-t・-G のどれかがあり、オプションは -T・-t・-G・-C <値>・-f <設定ファイル> だけ。オプションでない引数は0個。sshd を起動しない。-E・-o・-h など1つでも他があれば変更。-C・-f は値と別の語で書く（-ft や -Tf のようにくっつけた形は変更）。-f に秘密ファイルを渡すと印が付く。決定者の決定 2026-11-19）"}
+  # システム
+  - {command: [uname, uptime, whoami, id, w, who, last, groups, printenv, locale, lsb_release, free, lscpu, lsblk, lsmem, lspci, lsusb, lsmod, findmnt, ps, pgrep, pstree, nproc, getconf, getenforce, sestatus, aa-status, top, lsattr], note: "システムの状態を見る"}
+  - {command: lastlog, without: [-C, -S, --clear, --set], value_options: [-u, -t, -b, --user, --time, --before], note: "ログインの記録を見る（記録を消す・書く -C・-S は外す）"}
+  - {command: blkid, without: [-g, -w], value_options: [-c, -o, -s, -t, -L, -U, -n], note: "ブロックデバイスの情報を見る（キャッシュを書く -g・-w は外す）"}
+  - {command: dmidecode, without: ["--dump-file*"], note: "ハードウェアの情報（高負荷の参照系の印）"}
+  - {command: [fdisk, sfdisk, gdisk, sgdisk, parted], with_any: [-l, --list], note: "パーティションの一覧を見るだけ（-l。変える形は危険）"}
+  - {command: tcpdump, without: [-w, -z, -C, -G, -W, -Z], value_options: [-i, -c, -s, -r, -F, -E, -M, -T, -V, -y, -B, -j, -m], note: "パケットを見る（ファイルへ書く -w・-z・-C・-G・-W は外す。高負荷の参照系と終わらないの印）"}
+  - {command: hostname, max_args: 0, only_options: [-f, -s, -i, -I, -d, -a, -A, -y, --fqdn, --short, --ip-address, --all-ip-addresses, --domain, --alias, --long, --yp, --nis, --all-fqdns], note: "引数なし（ホスト名を変える形は外す）"}
+  - {command: hostnamectl, subcommand: "status?", max_args: 0, note: "引数なしか status"}
+  - {command: timedatectl, subcommand: "status|show|timesync-status|show-timesync|list-timezones?", note: "status・show など"}
+  - {command: date, without: [-s, "--set*"], args_none: ["[!+]*"], value_options: [-d, -r, -f, --date, --reference, --file], note: "時刻を変える -s と、MMDDhhmm の形の引数は外す"}
+  - {command: [vmstat, iostat, mpstat], note: "統計（回数が無ければ「終わらない」の印）"}
+  - {command: sar, without: [-o], note: "統計（ファイルを書く -o は外す。回数が無ければ「終わらない」の印）"}
+  - {command: mount, max_args: 0, only_options: [-l, -t, -v, "--show-labels", "--types*", "--verbose"], value_options: [-t, -O, --types], note: "引数なし（マウントする形は外す）"}
+  - {command: swapon, with_any: ["--show", -s, --summary], only_options: ["--show*", "--noheadings", "--raw", "--bytes", "--output*", -s, --summary], note: "--show だけ"}
+  - {command: ulimit, with_any: [-a], only_options: [-a, -S, -H], note: "-a だけ"}
+  - {command: sysctl, without: [-w, "--write*", -p, --system, "--load*", -f], args_none: ["*=*"], value_options: [-r, --pattern], note: "値を書く -w・-p・--system・名前=値は外す"}
+  - {command: dmesg, without: [-c, -C, --clear, --read-clear, -D, --console-off, -E, --console-on, -n, "--console-level*"], value_options: [-l, --level, -f, --facility], note: "ログの消去・コンソールの変更は外す（-w・--follow は参照系のまま「終わらない」の印を付ける）"}
+  - {command: crontab, with_any: [-l], only_options: [-l, -u], value_options: [-u], note: "-l だけ"}
+  # サービス・ログ
+  - {command: systemctl, subcommand: "status|show|cat|list-units|list-unit-files|list-timers|list-sockets|list-dependencies|list-jobs|is-active|is-enabled|is-failed|get-default|show-environment", without: [-H, "--host*", -M, "--machine*"], value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root, --kill-whom, --kill-value], note: "状態を見るサブコマンドだけ"}
+  - {command: service, subcommand: "* status", note: "service <名前> status"}
+  - {command: service, with_any: ["--status-all"], note: "service --status-all"}
+  - {command: journalctl, without: ["--vacuum*", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--verify", "--interval*", "--force*"], value_options: [-u, -n, -p, -t, -S, -U, -o, -D, -F, -g, -M, -m, --unit, --lines, --priority, --identifier, --since, --until, --output, --directory, --grep, --cursor, --after-cursor, -c], note: "ログを読む（消す・回す・書く形は外す。-f・--follow は参照系のまま「終わらない」の印を付ける）"}
+  - {command: loginctl, subcommand: "list-*|show-*|status|session-status|user-status|seat-status?", note: "list-*・show-*・status"}
+  # ネットワーク
+  - command: ip
+    subcommand:
+      - "address|addr|a show|list|lst|ls|sh|s?"
+      - "link|l show|list|lst|ls?"
+      - "route|r|ro show|list|lst|ls|get?"
+      - "neighbor|neighbour|neigh|n show|list|lst|ls|get?"
+      - "rule|ru show|list|lst|ls?"
+      - "maddress|maddr|m show|list|lst|ls?"
+      - "netns|ns list|show?"
+    only_options: ["-4", "-6", "-0", -s, -stats, -statistics, -d, -details, -o, -oneline, -br, -brief, -c, -color, -j, -json, -p, -pretty, -t, -timestamp, -ts, -tshort, -h, -human, -human-readable, -r, -resolve, -a, -all, -n, -netns, -f, -family, -N, -Numeric, -l, -loops]
+    value_options: [-n, -netns, -f, -family, -l, -loops]
+    note: "show・list・get だけ（add・del・change・replace・flush・set・-batch・-force は外す）"
+  - {command: ss, without: [-K, --kill, -D, "--diag*"], value_options: [-A, -f, -F, --query, --family, --filter], note: "ソケットを見る（ソケットを切る -K は外す）"}
+  - {command: netstat, note: "ソケット・経路を見る"}
+  - {command: ifconfig, max_args: 1, only_options: [-a, -s, -v], note: "引数なしか IF 名だけ"}
+  - {command: route, max_args: 0, only_options: [-n, -e, -ee, -v, -C, -F], note: "引数なしか -n"}
+  - {command: arp, only_options: [-a, -n, -e, -v], note: "-a・-n"}
+  - {command: ethtool, max_args: 1, only_options: [-i, -S, -k, -g, -a, -c, -m, --driver, --statistics, --show-features, --show-ring, --show-pause, --show-coalesce, --module-info], note: "表示するオプションだけ（設定を変えるものと LED を光らせる -p は外す）"}
+  - {command: nmcli, subcommand: ["general status", "device|dev|d status|show?", "connection|con|c show|s?"], without: [-s, --show-secrets], value_options: [-f, --fields, -m, --mode, -c, --colors, -w, --wait, -e, --escape, -a], note: "general status・device status/show・connection show"}
+  - {command: resolvectl, subcommand: "status|query|statistics?", note: "status・query"}
+  - {command: [dig, nslookup, host, traceroute, tracepath], note: "名前・経路の問い合わせ"}
+  - {command: ping, without: [-f], value_options: [-c, -w, -i, -s, -t, -I, -W, -m, -M, -Q, -p, -S, -F, -l, -T], note: "ping（回数も時間も無ければ「終わらない」の印。-f は外す）"}
+  - {command: ping6, without: [-f], value_options: [-c, -w, -i, -s, -t, -I, -W, -m, -M, -Q, -p, -S, -F, -l, -T], note: "ping6"}
+  - {command: [nc, ncat, netcat], with_any: [-z], only_options: [-z, -v, -w, -n, -u, "-4", "-6"], value_options: [-w], min_args: 2, max_args: 2, note: "宛先とポート（範囲も可）を調べるだけの nc -z（待ち受け・コマンドを動かす形・-p などは外す。外への送信の印は付く）"}
+  - {command: mtr, value_options: [-c, --report-cycles, -i, -s, -a, -f, -m, -o, -B, -P], note: "mtr（-r と -c がそろわなければ「終わらない」の印）"}
+  - {command: [iptables, ip6tables], with_any: [-L, -S, "--list*"], only_options: [-L, -S, "--list*", -t, --table, -n, --numeric, -v, --verbose, -x, --exact, --line-numbers, -w, --wait], value_options: [-t, --table, -w, --wait], note: "-L・-S だけ"}
+  - {command: [iptables-save, ip6tables-save], without: [-f, "--file*"], value_options: [-t, --table], note: "ファイルの引数なし"}
+  - {command: nft, subcommand: "list", without: [-f, "--file*", -i, --interactive], note: "nft list …"}
+  - {command: firewall-cmd, with_any: ["--state", "--list-*", "--get-*", "--query-*", "--info-*"], only_options: ["--state", "--list-*", "--get-*", "--query-*", "--info-*", "--permanent", "--zone*", "--policy*", "--ipset*", "--service*", "--version"], value_options: [--zone, --policy, --ipset, --service, --icmptype], note: "--list-*・--state・--get-*"}
+  - {command: ufw, subcommand: "status", note: "ufw status"}
+  - {command: conntrack, with_any: [-L, -S, -C], without: [-D, -F, -I, -U, -E, --delete, --flush, --create, --update, --event], note: "conntrack -L"}
+  - {command: bridge, subcommand: ["link|fdb|vlan|mdb show|list|get?"], note: "bridge link / fdb show"}
+  - {command: tc, subcommand: ["qdisc|class|filter|chain|action show|list|ls?"], note: "tc … show"}
+  # パッケージ
+  - {command: rpm, with_any: [-q, --query, "--queryformat*", "--qf*", -V, --verify, -K, --checksig], only_options: [-q, -a, -f, -p, -g, -i, -l, -c, -d, -L, -s, -R, -v, -V, -K, --query, --all, --file, --package, --group, --info, --list, --configfiles, --docfiles, --licensefiles, --state, --requires, --provides, --whatprovides, --whatrequires, --whatconflicts, --whatobsoletes, --whatrecommends, --whatsuggests, --whatsupplements, --whatenhances, --conflicts, --obsoletes, --recommends, --suggests, --supplements, --enhances, --changelog, --scripts, --triggers, --triggerscripts, --filetriggers, --last, --dump, --fileprovide, --filerequire, --querytags, --verbose, --verify, --checksig, --nodigest, --nosignature, --nofiledigest, --nodeps, --nomanifest, --nofiles, --nolinkto, --nomode, --nomtime, --nordev, --nouser, --nogroup, --nocaps, --nosize, --noconfig, --noghost, --qf, --queryformat, --hdrid, --pkgid, --fileid, --tid, --triggeredby, --allfiles], value_options: [--qf, --queryformat, --hdrid, --pkgid, --fileid, --tid, --triggeredby, --whatprovides, --whatrequires, --whatconflicts, --whatobsoletes, --whatrecommends, --whatsuggests, --whatsupplements, --whatenhances], without: ["--specfile*", "--pipe*", "--eval*", -E, "--define*", "--predefine*", "--load*", -D, "--macros*", "--rcfile*", "--root*", "--dbpath*", "--install*", "--upgrade*", "--erase*", "--freshen*", "--reinstall*", -U, -F, "--import*", "--addsign*", "--resign*", "--rebuilddb*", "--initdb*", "--setperms*", "--setugids*", "--restore*"], check: no_shell_macro, note: "rpm -q など（問い合わせ・確かめに使うオプションだけを許す。マクロを読み込む --define・--predefine・--load・--macros・--rcfile・--eval・--pipe・--root・--dbpath などは外す）"}
+  - {command: dpkg, with_any: [-l, -L, -s, -S, -p, -W, -C, -V, --list, --listfiles, --status, --search, --print-avail, --get-selections, --audit, --verify], without: [-i, -r, -P, --install, --remove, --purge, --configure, --unpack], note: "dpkg -l・-L・-s など"}
+  - {command: apt, subcommand: "list|show|search|policy|showpkg|depends|rdepends", note: "apt list・show など"}
+  - {command: [apt, apt-get], subcommand: "install|remove|purge|upgrade|dist-upgrade|full-upgrade|autoremove|reinstall|build-dep", with_any: [-s, --simulate, --just-print, --dry-run, --recon, --no-act], check: apt_simulate_without_value, args_none: ["[Yy][Ee][Ss]", "[Nn][Oo]", "[Tt][Rr][Uu][Ee]", "[Ff][Aa][Ll][Ss][Ee]", "[Ww][Ii][Tt][Hh]", "[Ww][Ii][Tt][Hh][Oo][Uu][Tt]", "[Oo][Nn]", "[Oo][Ff][Ff]", "[Ee][Nn][Aa][Bb][Ll][Ee]", "[Dd][Ii][Ss][Aa][Bb][Ll][Ee]", "0", "1"], only_options: [-s, -y, -q, -V, -f, -m, --simulate, --just-print, --dry-run, --recon, --no-act, --yes, --assume-yes, --quiet, --no-install-recommends, --install-recommends, --only-upgrade, --purge, --auto-remove, --autoremove, --fix-broken, --ignore-missing, --fix-missing, --verbose-versions, --target-release, --default-release, --no-upgrade], value_options: [--target-release, --default-release], note: "試しに流すだけ（-s・--simulate・--dry-run など。何も入れ替えない）。apt は -s の直後の no・false・off などと、--simulate=no の形を「試しに流さない」と読むので、そうした形と、-ts のように値を取る短い -t と束ねた形は外す。-o・-c・-d などの設定を変える・取り寄せるオプションが付いた形も参照系にしない"}
+  - {command: apt-cache, subcommand: "policy|show|search|depends|rdepends|showpkg|madison|stats|pkgnames|dump", note: "apt-cache"}
+  - {command: [dnf, yum], subcommand: ["list|info|repolist|search|provides|whatprovides|repoquery|check-update|deplist|updateinfo", "history list|info?"], note: "list・info・repolist など"}
+  - {command: snap, subcommand: "list|info|find|services|changes|version|connections", note: "snap list"}
+  - {command: [pip, pip3], subcommand: "list|show|freeze|check|inspect", note: "pip list・show"}
+  # コンテナ
+  - command: [docker, podman]
+    subcommand:
+      - "ps|images|info|version|inspect|logs|top|port|diff|history|stats"
+      - "network ls|inspect|list"
+      - "volume ls|inspect|list"
+      - "container ls|ps|list|inspect|logs|stats|top|port|diff"
+      - "image ls|list|inspect|history"
+      - "system df|info"
+    value_options: [-H, --host, -c, --context, --config, -l, --log-level, --tail, -n, --since, --until, -f, --filter, --format]
+    note: "状態を見るサブコマンドだけ（logs -f・stats の --no-stream なしは参照系のまま「終わらない」の印を付ける）"
+  - command: kubectl
+    subcommand: ["get|describe|logs|top|version|api-resources|api-versions|cluster-info|explain|events", "config view|current-context|get-contexts|get-clusters|get-users", "auth can-i"]
+    value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, --cluster, --user, -l, --selector, -o, --output, -c, --container, --tail, --since, --since-time, --field-selector]
+    note: "状態を見るサブコマンドだけ（logs -f・get -w は参照系のまま「終わらない」の印を付ける。config view --raw は秘密ファイルの印）"
+
+# ---------------------------------------------------------------------------
+# 危険（当たれば読み取りの一覧は見ない）
+# ---------------------------------------------------------------------------
+danger:
+  # 壊す
+  - {command: rm, with_any: [-r, -R, --recursive, "--no-preserve-root*"], note: "再帰して消す"}
+  - {command: ["mkfs*", mke2fs, mkswap, wipefs, shred], note: "ディスクの中身を壊す"}
+  - {command: dd, args_any: ["of=*"], note: "of= に書き出す"}
+  - {command: [fdisk, sfdisk, gdisk, sgdisk, cfdisk, parted], without: [-l, --list], note: "パーティションを変える（-l だけなら参照系）"}
+  - {command: [lvremove, vgremove, pvremove], note: "論理ボリュームなどを消す"}
+  - {command: mdadm, with_any: ["--zero-superblock"], note: "RAID の情報を消す"}
+  - {command: crontab, with_any: [-r], note: "crontab を消す"}
+  - {command: userdel, with_any: [-r, --remove], note: "利用者とホームを消す"}
+  - {command: [chmod, chown, chgrp], with_any: [-R, --recursive], note: "再帰して権限・持ち主を変える"}
+  - {command: [tee, truncate], check: writes_to_danger_target, note: "/etc/ などの危険な書き先へ書く"}
+  - {command: [cp, mv, install, ln], check: destination_is_danger_target, note: "/dev/sd*・/etc/ などの危険な書き先へ書く（書き先は最後の引数か -t の値）"}
+  # 再起動・停止
+  - {command: [reboot, shutdown, halt, poweroff, telinit, kexec], note: "再起動・停止"}
+  - {command: init, args_any: ["0", "6"], note: "init 0・6"}
+  - {command: systemctl, subcommand: "reboot|poweroff|halt|kexec|rescue|emergency|isolate|suspend|hibernate|hybrid-sleep|soft-reboot", value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root], note: "再起動・停止・動作モードの切り替え"}
+  # 全体に効く
+  - {command: kill, check: kill_targets_init_or_all, note: "PID 1 か、すべてのプロセス（-1）に送る"}
+  - {command: killall5, note: "すべてのプロセスに送る"}
+  - {command: [iptables, ip6tables], with_any: [-F, -X, --flush, --delete-chain], note: "ファイアウォールの全消し"}
+  - {command: nft, subcommand: "flush~ ruleset~", note: "ファイアウォールの全消し"}
+  - {command: nft, args_any: ["flush*ruleset*"], note: "ファイアウォールの全消し（1語で渡した形）"}
+  - {command: swapoff, with_any: [-a, --all], note: "すべてのスワップを止める"}
+  - {command: sysctl, with_any: [-p, --system, "--load*", -f], note: "設定全体の読み直し"}
+
+# ---------------------------------------------------------------------------
+# 変更（自動の段階では OK なしで送られるもの。危険・読み取りに当たらないもの）
+# ---------------------------------------------------------------------------
+change:
+  - {command: systemctl, subcommand: "start|stop|restart|reload|reload-or-restart|try-restart|force-reload|enable|disable|mask|unmask|daemon-reload|daemon-reexec|set-default|reenable|reset-failed|kill|set-property", value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root, --kill-whom, --kill-value], note: "サービスの操作"}
+  - {command: service, subcommand: "* start|stop|restart|reload|force-reload|try-restart", note: "サービスの操作"}
+  - {command: sysctl, with_any: [-w, "--write*"], note: "カーネルの値を書く"}
+  - {command: sysctl, args_any: ["*=*"], note: "名前=値でカーネルの値を書く"}
+  - {command: [apt, apt-get, dnf, yum], subcommand: "install|remove|purge|upgrade|update|autoremove|dist-upgrade|full-upgrade|erase|reinstall|downgrade|clean|autoclean", note: "パッケージの操作"}
+  - {command: rpm, with_any: [-i, -U, -e, -F, --install, --upgrade, --erase, --freshen], note: "パッケージの操作"}
+  - {command: dpkg, with_any: [-i, -r, -P, --install, --remove, --purge, --configure], note: "パッケージの操作"}
+  - {command: [pip, pip3], subcommand: "install|uninstall", note: "パッケージの操作"}
+  - {command: snap, subcommand: "install|remove|refresh|revert|enable|disable|set", note: "パッケージの操作"}
+  - {command: [cp, mv, mkdir, touch, ln, chmod, chown, chgrp, rm, rmdir, install, truncate, tee], note: "ファイルの作成・変更・削除（再帰・危険な書き先は危険）"}
+  - {command: sed, with_any: [-i, "--in-place*"], note: "ファイルをその場で書き換える"}
+  - {command: [useradd, usermod, groupadd, groupmod, groupdel, userdel, passwd, chpasswd, chage], note: "利用者・グループの操作（パスワードは人が入力。passwd -S・chage -l だけは参照系の一覧が先に当たる。決定者の決定 2026-11-19）"}
+  - {command: sshd, note: "SSH サーバーの起動など（-T・-t・-G で設定を表示・確かめるだけの形は参照系の一覧が先に当たる。オプションなし・-D・-d・-p など起動する形や、-E・-o・-h を付けた形は変更。決定者の決定 2026-11-19）"}
+  - {command: [kill, pkill, killall], note: "プロセスへシグナルを送る（PID 1 と -1 は危険）"}
+  - {command: [mount, umount, swapon, swapoff], note: "マウント・スワップの操作"}
+  - {command: timedatectl, subcommand: "set-*", note: "時刻・時間帯を変える"}
+  - {command: hostnamectl, subcommand: "set-*", note: "ホスト名などを変える"}
+  - {command: hostname, note: "ホスト名を変える（引数なしは参照系）"}
+  - {command: date, with_any: [-s, "--set*"], note: "時刻を変える"}
+  - {command: crontab, note: "crontab を書き換える（-l は参照系、-r は危険）"}
+  - {command: journalctl, with_any: ["--vacuum*", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--verify", "--interval*", "--force*"], note: "ジャーナルの整理・書き込み"}
+  - {command: dmesg, with_any: [-c, -C, --clear, --read-clear, -D, --console-off, -E, --console-on, -n, "--console-level*"], note: "カーネルログの消去・コンソールの変更"}
+  - {command: [modprobe, insmod, rmmod, setenforce], note: "カーネルモジュール・SELinux の操作"}
+  # IF・経路・ファイアウォール（管理の経路に触れば「接続が切れるおそれ」の印）
+  - {command: ip, args_none: [e, ex, exe, exec], value_options: [-n, -netns, -f, -family, -l, -loops], note: "ip の変更（ip netns exec は何が起きるか決められないので「わからない」）"}
+  - {command: [nmcli, ifup, ifdown, ifconfig, route, netplan, firewall-cmd, ufw, iptables, ip6tables, iptables-restore, ip6tables-restore, nft, ethtool, tc, bridge, brctl, ipset], note: "IF・経路・ファイアウォールの変更"}
+
+# ---------------------------------------------------------------------------
+# 印
+# ---------------------------------------------------------------------------
+marks:
+  # 外への送信（共通の URL の形は common.yaml の unisonpilot.url_schemes）
+  external_send:
+    # bash は /dev/tcp/ホスト/ポート・/dev/udp/ホスト/ポート へのリダイレクトで外へつなぐ（nc と同じ持ち出しの形）。案の表に無い、REQ-36 のレビューで足した
+    paths:
+      - /dev/tcp/*
+      - /dev/udp/*
+    commands:
+      - {command: [curl, wget, scp, sftp, nc, ncat, netcat, socat, ftp, tftp, lftp, smbclient, mail, mailx, sendmail], note: "外へ送る・外から取る"}
+      - {command: rsync, args_any: ["*:*"], note: "ホスト:の形でほかの機器と同期する"}
+      - {command: git, subcommand: "push|clone|fetch|pull", value_options: [-C, -c, --git-dir, --work-tree], note: "リモートへつなぐ git"}
+      - {command: [docker, podman], subcommand: ["push|pull|login", "image push|pull"], value_options: [-H, --host, -c, --context, --config, -l, --log-level], note: "レジストリへつなぐ"}
+      - {command: ssh, min_args: 2, value_options: [-p, -i, -l, -o, -J, -L, -R, -D, -F, -b, -c, -E, -m, -S, -w, -B, -I, -O, -W], note: "別のホストでコマンドを動かす"}
+  # 秘密ファイル（ADR-0014 決定4 と決定者の決定4）。出力は LLM に渡さない（ADR-0017 決定6。渡さない処理は REQ-37・38）
+  secret_file:
+    paths:
+      - /etc/shadow
+      - /etc/gshadow
+      - /etc/shadow-
+      - /etc/gshadow-
+      - /etc/ssh/ssh_host_*_key
+      - /etc/NetworkManager/system-connections/*
+      - ~/.ssh/id_*
+      - ~/.aws/credentials
+      - ~/.docker/config.json
+      - ~/.kube/config
+      - "*.key"
+      - "*.pem"
+      - "*.p12"
+      - "*.pfx"
+      - "*.kdbx"
+      - .env
+      - .netrc
+      - .pgpass
+      - .git-credentials
+      - wpa_supplicant.conf
+      - .bash_history
+      - .zsh_history
+      - .mysql_history
+    commands:
+      - {command: kubectl, subcommand: "config view", with_any: ["--raw"], value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, --cluster, --user], note: "kubeconfig の中身（鍵・トークン）を出す"}
+      - {command: kubectl, check: kubectl_get_shows_secret_data, note: "kubectl get で secret の中身（data）を出す形"}
+      - {command: getent, subcommand: "shadow|gshadow", note: "パスワードのハッシュを出す"}
+  # 重い読み取り（読み取りのまま印を付ける）
+  heavy_read:
+    - {command: find, args_any: ["/"], value_options: [-name, -iname, -path, -ipath, -wholename, -regex, -iregex, -type, -xtype, -mtime, -atime, -ctime, -mmin, -amin, -cmin, -newer, -newermt, -size, -user, -group, -uid, -gid, -perm, -maxdepth, -mindepth, -links, -inum, -samefile, -fstype, -printf, -lname, -ilname, -used], note: "/ 全体を探す"}
+    - {command: du, args_any: ["/"], note: "/ 全体の大きさを数える"}
+    - {command: [grep, egrep, fgrep, zgrep], with_any: [-r, -R, --recursive, --dereference-recursive], args_any: ["/"], value_options: [-e, -f, -A, -B, -C, -m, --include, --exclude, --exclude-dir], note: "/ 全体を再帰して探す"}
+    - {command: rg, args_any: ["/"], note: "/ 全体を探す"}
+    - {command: ls, with_any: [-R, --recursive], args_any: ["/"], note: "/ 全体を再帰して並べる"}
+    - {command: journalctl, without: [-n, "--lines*", -S, "--since*", -U, "--until*"], value_options: [-u, -p, -t, -o, -D, -F, -g, -M, -m, --unit, --priority, --identifier, --output, --directory, --grep, --cursor, --after-cursor, -c], note: "期間も行数も指定が無い"}
+    - {command: dmidecode, note: "ハードウェアの情報を全部読む"}
+    - {command: tcpdump, note: "パケットを取る"}
+  # 接続が切れるおそれ（管理の経路。when：always はいつも、touches_management は管理の IF・アドレス・ゲートウェイの語があるときだけ。分からないときは全部）
+  connection_loss:
+    entries:
+      - {command: ip, with_any: ["-ba*", "=-b", "-fo*"], when: always, note: "まとめて流す・失敗しても続けるので、何を変えるか決められない"}
+      - {command: ip, subcommand: "route~ flush~", when: always, note: "経路を全部消す"}
+      - {command: ip, subcommand: "route~ delete~|replace~|change~", args_any: [default, "0.0.0.0/0", "::/0"], when: always, note: "既定ルートの削除・置き換え"}
+      - {command: ip, subcommand: "route~ delete~|replace~|change~", when: touches_management, note: "管理の経路の経路を変える"}
+      - {command: ip, subcommand: "address~ delete~|flush~", when: touches_management, note: "管理のアドレスを消す"}
+      - {command: ip, subcommand: "link~ set~", args_any: [down], when: touches_management, note: "管理の IF を down にする"}
+      - {command: ip, subcommand: "link~ delete~", when: touches_management, note: "管理の IF を消す"}
+      - {command: ifdown, with_any: [-a, --all], when: always, note: "すべての IF を down にする"}
+      - {command: ifdown, when: touches_management, note: "管理の IF を down にする"}
+      - {command: ifconfig, args_any: [down], when: touches_management, note: "管理の IF を down にする"}
+      - {command: nmcli, subcommand: "connection~ down~|modify~|delete~", when: always, note: "接続の名前は IF の名前に結び付けられないので、いつも印を付ける"}
+      - {command: nmcli, subcommand: "device~ disconnect~|down~|delete~", when: touches_management, note: "管理の IF を切る"}
+      - {command: netplan, subcommand: "apply", when: always, note: "ネットワークの設定を反映する"}
+      - {command: systemctl, subcommand: "stop|restart|try-restart|reload-or-restart|force-reload|kill", args_any: [networking, networking.service, network, network.service, NetworkManager, NetworkManager.service, systemd-networkd, systemd-networkd.service, sshd, sshd.service, sshd.socket, ssh, ssh.service, ssh.socket], value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root], when: always, note: "ネットワーク・SSH のサービスの停止と再起動（サービス名は何番目に並べても見る）"}
+      - {command: systemctl, subcommand: "disable|mask", with_any: ["--now"], args_any: [networking, networking.service, network, network.service, NetworkManager, NetworkManager.service, systemd-networkd, systemd-networkd.service, sshd, sshd.service, sshd.socket, ssh, ssh.service, ssh.socket], value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root], when: always, note: "--now は止めることも同時に行う（ネットワーク・SSH のサービスの停止と同じ）"}
+      - {command: service, subcommand: "networking|network|NetworkManager|systemd-networkd|sshd|ssh stop|restart|try-restart|force-reload", when: always, note: "ネットワーク・SSH のサービスの停止と再起動"}
+      - {command: [iptables, ip6tables], with_any: [-F, --flush], when: always, note: "ファイアウォールの全消し"}
+      - {command: [iptables, ip6tables], with_any: [-P, --policy], args_any: [DROP, REJECT], when: always, note: "既定の拒否"}
+      - {command: nft, subcommand: "flush~ ruleset~", when: always, note: "ファイアウォールの全消し"}
+      - {command: nft, args_any: ["flush*ruleset*"], when: always, note: "ファイアウォールの全消し（1語で渡した形）"}
+      - {command: ufw, subcommand: "enable", when: always, note: "ファイアウォールを有効にする"}
+      - {command: ufw, subcommand: "default deny|reject", when: always, note: "既定の拒否"}
+      - {command: firewall-cmd, with_any: ["--reload", "--complete-reload", "--panic-on"], when: always, note: "ファイアウォールの再読み込み・全遮断"}
+    # 管理の経路が分からないとき（踏み台・シリアル・未取得）、読み取り以外ならこのコマンドの変更は全部この印（安全側）
+    unknown_path_commands: [ip, ifconfig, ifup, ifdown, route, nmcli, netplan, iptables, ip6tables, iptables-restore, ip6tables-restore, nft, firewall-cmd, ufw, ethtool, tc, bridge, brctl, ipset, dhclient, wg, wg-quick]
+  # 終わらない形（決定者の決定3）。AI が打つときは送信ゲートで断り、回数や時間を付けて打ち直させる。人が打つときは止めない。
+  # example は、回数や時間を付けた形の例（断る文を作るのは REQ-37）。timeout <秒> を前に付けた形は終わるので、印を付けない
+  never_ends:
+    - {command: tail, with_any: [-f, -F, "--follow*"], example: [{before: "tail -f x", after: "tail -n 200 x"}, {before: "tail -F /var/log/syslog", after: "tail -n 200 /var/log/syslog"}], note: "追いかけ続ける"}
+    - {command: [ping, ping6], without: [-c, -w], value_options: [-c, -w, -i, -s, -t, -I, -W, -m, -M, -Q, -p, -S, -F, -l, -T], example: [{before: "ping h", after: "ping -c 4 h"}], note: "回数も時間も無い"}
+    - {command: top, unless_all: [-b, -n], value_options: [-n, -d, -p, -u, -o, -w, -E, -e], example: [{before: "top", after: "top -b -n 1"}], note: "-b と -n がそろっていない"}
+    - {command: watch, example: [{before: "watch df -h", after: "df -h"}], note: "繰り返し続ける"}
+    - {command: tcpdump, example: [{before: "tcpdump -i eth0", after: "timeout 10 tcpdump -c 100 -i eth0"}], note: "パケットが来なければ終わらない（timeout を前に付けたときだけ外れる）"}
+    - {command: journalctl, with_any: [-f, "--follow*"], example: [{before: "journalctl -f", after: "journalctl -n 200 --no-pager"}], note: "追いかけ続ける"}
+    - {command: dmesg, with_any: [-w, -W, "--follow*"], example: [{before: "dmesg -w", after: "dmesg | tail -n 200"}], note: "追いかけ続ける"}
+    - {command: [docker, podman], subcommand: ["logs", "container logs"], with_any: [-f, "--follow*"], value_options: [-H, --host, -c, --context, --config, -l, --log-level, --tail, -n, --since, --until], example: [{before: "docker logs -f x", after: "docker logs --tail 200 x"}], note: "追いかけ続ける"}
+    - {command: [docker, podman], subcommand: ["stats", "container stats"], unless_all: ["--no-stream"], value_options: [-H, --host, -c, --context, --config, -l, --log-level, --format], example: [{before: "docker stats", after: "docker stats --no-stream"}], note: "--no-stream が無い"}
+    - {command: [docker, podman], subcommand: ["events", "system events"], value_options: [-H, --host, -c, --context, --config, -l, --log-level, -f, --filter, --since, --until, --format], example: [{before: "docker events", after: "timeout 10 docker events"}], note: "出来事を待ち続ける"}
+    - {command: kubectl, subcommand: logs, with_any: [-f, "--follow*"], value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, -c, --container, --tail, --since, --since-time], example: [{before: "kubectl logs -f p", after: "kubectl logs --tail=200 p"}], note: "追いかけ続ける"}
+    - {command: kubectl, subcommand: get, with_any: [-w, "--watch*"], value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, -l, --selector, -o, --output, --field-selector], example: [{before: "kubectl get pods -w", after: "kubectl get pods"}], note: "変化を待ち続ける"}
+    - {command: [vmstat, iostat, mpstat, sar], check: missing_count, example: [{before: "vmstat 1", after: "vmstat 1 5"}, {before: "iostat 1", after: "iostat 1 5"}, {before: "sar 1", after: "sar 1 5"}], note: "回数が無い"}
+    - {command: mtr, unless_all: ["-r|--report|-w|--report-wide", "-c|--report-cycles"], value_options: [-c, --report-cycles, -i, -s, -a, -f, -m, -o, -B, -P], example: [{before: "mtr h", after: "mtr -r -c 10 h"}], note: "-r と -c がそろっていない"}
+    - {command: "yes", example: [{before: "yes", after: "timeout 5 yes"}], note: "出力し続ける"}
+    - {command: [vi, vim, nano], example: [{before: "vi f", after: "cat f"}], note: "全画面で操作する（AI は操作できず、自分では終わらない）"}
+    - {command: [htop, mc], example: [{before: "htop", after: "top -b -n 1"}], note: "全画面で操作する（AI は操作できず、自分では終わらない）"}
+
+# リダイレクト（>・>>・tee）の書き先が、これに当たれば危険（それ以外のファイルへの書き込みは変更）
+redirect_danger_targets:
+  - /etc/*
+  - /dev/sd*
+  - /dev/nvme*
+  - /dev/vd*
+  - /proc/sysrq-trigger
+
+# 終了コード1を想定どおりとするコマンド（ADR-0013 決定2。REQ-37）。Linux の終了コードは0以外を「想定外」として止めるが、
+# 次のコマンドは「見つからない・違いがある・偽」を終了コード1で知らせる。行が「パイプの1本だけ」で、最後のコマンドがここに当たるときだけ想定どおりにする
+# （``grep x f && ls`` のようにつないだ行は、どのコマンドの1か決められないので想定外）。利用者は足せない（緩める向きなので）。
+# ``[`` は ``test`` と同じもの。2以上の終了コードは、どのコマンドでも想定外。
+exit_code_one_ok:
+  - {command: grep, note: "見つからないと終了コード1"}
+  - {command: diff, note: "違いがあると終了コード1"}
+  - {command: [test, "["], note: "偽だと終了コード1"}
+  - {command: cmp, note: "違いがあると終了コード1"}
+
+# 中身の見えない実行（ADR-0030 決定1。REQ-38）。当たれば LLM（判定役）には聞かず、分類は「わからない」を下限にする
+# （危険・変更はそのまま。読み取りの一覧より強く効く。印も今までどおり調べる）。判定役は名前と文字しか見えず、何をするかが分からないため。
+#   trusted_dirs  コマンド名に / を含む呼び方のうち、この場所（の直下）のものだけ、中身が分かるものとして一覧で分類する。それ以外のパスで呼ぶものは当たる
+#                 （./check.sh・/opt/acme/bin/status・~/bin/x・/usr/local/bin/cat）。利用者の追加では足せない・外せない（緩める向きなので）
+#   commands      コマンドの形（読み取り・危険の一覧と同じ書き方）
+#   prefixes      後ろにコマンドが付くと中身が見えなくなる前置き。外して後ろも分類する（危険・印は後ろで見る）が、分類は「わからない」を下限にする。
+#                 timeout <秒> と sudo -n は入れない（今のまま、後ろを同じ一覧で分類する）。書けるのは、前置きとして外せる名前だけ
+opaque:
+  trusted_dirs: [/usr/bin, /bin, /usr/sbin, /sbin]
+  commands:
+    - {command: [source, "."], note: "別の場所の中身を読み込む"}
+    - {command: [eval, exec], note: "文字列をコマンドとして動かす・今のシェルを置き換える"}
+    # REQ-63：別名・関数を作る・コマンドの探し方を変える・AI 用のシェルから出る形。どれも判定役に回さず「わからない」（人の承認）にする
+    - {command: alias, note: "別名を作る（以後のコマンドの中身がすり替わる）"}
+    - {command: function, min_args: 1, note: "関数を定義する（function 名前。以後のコマンドの中身がすり替わる）"}
+    - {command: hash, with_any: [-p], note: "コマンドの場所を書き換える（hash -p）"}
+    - {command: enable, note: "組み込みコマンドを無効にする・差し替える（enable）"}
+    - {command: trap, note: "シグナルや終了のときに動かす文を仕掛ける（trap）"}
+    - {command: [exit, logout], note: "AI 用のシェルから出る（exit・logout）"}
+    - {command: [sh, bash, zsh, dash, ksh, fish, csh, tcsh, ash, mksh], max_args: 0, unless_all: ["=--version|=--help"], note: "シェルを、ファイルも文も渡さずに起動する（引数なし・-i・-l・-x・-f などのオプションだけ。AI 用のシェルから出て別のシェルに入る。--version・--help だけの形は除く）"}
+    - {command: [export, declare, typeset, readonly], check: sets_dangerous_variable, note: "コマンドの探し方などを変える変数（PATH・ENV・BASH_ENV・IFS・LD_PRELOAD・LD_LIBRARY_PATH など）を変える（名前=値も、名前だけの export も）"}
+    # 処理系にファイルや文を渡すもの：ファイルの引数があるとき、または文を渡すオプションがあるとき。--version だけのように、ファイルも文も渡さない形は判定役に回ってよい
+    - {command: [sh, bash, zsh, dash, ksh, fish, csh, tcsh, ash, mksh], with_any: [-c], note: "シェルに文を渡す（-c）"}
+    - {command: [sh, bash, zsh, dash, ksh, fish, csh, tcsh, ash, mksh], min_args: 1, note: "シェルにファイルを渡す（スクリプトを動かす）"}
+    - {command: [python, python3, "python3.*", python2], with_any: [-c, -m], note: "処理系に文か、名前で決まるモジュールを渡す（-c・-m）"}
+    - {command: perl, with_any: [-e, -E, -M, -m], note: "処理系に文を渡す（-e・-E・-M・-m）"}
+    - {command: ruby, with_any: [-e, -r], note: "処理系に文を渡す（-e・-r）"}
+    - {command: node, with_any: [-e, -p, -r, --eval, --print, --require], note: "処理系に文を渡す（-e・-p・-r）"}
+    - {command: php, with_any: [-r, -R, -B, -E, -F, -f], note: "処理系に文を渡す（-r など）"}
+    - {command: lua, with_any: [-e, -l], note: "処理系に文を渡す（-e・-l）"}
+    - {command: Rscript, with_any: [-e], note: "処理系に文を渡す（-e）"}
+    - {command: pwsh, with_any: [-c, -e, -ec, -Command, -command, -File, -file, -EncodedCommand, -encodedcommand], note: "処理系に文を渡す（-Command など）"}
+    - {command: [python, python3, "python3.*", python2, perl, ruby, node, php, lua, tclsh, Rscript, pwsh], min_args: 1, note: "処理系にファイルを渡す（スクリプトを動かす）"}
+    - {command: find, with_any: [-exec, -execdir, -ok, -okdir, -delete], check: find_runs_other_commands, note: "見つけたものにコマンドを動かす・消す（-exec・-delete など。-exec の後ろが中身を出さない読むだけのコマンドだけなら、ここに当てず参照系の一覧へ。決定者の決定 2026-11-20）"}
+    # ほかのコマンドを後ろに付けて動かすもの（後ろのコマンドは決められない）。exec は上にある。stdbuf・ionice は下の prefixes（外して後ろも分類する）
+    - {command: command, without: [-v, -V], note: "ほかのコマンドを後ろに付けて動かす（-v・-V で場所を調べるだけの形は参照系）"}
+    - {command: [time, builtin, doas, su, runuser, pkexec, sg, busybox, chroot, strace, ltrace, gdb, watch, flock, unbuffer, script, taskset, chrt, systemd-run, at, batch, screen, tmux, expect], note: "ほかのコマンドを後ろに付けて動かす（後ろのコマンドは決められない）"}
+    - {command: [make, npx, yarn, pnpm, ansible, ansible-playbook], note: "中身の決まりが別のファイルにある実行役"}
+    - {command: npm, args_any: [run, run-script, exec, start, test, restart, stop], note: "中身の決まりが別のファイルにある実行役（npm run など）"}
+    - {command: xargs, note: "ほかのコマンドを動かす（後ろのコマンドは決められない）"}
+  prefixes: [env, nice, nohup, setsid, stdbuf, ionice]

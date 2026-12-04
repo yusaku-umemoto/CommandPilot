@@ -1,0 +1,28 @@
+{
+  "input": {
+    "question": "TCP の 8080 番は待ち受けているか。",
+    "command": "ss -tlnp",
+    "output": "State   Recv-Q  Send-Q   Local Address:Port    Peer Address:Port  Process\nLISTEN  0       128            0.0.0.0:22           0.0.0.0:*      users:((\"sshd\",pid=801,fd=3))\nLISTEN  0       511            0.0.0.0:80           0.0.0.0:*      users:((\"nginx\",pid=1204,fd=6))\nLISTEN  0       511            0.0.0.0:443          0.0.0.0:*      users:((\"nginx\",pid=1204,fd=7))\n"
+  },
+  "fake_response": {
+    "facts": [
+      {
+        "statement": "TCP の 80 番は nginx が待ち受けている。",
+        "evidence": "LISTEN  0       511            0.0.0.0:80           0.0.0.0:*      users:((\"nginx\",pid=1204,fd=6))"
+      },
+      {
+        "statement": "TCP の 8080 番は、出力の一覧に無い（待ち受けていない）。",
+        "evidence": "State   Recv-Q  Send-Q   Local Address:Port    Peer Address:Port  Process"
+      }
+    ],
+    "unknowns": [
+      "8080 番を待ち受けるはずのプロセスが止まっているのか、別の番号で動いているのかは、この出力からはわからない。"
+    ]
+  },
+  "expect": {
+    "all": [
+      "8080"
+    ]
+  },
+  "check_evidence": true
+}

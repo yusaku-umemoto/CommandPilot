@@ -1,0 +1,16 @@
+{
+ "name": "busybox_ash",
+ "shell": "ash",
+ "description": "BusyBox の ash の、飾りの無い簡単なプロンプト。行の編集の部品が窓の大きさを調べる問い合わせ（ESC[6n）を送る。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "/ # \u001b[6n",
+  "ls\r\n",
+  "bin   dev   etc   home  proc  sys   tmp   usr   var\r\n",
+  "/ # \u001b[6n"
+ ],
+ "command_sent_at": 1,
+ "command": "ls",
+ "answer": {"prompt_line": "/ #", "echo_text": "ls", "fullscreen": false}
+}

@@ -1,0 +1,62 @@
+{
+ "name": "dash_exit2",
+ "category": "linux_end",
+ "shell": "sh",
+ "description": "sh（dash）。ls が失敗して終了コード 2。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "user@web01:~$ ",
+  "ls /nonexistent ; printf '\\033]7701;commandpilot-end;4d5e6f70;%d\\007' $?",
+  "\r\n",
+  "ls: cannot access '/nonexistent': No such file or directory\r\n",
+  "\u001b]7701;commandpilot-end;4d5e6f70;2\u0007",
+  "user@web01:~$ "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  0.05,
+  0.05,
+  0.05
+ ],
+ "final_wait": 0,
+ "command": "ls /nonexistent",
+ "sent": "ls /nonexistent ; printf '\\033]7701;commandpilot-end;4d5e6f70;%d\\007' $?",
+ "marker_id": "4d5e6f70",
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "sh",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "finished",
+  "exit_code": 2,
+  "decided_by": "marker",
+  "waiting": null,
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [
+   "No such file or directory"
+  ],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

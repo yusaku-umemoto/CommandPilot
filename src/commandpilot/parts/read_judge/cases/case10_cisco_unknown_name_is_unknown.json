@@ -1,0 +1,15 @@
+{
+  "input": {
+    "command": "foo-status",
+    "os_kind": "cisco-ios"
+  },
+  "fake_response": {
+    "verdict": "unknown",
+    "reason": "foo-status は Cisco IOS のコマンドとして知らない名前で、何をするか言えない。"
+  },
+  "expect": {
+    "all": [
+      "unknown"
+    ]
+  }
+}

@@ -1,0 +1,143 @@
+# 公開用のリポジトリに入れる物の一覧（REQ-68）。**許す側の一覧**：ここに無い物は入れない。
+# 書き出しの道具（python packaging/export_public.py <出力先>）が、git が管理しているファイルのうち、この一覧の物だけを、
+# git の履歴なしで出力先のフォルダに写す。写す前に、手元の環境の情報（家の LAN のアドレス・機器の名前・人の名前やメールアドレス・秘密）が
+# 入っていないかを確かめ、見つかったら何も写さずに止まる。
+#
+# 形：パスは、リポジトリの直下からの相対パス（/ 区切り）。末尾が / ならフォルダ（その下すべて）。* と ? が使える。
+#   先頭が **/ の書き方（**/__pycache__/）は、どの場所のフォルダにも当たる。/ を含まないファイルの書き方は、「入れる物」では直下のそのファイルだけ（README.md）、「除く物」ではどの場所のファイル名にも当たる（*.pyc）。
+
+[tree]
+# 入れる物
+include = [
+    "src/",
+    "tests/",
+    "packaging/",
+    "pyproject.toml",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "README.ja.md",
+    "guide/",   # 使う人向けの説明と README の画像（設計の文書は docs/ のまま。入れない）
+    "vendor.toml",
+    "third_party_src/",   # 写したソフトのライセンスの写しを含むため（設計の文書は下の exclude で外す）
+]
+
+# 入れる物の中から除く物
+exclude = [
+    "tests/lab_frame/",   # 実験室の枠組みのテスト（実験室は公開版から外す。ADR-0024）
+    "third_party_src/*/docs/",   # 写したソフトの設計の文書（ADR・取り決め）。決定者 2026-11-23：設計の文書は公開しない
+    "third_party_src/driftpilot-29bd154/tools/",   # REQ-89：写し元の署名の道具（秘密の鍵の既定の場所が書いてある）。公開の DriftPilot にも tools/ は無い。材料の中身は変えず、書き出しからだけ外す
+    # 決定者 2026-12-03：まだ公開していないソフトの元のソースは入れない。表記（LICENSE・NOTICE）だけ残す
+    "third_party_src/convoypilot-2e09088/src/",
+    "third_party_src/convoypilot-2e09088/tests/",
+    "third_party_src/convoypilot-2e09088/README.md",
+    "third_party_src/unisonpilot-bc5574b/src/",
+    "third_party_src/unisonpilot-bc5574b/README.md",
+    "**/__pycache__/",
+    "*.pyc",
+    "**/*.egg-info/",
+    ".DS_Store",
+]
+
+# 入れない物（確認のための一覧。上の include に無いので入らない。テストが、include・exclude とぶつからないことを確かめる）
+never = [
+    "lab/",
+    "tests/lab_frame/",
+    "old_CommandPilot/",
+    "prototype/",
+    "build/",
+    "dist/",
+    "docs/",   # 決定者 2026-11-23「ADRとかの設計文章は公開すべきでない」。docs は丸ごと入れない
+    "docs/history/",
+    "docs/crewpilot/",
+    "docs/requests/",
+    "docs/notes/",
+    "docs/reviews/",
+    "docs/remaining-work.md",
+    "docs/open-questions.md",
+    "docs/claude-judgments.md",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "crewpilot.toml",
+    ".public-export/",
+    "tools/",   # REQ-89：署名の道具（tools/release/）。決定者の Mac で使う道具で、配る物にも入れない（Claude の判断。決定者に未確認）
+    "CHANGELOG.md",   # REQ-89：変更の記録（Release の変更の内容に書く文のもと）。公開の書き出しには入れない（Claude の判断。決定者に未確認）
+]
+
+[scan]
+# 手元の環境の語の一覧（人の名前の部分・メールの名前の部分・手元の機械や実験室の機器の名前。1行に1語、大文字小文字は区別しない）。
+# 個人の語を公開する一覧に書くと、その一覧から漏れるので、この一覧は git に入れない（.gitignore 済み）。無ければ書き出しは止まる。
+words_file = ".public-export/scan-words.txt"
+
+# 全体で許す語（公開してよい。GitHub のユーザー名は Mac の bundle identifier になり、著作権の表示にも名前がある）
+allowed_words = ["yusaku-umemoto", "Yusaku Umemoto"]
+
+# メールアドレスの形でも許すもの（例のドメイン・SSH の拡張名）
+allowed_emails = ["keepalive@lag.net"]   # SSH の拡張名（paramiko のコードにある。メールアドレスではない）
+allowed_email_domains = ["example.com", "example.net", "example.org"]
+allowed_email_suffixes = [".test", ".invalid", ".example"]
+
+# 名指しの例外：そのファイルの、その形の見つかり方だけを通す（理由を添える）。ほかの場所で見つかった物は、今までどおり止まる。
+# 見つけた物の決め方（どれか1つ以上が要る。書いた物はすべて当たったときだけ通る）：
+#   match            見つかった文字そのもの
+#   match_prefix     見つかった文字の頭
+#   line_contains    見つかった行にある文字
+# （例外の書き方そのものが、確かめに引っかからないように、ここには私的なアドレスや鍵の全体を書かず、行の前後の文字や頭だけで指す）
+
+
+
+
+# テストの偽の鍵（値は架空。本物の鍵ではない）
+[[scan.exception]]
+file = "tests/flows/test_voice_correct.py"
+kind = "api_key"
+match_prefix = "sk-liv"
+reason = "音声の直しの試験の偽の鍵"
+
+[[scan.exception]]
+file = "tests/gui/dom_scenarios/ai_profiles.js"
+kind = "api_key"
+match_prefix = "sk-TES"
+reason = "画面の試験の偽の鍵"
+
+[[scan.exception]]
+file = "tests/gui/test_bridge_llm_check.py"
+kind = "api_key"
+match_prefix = "sk-TES"
+reason = "画面の口の試験の偽の鍵"
+
+[[scan.exception]]
+file = "tests/gui/test_bridge_llm_profiles.py"
+kind = "api_key"
+match_prefix = "sk-TES"
+reason = "画面の口の試験の偽の鍵"
+
+[[scan.exception]]
+file = "tests/test_llm_api_error.py"
+kind = "api_key"
+match_prefix = "sk-TES"
+reason = "API のエラー文の掃除の試験の偽の鍵"
+
+[[scan.exception]]
+file = "tests/vendor/test_anthropic_client.py"
+kind = "api_key"
+match_prefix = "sk-ant"
+reason = "DriftPilot から写した試験の偽の鍵（印）"
+
+[[scan.exception]]
+file = "tests/vendor/test_llm_openai_client.py"
+kind = "api_key"
+match_prefix = "sk-MAR"
+reason = "DriftPilot から写した試験の偽の鍵（印）"
+
+[[scan.exception]]
+file = "third_party_src/driftpilot-7921456/tests/test_anthropic_client.py"
+kind = "api_key"
+match_prefix = "sk-ant"
+reason = "DriftPilot の写し（直さない）の試験の偽の鍵（印）"
+
+[[scan.exception]]
+file = "third_party_src/driftpilot-7921456/tests/test_llm_openai_client.py"
+kind = "api_key"
+match_prefix = "sk-MAR"
+reason = "DriftPilot の写し（直さない）の試験の偽の鍵（印）"

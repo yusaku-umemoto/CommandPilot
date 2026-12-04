@@ -1,0 +1,382 @@
+# シリーズの他のソフトから写した部品の台帳（ADR-0003 決定2）。
+# 直すのは持ち主のリポジトリが先。ここに書いた local_changes は、持ち主へ返すか、写し直すときに作り直す。
+# 写しの材料は third_party_src/<持ち主>-<版>/（直さない）。
+
+[[part]]
+name = "driftpilot-llm-clients"
+owner = "DriftPilot"
+source = "driftpilot-dev:src/driftpilot/llm_analyzer/"
+commit = "7921456"
+dest = "src/commandpilot/llm/clients/"
+license = "Apache-2.0"
+local_changes = [
+    "import の書き換え（driftpilot.llm_analyzer を commandpilot.llm.clients に）",
+    "2026-11-15 に写しの材料を 73f3faf から 41378b0 に置き換えた（伏せ字の取り込みのため）。写した10ファイルは 73f3faf と 41378b0 で同じなので、コードは写し直していない",
+    "2026-11-15 に写しの材料を 41378b0 から 10fcd79 に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-15 に写しの材料を 10fcd79 から 5f29506 に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-16 に写しの材料を 5f29506 から 808de9b（DriftPilot の crewpilot-trial の枝）に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-16 に写しの材料を 808de9b から 3fc608c（同じ枝）に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-16 に写しの材料を 3fc608c から e242d94（同じ枝）に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-17 に写しの材料を e242d94 から 6035d41（同じ枝）に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-18 に写しの材料を 6035d41 から 38a81d7（同じ枝）に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "2026-11-19 に写しの材料を 38a81d7 から 7921456（DriftPilot の crewpilot-trial の枝）に置き換えた（伏せ字の取り込みのため）。写した10ファイルは同じ中身なので、コードは写し直していない",
+    "写したのは10ファイルだけ：client・api_error・wire・http_json・anthropic_client・openai_client・openai_http_client・custom_http・custom_http_client・cli_client（伏せ字の masking・mask_patterns は REQ-03 で写す）",
+    "__init__.py は CommandPilot が書いた（写し元の __init__ は写しに入っていない。写したテストが使う名前を並べて出すだけ）",
+    "言語の選び方（i18n.choose）をやめた：api_error・openai_client・openai_http_client・cli_client は日本語の文の表だけを使い、英語の表を消した（i18n.py は写さない）",
+    "openai が無いときの文から「pip install 'driftpilot[llm]'」を外し「openai が入っていません」だけにした（openai は CommandPilot の必須の依存）",
+    "openai_client.py：http_client を渡さないとき、リダイレクトに従わない設定（openai.DefaultHttpxClient(follow_redirects=False)）の HTTP クライアントを SDK に渡す。SDK の既定は 307・308 に従って POST を送り直すため。urllib の部品（http_json の NoRedirect）と同じ決まりにそろえた。3xx は LLMResponseError(状態コード) になる",
+    "openai_client.py：responses 形式で、SDK の client.responses が無い版のときは LLMClientUnavailable にする（AttributeError で落とさない）。依存の版の範囲は DriftPilot の pyproject と同じ openai>=3.31,<4（pyproject.toml）",
+    "api_error.py：API のエラー文の掃除で伏せ字（redact・masking）を直接呼ぶのをやめ、1行ずつ掃除する関数を外から渡す形にした。登録の口は api_error.register_line_scrubber の1か所だけ。登録が無い既定ではエラーの文を出さない（待つ秒は今までどおり読む）。掃除の関数が失敗した・文字以外を返したときも文を出さない。clean_api_message は secret_words の代わりに scrub を取り、for_display は secret_words の代わりに掃除の関数を取る（無ければ文を出さない）。キーの置き換え・見えない文字の除去・10行/500文字の上限・32文字以上の並びを伏せる処理はそのまま。伏せ字は REQ-03・REQ-04 でつなぐ",
+    "直していないもの：CLI の LLM の道具を止める指定（Claude は --tools \"\" と --safe-mode、Codex は --sandbox read-only・--disable shell_tool・--ignore-user-config）、一時フォルダの名前（driftpilot-cli-）、そのほかの動き",
+    "llm check の問い合わせの文は DriftPilot connection_check.py（73f3faf）の CONNECTION_CHECK_PROMPT と同じ。REQ-04 で置き場所を llm/check.py から llm/gateway/connection_check.py に移した（この写しの外）",
+    "REQ-04 の足し（今の口 ask は変えていない。写したテストはそのまま通る）：型付き・使用量付きの呼び出し ask_typed(prompt, shape) を足した。答え・入力と出力のトークン・終わりの理由・切れたかを持つ Reply を返す。失敗は今までの LLMError。再試行の決まりは ask と同じ（関所は max_retries=0）",
+    "reply.py は CommandPilot が書いた（写し元に無い）：Reply・ReplyShape・TypedLLMClient と、形式ごとの「送る値」「読む値」。クライアント側の足しは、この reply.py を使う",
+    "server_props.py は CommandPilot が書いた（写し元に無い。REQ-62）：接続の確認のついでに、手元（127.0.0.1・localhost）の chat-completions のサーバーが返す読める量（GET /props の default_generation_settings.n_ctx）を1回だけ読む。キーは送らず、プロキシを通さず、リダイレクトに従わず、短い時間・決めた大きさまでしか読まない。ほかのサーバーへは問い合わせない。写したファイルは変えていない",
+    "ask_typed の送る値と読む値（形式ごと）：chat-completions は response_format（json_schema・strict）を送り、usage の prompt_tokens・completion_tokens と choices[0].finish_reason（length なら切れ）を読む。responses は text（format が json_schema・strict）を送り、usage の input_tokens・output_tokens と status・incomplete_details.reason（incomplete かつ max_output_tokens なら切れ）を読む。anthropic-messages は output_config（format が json_schema）を送り、usage の input_tokens・output_tokens と stop_reason（max_tokens なら切れ）を読む",
+    "ask_typed の足し先：openai_client.py（_create に shape を足し、_send_once に typed・shape を足し、_reply と ask_typed を足した。stream の経路・ask は変えていない）、openai_http_client.py・anthropic_client.py（ask_typed を足した。send_once は変えず、読む関数の中で Reply を受け取る）、cli_client.py・custom_http_client.py（ask_typed は ask の答えをそのまま Reply に包む。型・トークン・終わりの理由は無し）。wire.py・http_json.py・client.py は変えていない",
+    "REQ-04 の調整：写したテスト tests/vendor/test_llm_cli_client.py が build_client を llm/check.py から読むので、llm/check.py は build_client を llm/gateway/connect.py から再び出している（接続を組み立てる処理の置き場所を関所の内側へ移したため）",
+    "REQ-59 の足し（今の ask・ask_typed・流す経路は変えていない。写したテストはそのまま通る）：役割つきの messages を、そのまま1回送って Reply を返す ask_messages(messages) を足した（関所の「普通の文を返す入口」Gateway.ask_text が、API の3形式で役割を保って送るために使う。型は渡さない。再試行の決まりは ask_typed と同じ）。足し先は openai_client.py（_create と _send_once に messages を足した。chat は messages、responses は input の並びで送る）・openai_http_client.py（_body に messages を足した。同じく chat は messages、responses は input）・anthropic_client.py（_messages_body を足した。system の役割は messages に入れず、トップレベルの system に分ける）。cli_client.py・custom_http_client.py には足していない（CLI の2形式と custom-http-json は、関所が文を空行でつないだ1つの文にして ask_typed(文, None) で送る）",
+    "REQ-72 の足し（ADR-0037 決定4。今の ask・ask_typed(prompt, shape)・ask_messages・流す経路は変えていない。写したテストはそのまま通る）：画像を送る口を足した。ask_typed にキーワード専用の images（既定は空の並び。要素は reply.py の ImageInput＝mime とバイト列）を足した。画像が無いときの送る本文は今までと同じ。画像があるとき：anthropic-messages は user の content を [image（base64）…, text]、chat-completions は content を [text, image_url（data: の URL）…]、responses は input を [{role: user, content: [input_text, input_image…]}] にする。写したファイルの足し先：anthropic_client.py（_image_body を足した。写し元の _body の行は直さず、作った本文の content だけを差し替える）、openai_client.py（_create・_send_once・_send_typed_once・ask_typed に images を通した）、openai_http_client.py（_body・ask_typed に images を足した）。CLI の2形式（cli_client）と custom-http-json（custom_http_client）は画像を送れず、変えていない（関所が FormatTraits.images で先に断る）。画像の本文の組み立て（anthropic_user_content・chat_user_content・responses_input）と ImageInput は CommandPilot が書いた reply.py にある。画像の口は DriftPilot にも役に立つ変更なので、持ち主（DriftPilot）へ返す候補（完了報告で知らせる）",
+    "2026-11-30：cli_client は、CLI が 0 以外で終わったとき・答えがエラーのときに、標準出力・流すときの result の文の末尾（8KB まで）に、ログインが無い・切れた形（failed to authenticate・auth login など）があれば LLMLoginRequired（LLMResponseError の子。cli_client.py に置いた。client.py は変えていない）にする。エラー出力は今までどおり読まない。文面は例外に入れない（形に当たったかだけ）。ログイン切れでは、流すときの ask への呼び直しをしない",
+]
+contract_tests = [
+    "tests/vendor/test_anthropic_client.py",
+    "tests/vendor/test_llm_openai_client.py",
+    "tests/vendor/test_llm_openai_wire.py",
+    "tests/vendor/test_llm_wire.py",
+    "tests/vendor/test_llm_cli_client.py",
+]
+
+[[part]]
+name = "driftpilot-masking"
+owner = "DriftPilot"
+source = "driftpilot-dev:src/driftpilot/llm_analyzer/（masking.py・mask_patterns.py）と coverage_report/fold.py（fold_word だけ）"
+commit = "7921456"
+dest = "src/commandpilot/safety/masking/"
+license = "Apache-2.0"
+local_changes = [
+    "import の書き換え：masking.py の driftpilot.coverage_report.fold を commandpilot.safety.masking.fold に、driftpilot.llm_analyzer.mask_patterns を commandpilot.safety.masking.mask_patterns に（この2か所だけ。それ以外は写し元と同じ）",
+    "言語の選び方（i18n.choose）をやめた：mask_patterns.py の i18n の import を消し、備考・出どころ・例を返す3つの関数（shown_note・shown_source・shown_example）は日本語をそのまま返す。英語の表（MASK_NOTES_EN・_SOURCES_EN・_EXAMPLE_MARK_EN・_EXAMPLE_MARK_JA）を消した。伏せる表・秘密語・形の一覧・指紋の計算はそのまま（英語の表は指紋に入っていない）",
+    "fold.py は fold_word と、それが使う正規表現だけを写した（fold_line・scope_label・FOLD_VERSION は写さない。伏せ字の「送らなかった行の形」が使うのは fold_word だけ）",
+    "__init__.py・apply.py は CommandPilot が書いた（写し元に無い。使う口 mask_text と結果の型 MaskedText）",
+    "口（apply.py）が返す印が写し元と違う：形の印（例 [top] echo …）の中で、既知の秘密の語（機器のパスワードなど）を含む語は、場所のラベルも含めて <既知の秘密> にする。写し元は秘密語をそのまま印に残す",
+    "口（apply.py）に、出力全体の中の4文字以上の既知の秘密の値を、部分の文字列でも <既知の秘密> に置き換える最後の段を足した（大文字・小文字は区別しない・長い値から先）。3文字以下の値はこの段で置き換えない（限界。テストで記録）",
+    "空白を含む既知の秘密の値は、写し元の秘密語に足さない（写し元の秘密語は空白を含む語を受け付けない）。判定が「そのまま送る」とした行の置き換えと最後の段の、2回で守る（判定そのものは置き換える前の元の行に当てる。写し元は行ごとに形の印へ畳むため、判定のあとだけでは複数行の値の途中が残る。改行は消さず、行の数は変えない）",
+    "表・判定のコードは直していない。伏せる表の指紋は写し元と同じ（3bc1c0537251faaa、175件。38a81d7 のときは c7dcebaca38ec8b7、172件。6035d41 のときは a3014807d37e0b31、e242d94 のときは 03464bf8a7d72714、808de9b のときは a0e98c8f2baebfb3、5f29506 のときは fb282558c3aa0f50、10fcd79 のときは 837907e9821f3db9、41378b0 のときは 84e61d9ee3345cd4、73f3faf のときは 225e0b6be0bf1bbd、166件）。伏せる表を直す・足すのは持ち主（DriftPilot）",
+    "2026-11-15 に 73f3faf から 41378b0（DriftPilot REQ-291：/etc/shadow・Authorization・.env・mysql -p と --password= を伏せる）へ写し直した。masking.py・mask_patterns.py は写し元の差分をそのまま当て、上の直し（import・i18n をやめる）を保った。fold.py の写し元の変更は版の定数（FOLD_VERSION・WORD_FOLD_VERSION）と説明だけで、fold_word は変わっていないので写し直していない",
+    "2026-11-15 に 41378b0 から 10fcd79（DriftPilot REQ-295：秘密語に secret-key・clearpass-password・ciphertext・plaintext、行の頭の形に OSPFv3 の IPsec の鍵の行 GH-20・GH-21 を足し、当たった行は送らない）へ写し直した。変わったのは mask_patterns.py だけで、写し元の差分をそのまま当てた",
+    "写さなかったテスト：test_req295_masking_aoscx_ospfv3.py の1件 = 比較の道を通す test_the_structured_dry_run_payload_has_no_value（DriftPilot の run_compare を使う）",
+    "2026-11-15 に 10fcd79 から 5f29506（DriftPilot REQ-296：Cisco IOS-XR の行の頭の形 GH-22〜24 を足し、当たった行は送らない）へ写し直した。変わったのは mask_patterns.py だけで、写し元の差分をそのまま当てた",
+    "2026-11-16 に 5f29506 から 808de9b（DriftPilot REQ-306・ADR-0215：判定で「そのまま送る」になった行だけ、ログの行の頭（時刻・ホスト名・プロセス名・`+ `・プロンプトなど）を外して判定し直す。行の途中の `<名前>=<値>` で名前の最後が KEY・TOKEN・PASSWORD などの値を伏せる。あわせて REQ-307 の行の頭の形 GH-25・26）へ写し直した。masking.py・mask_patterns.py に写し元の差分をそのまま当て、上の直し（import・i18n をやめる・secret_show_command の組のキーの段を外す）を保った",
+    "2026-11-16 に 808de9b から 3fc608c（DriftPilot REQ-315・ADR-0219：「伏せる」の行にも行の途中の key=value・秘密のヘッダー・コマンドの秘密の引数を当てる。REQ-316・ADR-0220：crypt の形のハッシュを行のどこにあっても伏せる。REQ-317・ADR-0221：区切りの記号の直後のコマンドと、前が記号のハッシュ）へ写し直した。mask_patterns.py は写し元の差分をそのまま当て、上の直しを保った。masking.py は写し元の 3fc608c を import の2か所だけ書き換えて写し直した（差分が import の行にもかかり、当てると食い違ったため）",
+    "2026-11-16 に 3fc608c から e242d94（DriftPilot REQ-318・ADR-0222：秘密の行が続いたあとの折り返しの続きの行も、かたまりを広げて送らない。表・指紋は変わらない）へ写し直した。masking.py は写し元を import の2か所だけ書き換えて写し直した",
+    "2026-11-17 に e242d94 から 6035d41（DriftPilot REQ-335・ADR-0230：Huawei VRP の平文の鍵の形を送らない。秘密語に plain を足し 103→104 語、行の頭の形 GH-27〜30 を足した。どれも送らない側）へ写し直した。変わったのは mask_patterns.py だけで、写し元の差分をそのまま当てた。指紋は a3014807d37e0b31（172件）",
+    "2026-11-18 に 6035d41 から 38a81d7（DriftPilot REQ-348・ADR-0235：F5 の iRule の Tcl の set <変数> <値> で、変数の名前に token・secret・password などが入り値が文字そのものの行を送らない。行の頭の形 GH-31。送らない側だけ）へ写し直した。変わったのは mask_patterns.py だけで、写し元の差分をそのまま当てた。指紋は c7dcebaca38ec8b7（172件）",
+    "写したテスト：test_req318_split_secret_groups_chain.py は、比較の道・送信文の組み立てを通す2件と、写し元の import を見る1件を除いて写した",
+    "写したテスト：test_req335_huawei_masking.py は、行の判定（送らない行・今のまま）と表の検査だけを写した（比較の道・送信文の組み立て・架空の config のファイル・DriftPilot の文書を見るものは除いた）。6035d41 で写し元が直した既存の写したテスト（秘密語の数 104・行の頭の形 GH-30 まで・指紋）も同じように直した",
+    "2026-11-19 に 38a81d7 から 7921456（DriftPilot REQ-375・ADR-0247：割れた秘密の行のかたまりを、次の行が新しい記録の始まり〈ログの時刻・ls -l の権限の並び・ps の行〉なら作らない。sshd の決まった形 MSK-173〜175 を送ってよいにする。/ を含むパスの語と拡張子で終わるファイル名の語の中だけの秘密語は数えない。決まりの版 log-line-v5。CommandPilot の依頼）へ写し直した。masking.py・mask_patterns.py は写し元の差分をそのまま当て、上の直し（import・i18n をやめる）を保った（mask_patterns.py の英語の備考の表に足された MSK-173〜175 の3行は写さない）。写したテスト（指紋・件数・版の値）は写し元の直しに合わせた。test_req375_linux_lines.py は、行の判定・かたまり・表の検査を tests/vendor/test_req375_linux_lines.py に写した（build_after_text など送信文の組み立てを通すものは除いた）",
+    "写したテスト：test_req348_irule_set_secret.py は、行の判定と表の検査だけを写した（比較の道・送信文の組み立て・CLI を通すものは除いた）。38a81d7 で写し元が直した既存の写したテスト（行の頭の形 GH-31 まで・指紋）も同じように直した",
+    "写したテスト：test_req315・test_req316・test_req317 は、DriftPilot の fixtures を読むもの・写し元の import の一覧を見るもの・表の文書を見るもの（各5件：test_every_fixture_config_line_is_judged_as_before、import を見る2件と _imports、test_generated_document_has_the_new_fingerprint）を除いて写した",
+    "写したテスト：test_req306_masking_log_line_prefix.py は、DriftPilot の tests/fixtures を読む1件（test_every_fixture_config_line_is_judged_as_before）、写し元の import の一覧を見る2件（test_masking_imports_are_unchanged_except_log_prefixes・test_mask_patterns_imports_are_unchanged）、表の文書を見る1件（test_generated_document_has_the_new_fingerprint）を除いて写した",
+    "写したテスト：test_req296_cisco_iosxr.py は伏せ字の部分だけを tests/vendor/test_req296_masking_iosxr.py に写した。写さなかったのは config の読み取り・比較・送信文の組み立て（config_parser・diff_engine・payload）と、架空の config のファイルを使うもの（test_the_xr_holes_leave_no_value_in_the_sent_text・閉じの語・開き直した塊・ipv4 の行・混ぜた config の検査など）",
+    "mask_patterns.py の secret_show_command（秘密の一覧のコマンドか）：写し元は打った語で当たらなければ組のキー（DriftPilot の segmentation/pairing.py の command_key。ntc-templates の索引で略し方をそろえる）でも照らす（DriftPilot REQ-285 で足された）。CommandPilot はこの関数を使わず command_key も写さないので、その段を外し None を返すようにした。使うときは command_key を写して戻す",
+    "写さなかったテスト：test_req291_masking_linux_forms.py の5件 = 比較と送信文の組み立てを通す3件（test_the_compare_path_sends_no_value_and_keeps_none_in_the_record・test_no_part_of_a_quoted_or_escaped_value_is_in_the_diff_the_whole_text_or_the_record・test_the_compare_path_keeps_the_value_out_when_the_lines_form_a_group）、DriftPilot のかたまりの判定のテストを使う1件（test_the_wrapped_group_judgement_is_unchanged_for_the_added_forms）、英語の表を見る1件（test_the_english_notes_cover_the_added_rows）。引用符・エスケープ・コマンド置換の値と、shadow・.env・ヘッダーの複数行の出力は、CommandPilot の口（mask_text）で値が残らないことを tests/test_masking_apply.py で確かめる",
+    "写さなかったテスト（DriftPilot にしかない部品を使うため。写したのは伏せ字と指紋の部品だけで動くもの）：test_llm_masking.py の18件 = 比較機能を通す3件（test_line_structured_diff_does_not_send_the_password・test_route_detail_attached_to_route_diff_is_judged_as_a_line・test_bgp_structured_diff_does_not_send_the_password）、項目の分類を使う6件（test_every_secret_like_ir_field_is_classified・test_classified_fields_exist_in_the_ir・test_diff_paths_map_to_field_names・test_bgp_options_are_judged_as_lines_under_router_bgp・test_line_options_are_judged_as_lines_under_line・test_interface_hsrp_and_port_security_are_judged_as_lines_under_interface）、表の文書生成・コマンド4件（test_generated_markdown_matches_the_committed_file・test_generated_markdown_lists_every_row_and_word_and_says_do_not_edit・test_mask_patterns_json_lists_every_row・test_cli_mask_patterns）、網羅の測定・コーパス3件（test_mask_coverage_counts_the_four_kinds・test_cli_mask_coverage_shows_no_values・test_corpus_counts_are_fixed）、DriftPilot の文書を読む1件（test_req16_notes_record_every_row_and_secret_word）、DriftPilot の設定読みを見る1件（test_core_and_analyzer_do_not_read_settings）",
+    "写さなかったテスト：test_req278_masking_multivendor.py の5件 = test_no_fixture_line_changes_to_unsent_by_this_request・test_no_fixture_line_is_in_a_new_head_or_has_a_new_head_only_word_form（DriftPilot の tests/fixtures を読む）、test_the_judging_loop_above_is_the_same_as_the_mask_coverage_measurement（網羅の測定と同じかを見る）、test_the_masking_patterns_doc_matches_the_command_output（表の文書を見る）、test_the_text_that_is_sent_has_no_value_for_the_cipher_lines_with_a_secret_tail（送信文の組み立てを使う）",
+    "写さなかったテスト：test_req279_masking_remaining.py の4件 = test_show_values_use_the_same_gate・test_payload_full_text_and_line_diffs_exclude_values（送信文の組み立て・比較を使う）、test_fixtures_do_not_gain_unsent_lines（DriftPilot の fixtures を読む）、test_coverage_loop_and_generated_document（網羅の測定・表の文書を見る）",
+    "写したテストの直し：import の書き換えと、見る場所（SRC）を commandpilot/safety/masking にしたこと。test_masking_code_has_no_shape_rules は fold.py を除く（写し元では別のフォルダにあり、もともとこの検査の外）。monkeypatch の対象の名前を commandpilot.safety.masking.masking.compiled にした",
+]
+contract_tests = [
+    "tests/vendor/test_llm_masking.py",
+    "tests/vendor/test_req278_masking_multivendor.py",
+    "tests/vendor/test_req279_masking_remaining.py",
+    "tests/vendor/test_req291_masking_linux_forms.py",
+    "tests/vendor/test_req295_masking_aoscx_ospfv3.py",
+    "tests/vendor/test_req296_masking_iosxr.py",
+    "tests/vendor/test_req306_masking_log_line_prefix.py",
+    "tests/vendor/test_req315_masking_midline_headers_options.py",
+    "tests/vendor/test_req316_masking_remaining_holes.py",
+    "tests/vendor/test_req317_masking_shell_separators_hash_lead.py",
+    "tests/vendor/test_req318_split_secret_groups_chain.py",
+    "tests/vendor/test_req335_huawei_masking.py",
+    "tests/vendor/test_req348_irule_set_secret.py",
+    "tests/vendor/test_req375_linux_lines.py",
+    "tests/vendor/test_masking_fingerprint.py",
+]
+
+[[part]]
+name = "convoypilot-link"
+owner = "ConvoyPilot"
+source = "ConvoyPilot-dev:src/convoypilot/core/drivers/link/（と core/engine/errors.py・core/credentials/host_keys.py・core/drivers/base.py の該当部分）"
+commit = "2e09088"
+dest = "src/commandpilot/terminal/link/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのは link/ の7ファイルだけ：channel・ssh・telnet・serial_link・serial_device・errors・hostkey。connection.py・session.py・drivers/base.py の口と型は写さない（ADR-0003 決定3「使わない」。HostKeyInfo だけは下のとおり別に写した）",
+    "import の書き換え：convoypilot.core.drivers.link を commandpilot.terminal.link に、convoypilot.core.engine.errors を commandpilot.terminal.errors に、sha256_fingerprint と HostKeyInfo の import 元を commandpilot.terminal.hostkeys に（import の行が主。serial_link.py は REQ-18 で足しがある。下の serial_link.py の項。hostkey.py は REQ-17 で足しがある。下の hostkey.py の項。telnet.py は REQ-14 で足しがある。下の telnet.py の項）",
+    "telnet.py（REQ-14。対話の端末の交渉。ConvoyPilot へ返す候補。写し元は申し出を全部断る）：開くときに交渉の設定 TelnetNegotiation（端末の種類・桁・行）をキーワード引数 negotiation で渡したときだけ働く。渡さなければ写し元と同じ動き（申し出は全部断る・SB は捨てる・大きさの変更は何もしない）で、写した約束のテスト tests/vendor/convoypilot_link/test_telnet_link.py は変えていない",
+    "telnet.py（REQ-14）の返事の決まり（設定が有りのときだけ）：機器の WILL ECHO に DO ECHO、WILL SGA に DO SGA、DO SGA に WILL SGA、DO NAWS に WILL NAWS と SB NAWS <幅2バイト> <高さ2バイト> SE（値の中の 0xFF は重ねる。65535 を超える値は 65535）、DO TTYPE に WILL TTYPE、SB TTYPE SEND に SB TTYPE IS <端末の種類> SE（TTYPE が成り立っているときだけ）。それ以外は写し元どおり断る（DO x→WONT x、WILL x→DONT x。機器の DO ECHO も断る）。こちらから先に申し出はしない。開いただけでは何も送らない",
+    "telnet.py（REQ-14）の繰り返さない決まり：機器ごとの今の状態（機器が使う選択肢・こちらが使う選択肢）を覚える（RFC 1143 の考え方）。成り立っている選択肢への同じ申し出には答えない。成り立っている選択肢への WONT・DONT には DONT・WONT を1回返して戻す。成り立っていない選択肢への WONT・DONT には答えない。断る選択肢の DO・WILL には毎回断りを返す（設定が無しのときは写し元どおり毎回返す）",
+    "telnet.py（REQ-14）の SB の読み：設定が有りのときは IAC SB から IAC SE までの中身をためて終わりで読む（中の IAC IAC は 0xFF の1バイト）。ためる上限は SB_LIMIT（512 バイト）で、超えた SB は読まずに捨てる。読みの切れ目で割れても途中の状態を覚えて続ける",
+    "telnet.py（REQ-14）の大きさの変更：TelnetLink.resize(columns, rows) を足した。新しい桁・行を覚え、NAWS が成り立っていれば SB NAWS で送る（成り立っていなければ送らず、あとの DO NAWS で送る）。閉じている・切断を見た・設定が無いときは何もしない。送れなければ切断を見たことにし、例外は投げない（SshLink.resize と同じ考え）",
+    "telnet.py（REQ-14）の書き込みの鍵：書くのは読み（返事）・送り（send・send_break）・画面（resize）の3つのスレッドなので、書き込みと交渉の状態を1つの鍵（threading.Lock）でまとめた。send・send_break も鍵の中で書く（写し元は鍵なし）",
+    "errors.py：例外の親の名前を EngineError から TerminalError に変えた（import の行と戻り値の型の表記だけ）",
+    "terminal/ 直下に置いたもの（dest の一つ上）：terminal/errors.py は core/engine/errors.py から TerminalError（親。写し元の EngineError）・Unreachable・LoginFailed・HostKeyMismatch・ChannelClosed・NotSupported と、一覧の定数 SERIAL_DEVICE_REASONS・UNREACHABLE_REASONS・LOGIN_FAILED_KINDS だけを写した（理由の一覧は写し元のまま。serial_device_not_found・serial_device_ambiguous を含む）。送信・ロック・秘密の値の例外（UnplannedSend・SecretValueInvalid・LockLost）は写さない。terminal/hostkeys.py は core/credentials/host_keys.py の sha256_fingerprint・host_key_target と、core/drivers/base.py の HostKeyInfo だけを写した（paramiko は読まない。ホスト鍵の記録の保存＝データベースは写さない。REQ-17）",
+    "serial_device.py：写し元が使う core/ledger/csv_io.normalize_serial_device は写しに無いので、同じ働きを serial_device.py の中に小さく書いた。形は usb:<VID 4桁の16進>:<PID 4桁の16進>:<シリアル番号>。シリアル番号は1文字以上で、ASCII の英数字と「.」「_」「-」だけ（決定者の回答）。文字列の全体に当てる（末尾の改行も通さない）。VID・PID は小文字にそろえ、シリアル番号は大文字・小文字をそのまま残す。形が違えば None。そのほかの行は写し元のまま",
+    "ssh.py（対話の端末に使うための足し。試作と同じ考え）：SshLink.open にキーワード引数 term・width・height を足した。既定値は写し元の定数のまま（vt100・511・1000。定数は変えていない）。端末として開く側（REQ-13 以降）が xterm-256color と窓の大きさを渡す。SshLink.resize(width, height) を足した（閉じている・切断を見たときは何もしない。知らせる途中の OSError・EOFError・SSHException は外へ投げない）",
+    "channel.py（足し）：LinkChannel.read_bytes() を足した。文字にせず、届いたバイトをそのまま返す。例外の扱いは read() と同じ（閉じていれば ChannelClosed。切れたら届いた分を返した後で ChannelClosed）。push_pending で積んだ文字が残っていれば、チャネルの文字コードでバイトに戻して先に返す。復号器には触らず、read と read_bytes は同じチャネルで混ぜない。read() の復号（読めないバイトは捨てる）は写し元のまま。受信の流れは REQ-13 が read_bytes で作る",
+    "serial_link.py（REQ-18。シリアルの設定・DTR/RTS。ConvoyPilot へ返す候補）：写し元の行は、SerialLink.open の宣言の1行だけを変えた（キーワード引数 settings: SerialSettings | None = None を足した）。ほかの行は写し元のまま残し、足した行は、import（dataclass・Final）・設定の型 SerialSettings とその値の一覧・open の先頭の分岐・_open_with・set_dtr・set_rts。settings を渡さなければ、写し元の2行（8N1・フロー制御なし。serial_for_url の呼び出し）をそのまま通る（写した約束のテストは変えていない）。SerialSettings の既定は 8 ビット・パリティなし・ストップビット1・フロー制御なし・DTR オン・RTS オン（Tera Term の既定と同じ）。値は データビット 7・8、パリティ none・even・odd・mark・space、ストップビット 1・2、フロー制御 none・rtscts・xonxoff（DSR/DTR は入れない）で、誤った値と「rtscts なのに RTS オフ」は ValueError。settings を渡したときは、開かずにポートを作り（do_not_open）、DTR を決め、rtscts でなければ RTS も決めてから開く（RTS/CTS のときは RTS に触らない）",
+    "serial_device.py（REQ-18 の足し。ConvoyPilot へ返す候補）：今つながっているポートの一覧を返す list_serial_ports（1件ごとに SerialPortInfo：ポート名・説明・VID・PID・シリアル番号・機器一覧に書く指定 spec・案内の文 guide。ポート名の順。ポートは開かない。一覧が読めなければ SerialPortListError）と、usb: の指定が今の一覧に当たるかを答える usb_device_present（当たる・当たらない・分からないの3つ）を足した。案内の文は写し元の「見つからないとき」の文（_listed_item）と同じ形。USB でないポートは port:<名前>（USB の変換器ではないため usb: では指せません）。import に dataclass を足した。写し元の行は変えていない",
+    "channel.py（REQ-18 の足し。ConvoyPilot へ返す候補）：LinkChannel.set_dtr(on)・set_rts(on) を足した。閉じていれば ChannelClosed、シリアルでなければ NotSupported、リンクが失敗すれば ChannelClosed（切れたとみなす）。send_break と同じ形。Break の処理（SSH では「SSH ではブレーク信号を送れない」の NotSupported・Telnet は IAC BRK・シリアルは send_break）は写し元のまま",
+    "__init__.py は CommandPilot が書いた：写し元の __init__ が出す名前から、接続の管理とセッションの分（LinkConnection・LinkConsoleSession・LinkDeviceSession・DEFAULT_SSH_PORT・DEFAULT_TELNET_PORT）を除いて出す（REQ-14 で TelnetNegotiation を足した）。paramiko・pyserial を読むのはこのフォルダーだけ",
+    "写したテスト（tests/vendor/convoypilot_link/）の直し：import 先の書き換えだけ。helpers.py は写し元の helpers.py から read_until_closed だけを写した（ほかは機器の定義・資格情報・台帳に頼る）",
+    "写したテスト：test_telnet_link.py は、test_open_refused_raises_os_error の前半（接続を断られると TelnetLink.open が OSError になる）だけ写した。後半（LinkConnection で開いて Unreachable になる）は接続の管理を使うので外した",
+    "写したテスト：test_compat.py は paramiko の中の名前と版の固定を見る4件だけ写した（test_paramiko_names・test_paramiko_version_is_pinned・test_paramiko_names_for_legacy_ssh・test_legacy_transport_puts_old_methods_last）",
+    "写さなかったテスト：test_telnet_link.py の test_default_port_is_23（LinkConnection の既定のポートを見る）",
+    "写さなかったテスト：test_compat.py の4件 = test_connection_for_returns_link_connection（接続の選び方と機器の性質の定義を使う）・test_common_files_do_not_import_netmiko（写していない共通のファイルを読む。代わりに tests/test_import_rules.py の「paramiko・serial を import してよいのは terminal/link/ だけ」で守る）・test_connection_files_have_no_vendor_commands（メーカーのコマンドの一覧が写しに無い）・test_link_files_are_checked（上の検査の補助で、session.py・connection.py を前提にしている）",
+    "ssh.py（REQ-17。ConvoyPilot へ返す候補）：SshLink.open にキーワード引数 keepalive_seconds・sock・auth・upstream を足し、password を省けるようにした（既定は keepalive_seconds=30・sock=None・auth=None・upstream=()。省いたときの動きは写し元のまま）。keepalive_seconds が 0 ならトランスポートのキープアライブを付けない（写し元は常に 30 秒）。sock は前の段の direct-tcpip のチャネル（TCP を開かずにそれの上で SSH を始める）。auth は paramiko の auth_strategy に渡す認証の口（SshAuth。下の ssh_auth.py の項）で、渡したときはパスワードを paramiko の認証に渡さない。upstream は踏み台の接続で、SshLink.close が機器 → 踏み台の逆順で閉じる（SshLink.__init__ の第3引数）。認証が全部断られたとき（AuthFailed）は LoginFailed の文に試した方式だけを入れ、例外の鎖（from None）を断つ。開くのに失敗したとき、渡された sock も閉じる",
+    "ssh.py（REQ-17）に足したもの：SshHop（踏み台の1段。接続・認証・キープアライブだけで端末は開かない。forward(host, port) が direct-tcpip のチャネルを開く。close は自分の接続だけを閉じる。前の段を閉じるのは SshLink か開いた側）と、閉じる・例外を写す小さな関数（_close_quietly・_establish_error）。SshHop.open の手順は SshLink.open と同じ。開く処理を共通の部品に分ける作り直しはせず、同じ手順を SshHop.open に別に書いた（SshLink.open 自体は上の項のとおり直している）。FORWARD_SOURCE は direct-tcpip の「どこから」に書く値（127.0.0.1:0）。写した約束のテストは変えていない",
+    "hostkey.py（REQ-17。ConvoyPilot へ返す候補）：fetch_ssh_host_key にキーワード引数 sock（前の段の direct-tcpip のチャネル）を足した。渡したら TCP を開かず、終わりにそのチャネルを閉じる。省いたときの動きは写し元のまま",
+    "ssh_auth.py は CommandPilot が書いた（写し元に無い。REQ-17）：paramiko の auth_strategy（公開の口。AuthStrategy の authenticate を作り直した SshAuth）。none を送らずに、鍵ファイル → パスワード → keyboard-interactive の順に試し、断られて方式の一覧が返ったら一覧に無い方式は飛ばす。どの方式でも入れなければ、接続が生きているときだけ none を1回送る（Cisco IOSv が none の後で接続を切るため。REQ-55）。パスワードの自動の切り替え（fallback）は使わない。鍵は PKey.from_path で使うときに読み（ed25519・ECDSA・RSA だけ。ssh-agent は使わない）、パスフレーズは1回だけ聞く。全部断られたら AuthFailed（試した方式だけを持つ）。パスワード・パスフレーズ・答えは forget で放す。写し元の errors.py・paramiko の中の名前には頼らない",
+    "serial_probe.py は CommandPilot が書いた（写し元に無い。2026-11-20）：シリアルの速度を自動で探す。よく使う速度で順にポートを開き、CR を1バイトだけ送って、返ってきた文字のうち表示できる文字の割合で読めるかを決める。人が画面のボタンを押したときだけ使う。serial_link.py の _BYTESIZES・_STOPBITS・PARITIES を読む（serial_link.py は変えない）",
+    "ssh.py（REQ-20：認証の待ち時間を 120 秒にした。写し元は paramiko の既定の 30 秒。ConvoyPilot へ返す候補）：定数 AUTH_TIMEOUT_SECONDS（120）を足し、SshLink.open と SshHop.open の中の transport_factory で、作ったトランスポートの auth_timeout に入れた（client.connect の auth_timeout=None の行は写し元のまま）。keyboard-interactive は質問が何回かに分かれても合計 120 秒。パスワードの認証で機器が応答しないときも最大 120 秒待つ。画面の小さな窓で人が答えるのを待つ時間（gui/asker.py）も同じ 120 秒で、同じ値であることをテストが確かめる。写した約束のテストは変えていない",
+    "ssh.py・hostkey.py・telnet.py（REQ-67。自動で試す経路のために、TCP の接続の待ちを引数で渡せるようにした。ConvoyPilot へ返す候補）：SshLink.open・SshHop.open・SshHop.forward・fetch_ssh_host_key・TelnetLink.open にキーワード引数 connect_timeout（秒。省くと写し元の CONNECT_TIMEOUT の 10 秒）を足した。SshLink.open・SshHop.open は paramiko の connect の timeout に、SshHop.forward は direct-tcpip を開く待ちに、fetch_ssh_host_key は TCP の接続と鍵交換の待ちに、TelnetLink.open は TCP の接続の待ちに使う。省いたときの動きは写し元のまま。写した約束のテスト（tests/vendor）は変えていない",
+    "ssh_kinds.py は CommandPilot が書いた（写し元に無い。REQ-67）：paramiko の例外が、知らない鍵・違う鍵・認証・鍵交換・バナーが来ない・転送の拒否（コード 1）・転送の Connect failed（コード 2）・転送の時間切れのどれに当たるかを答える ssh_kind と、NoValidConnectionsError の中の失敗を取り出す no_valid_connection_errors。paramiko を読んでよいのは terminal/link/ だけなので、接続の失敗の見分け（terminal/reach.py）と、つなげなかった理由の文（terminal/connect_text.py）の代わりに、ここで paramiko の型を見る",
+    "写さなかったテストのファイル：test_no_send.py・test_only_requested.py・test_ssh.py・test_telnet_serial.py（LinkConnection・ログイン・台帳・行送信エンジン・偽の機器の部品に頼る）、test_setup_check.py（setupInputs の照らし合わせ。写していない部品）",
+]
+contract_tests = [
+    "tests/vendor/convoypilot_link/test_link_channel.py",
+    "tests/vendor/convoypilot_link/test_errors.py",
+    "tests/vendor/convoypilot_link/test_serial_device.py",
+    "tests/vendor/convoypilot_link/test_telnet_link.py",
+    "tests/vendor/convoypilot_link/test_compat.py",
+]
+
+[[part]]
+name = "convoypilot-normalize"
+owner = "ConvoyPilot"
+source = "ConvoyPilot-dev:src/convoypilot/core/engine/normalize.py"
+commit = "2e09088"
+dest = "src/commandpilot/terminal/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのは normalize.py の1ファイルだけ（dest の中の normalize.py。terminal/ のほかのファイルは別の部品の分）。中身は変えていない（写し元とバイト単位で同じ。re しか読まないので import の書き換えも要らない）",
+    "写したテスト（tests/vendor/convoypilot_normalize/test_normalize.py）：写し元の tests/core/engine/test_normalize.py を全部写した。変えたのは読み込み先を書いた1行（convoypilot.core.engine を commandpilot.terminal.normalize に）だけ。写さなかったテストは無い",
+    "後で ADR-0011 の照合の写しにも使う。今回（REQ-12）は製品のコードからまだ呼ばない（T2 の試しの①の読み方として、tests/spike/ の試験用の部品だけが使う）",
+]
+contract_tests = [
+    "tests/vendor/convoypilot_normalize/test_normalize.py",
+]
+
+[[part]]
+name = "convoypilot-credentials"
+owner = "ConvoyPilot"
+source = "ConvoyPilot-dev:src/convoypilot/core/credentials/（store.py・naming.py・errors.py）と、core/drivers/device-strings.yaml の secretPromptPatterns"
+commit = "2e09088"
+dest = "src/commandpilot/settings/credentials/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのは store.py（keyring の読み書き）・naming.py（名前の決め方）・errors.py（誤りの型）の3ファイルだけ（REQ-23）。ほかのファイル（__init__・index・provider・seal・service・expand・host_keys・job_secrets・masking・values）は写さない（ConvoyPilot の索引・送る直前の展開・ジョブの秘密の仕組みで、CommandPilot では使わない）",
+    "import の書き換え：convoypilot.core.credentials を commandpilot.settings.credentials に",
+    "store.py：パスワードなしの印の文字を <convoypilot:empty-password> から <commandpilot:empty-password> に変えた。ほかに変えたのは import の2行だけ（写し元と比べた違いはこの3行。例外の文に入れるのは keyring の項目名と例外のクラス名だけ、も写し元のまま）",
+    "naming.py：service の定数を ConvoyPilot・ConvoyPilot-dev から CommandPilot・CommandPilot-dev に変えた（ADR-0005 決定5。ConvoyPilot と keyring の名前を分ける。共有しない）。username の形 cred/<名前>/<種類> と種別の組はそのまま",
+    "naming.py：名前の決まりを広げた（決定者の回答 2026-11-16）。写し元は小文字の英数字と . _ - の64文字まで（REF_PATTERN）。CommandPilot は日本語（ひらがな・カタカナ・長音符・漢字・々）と ASCII の英数字（大文字も）と . _ - の64文字まで、1文字目は . _ - 以外、NFKC にそろえた形だけを受ける。「/」・空白・制御文字は断る。同じ名前かは大文字小文字を区別せずに見る（check_ref・normalize_ref・ref_key を足した。Windows の保管庫が区別しないため）",
+    "naming.py：一時の秘密（job:ftp-password・job:otp-…）の関数（is_job_secret_ref・otp_ref・otp_username・ftp_password_username・job_secret_username・FTP_PASSWORD_REF・OTP_REF_PREFIX）と LLM のキーの名前（llm_api_key_username。CommandPilot の LLM のキーの名前は ADR-0005 で別に決まっている）を消した。種別から job_secret を外した（CREDENTIAL_TYPES・INDEXED_TYPES は同じ集合になった）",
+    "errors.py：中身は変えていない（写し元とバイト単位で同じ。ConvoyPilot の中の import が無いので書き換えも要らない）",
+    "__init__.py は CommandPilot が書いた（説明の文だけ。写し元の __init__ は多くの名前を出して index・provider なども読み込むので使わない。機器一覧の部品が名前の決まりを読んだときに keyring まで読み込まれないため）",
+    "book.py は CommandPilot が書いた（写し元に無い）：credentials.toml（名前・ユーザー名・認証の種類・鍵ファイル・特権のパスワードの有無。秘密は書かない）の読み書きと、画面と CLI が使う中心の処理（足す・直す・秘密を入れ直す・消す・既知の秘密を返す）",
+    "自動ログインの最初から持つ形（terminal/autologin.py）：パスワードの形のうち (?i)password\\s*:\\s*$ と (?i)(secret|passphrase|key)\\s*:\\s*$ は、写し元 core/drivers/device-strings.yaml の secretPromptPatterns（cisco-password-prompt・cisco-secret-prompt・sir-password-prompt）の matchRegex と同じ。そのほか（ユーザー名の形・パスワード:）は CommandPilot が足した",
+    "写したテスト（tests/vendor/convoypilot_credentials/）：test_naming.py は写し元の tests/credentials/test_naming_values.py のうち、種別の組・名前の判定・keyring の service と username を見る部分を写し、期待値を CommandPilot の名前（service・広げた文字）に直した。helpers.py は写し元の tests/support/keyring.py の MemoryKeyring を写した（失敗させる口 fail_on・呼び出しの記録 calls を足した）",
+    "写し元には store.py だけを見るテストが無いので、tests/vendor/convoypilot_credentials/test_store.py は CommandPilot が書いた（取れる・無ければ None・空の印・失敗のときの例外・消したら True で無ければ False）",
+    "写さなかったテスト：test_naming_values.py の一時の秘密・LLM のキーの名前・保存する値の検査（check_secret_value。values.py を写していない）・DDL の CHECK との一致（写し元の台帳を使う）",
+]
+contract_tests = [
+    "tests/vendor/convoypilot_credentials/test_naming.py",
+    "tests/vendor/convoypilot_credentials/test_store.py",
+]
+
+[[part]]
+name = "convoypilot-audit"
+owner = "ConvoyPilot"
+source = "ConvoyPilot-dev:src/convoypilot/core/evidence/audit.py と src/convoypilot/core/canonical.py"
+commit = "2e09088"
+dest = "src/commandpilot/safety/audit/"
+license = "Apache-2.0"
+local_changes = [
+    "canonical.py は写し元とバイト単位で同じ（直していない。ConvoyPilot の中の import が無いので書き換えも要らない）。鎖のハッシュの計算式 sha256(前の行の hash の ASCII ＋ 記録の正準形の UTF-8)・最初の行の前のハッシュ（0 を64個）も写し元のまま（audit.py の chain_hash・GENESIS_PREV_HASH）",
+    "audit.py は写し元をもとに CommandPilot が書き直した（REQ-24）。保存の仕方を SQLite の表（BEGIN IMMEDIATE の中で追記）から、追記だけの JSONL（データのフォルダの audit/audit.jsonl。1行1件。O_APPEND で1行を1回で書いて fsync。権限 0o600）に変えた。追記は、同じプロセスの鍵とファイルの鍵（隣の audit.lock。作業記録 tasks/record.py と同じ作り）を取り、最後の行（読める・正準形・hash が合う）を確かめてから行う。最後の行が読めないときや改行で終わっていないときは追記せず chain_broken にする。消す口・書き換える口は作っていない",
+    "1行の形：seq（通し番号。写し元と同じく文字）・record_id（uuid4）・at・kind・actor（os_user・entrance）・task_id・payload・prev_hash・hash を、正準形の JSON にした。ハッシュを取るのは prev_hash と hash を除いた部分（写し元の record_json と同じ考え方）。表の列と JSON の食い違い（record_mismatch）は表現が1つになったので要らなくなった",
+    "job_id を task_id に変えた（ADR-0022 の「作業に関わる行には作業の ID を書く」。今は null）。actor の mcp_client を持たない（CommandPilot に MCP の入口が無いため）",
+    "kind を5つにした：host_key_accepted・host_key_replaced・host_key_auto_accepted・protected_setting_changed・protected_setting_manual_edit_found（写し元は50近い kind）。中身を書く処理は、それぞれの依頼で呼ぶ",
+    "入口の値を3つにした：gui・cli・pilot_call（写し元は gui・cli・mcp・mcp_elicitation・runner・scheduler・watchpilot の7値）。mcp_client をなくした",
+    "入口の表（kinds.py）：kind ごとに書ける入口を決めた（決定者の回答 2026-11-16）。host_key_accepted・host_key_replaced・protected_setting_changed は画面だけ、host_key_auto_accepted は画面・CLI、protected_setting_manual_edit_found は画面・CLI・pilot_call。決めた入口以外から書こうとしたら entrance_not_allowed で書かない。写し元の HUMAN_KINDS・HUMAN_ENTRANCES・GUI_CLI_ONLY_KINDS の考え方を、kind ごとの入口の表1か所にした",
+    "payload の検査（kinds.py）：jsonschema とスキーマのファイル（audit-payload.v1.schema.json）をやめ、依存を足さない自前の短い表にした（決定者の回答 2026-11-16）。kind ごとに必須の欄・省ける欄・型（空でない文字・文字か無し・文字/真偽/整数/無し/文字の並び）を持つ。表に無い欄・必須の欄が無い・型が違うは payload_invalid。誤りの文には欄名だけを入れ、値は入れない",
+    "秘密の欄名を断る（写し元に無い）：欄名を小文字にし「-」を「_」にそろえ、password・passwd・passphrase・secret・token・apikey・api_key・private_key を含むか、pass・pw・pwd・key・enable そのものなら secret_field。この検査は表に無い欄の検査より先に行う",
+    "トランザクションの検査（not_in_transaction）を外した（SQLite を使わないため）。append_audit・record_audit は AuditLog.record の1つの口にした。answer_sha256 は写さない（自由入力の答えの kind が無いため）",
+    "壊れた種類を変え、位置を行の番号（ファイルの1行目が 1）で返す：unreadable・not_canonical（正準形の文字と1文字でも違う。空白を足すなどの書き換え）・seq_gap・hash_mismatch・prev_hash_mismatch・incomplete（最後が改行で終わっていない）。写し元は seq を位置にしていた。verify・一覧は audit フォルダーがあるときだけ同じファイルの鍵を取る（書きかけの行を切れていると見誤らないため）",
+    "限界：最後の行（何行でも）を消したときと、ファイルごと消したときは、鎖だけでは見つけられない（後ろに続く行が無いため）。写し元と同じく、別に控えた最後のハッシュ expect_head を verify_audit_log に渡せば見つけられる（commandpilot-cli audit verify は使わない）。tests/test_audit_log.py と tests/test_cli_audit.py にこの限界を確かめるテストがある",
+    "errors.py・kinds.py・__init__.py は CommandPilot が書いた（写し元に無い）。日時はタイムゾーン付きのミリ秒まで（写し元の clock.iso_ms と同じ形。タイムゾーンの無い時計は ValueError）。OS のユーザーは getpass.getuser()（取れなければ unknown）",
+    "写したテスト（tests/vendor/convoypilot_audit/test_audit.py）：写し元の tests/evidence/test_audit.py のうち、計算式どおりの鎖になる・並びの値が並びのまま残る・audit_head・verify が ok になる・expect_head・空の鎖・行の書き換え（hash_mismatch）・行を消す（seq_gap）・行の入れ替え・断った記録は書かれない、を JSONL の形に直して写した。書き換えて hash も計算し直したときに次の行で prev_hash_mismatch になる、も足した",
+    "写さなかったテスト：トランザクション・巻き戻し・not_in_transaction（SQLite のもの）、answer_sha256 の2件（test_answer_sha256_formula・test_free_text_answer_is_only_hashed。自由入力の答えの kind が無いため）、列と JSON の食い違い（test_payload_json_rewrite_is_record_mismatch・test_column_rewrite_is_record_mismatch。表現が1つになったため）。写し元の audit_payloads.py（kind ごとの payload の例）と conftest.py（Store・Clock）は、CommandPilot の kind の表と架空の値で作り直した",
+]
+contract_tests = [
+    "tests/vendor/convoypilot_audit/test_audit.py",
+]
+
+[[part]]
+name = "driftpilot-pilot-css"
+owner = "DriftPilot"
+source = "driftpilot-dev:src/driftpilot/gui_web/static/pilot.css"
+commit = "7921456"
+dest = "src/commandpilot/gui/static/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのは pilot.css の1ファイルだけ（dest の中の pilot.css。static/ のほかのファイルは CommandPilot が書いた）。直していない（写し元とバイト単位で同じ）。CommandPilot だけの見た目は app.css に置く（ADR-0009 決定3）",
+    "2026-11-16 に 808de9b の pilot.css へ置き換えた（写し元で80行足された。直していない、写し元とバイト単位で同じ）。e242d94 で冒頭のコメントの名前が UnisonPilot に直ったので写し直した（直していない、写し元とバイト単位で同じ）。2026-11-17 に写しの材料を 6035d41 に置き換えた（pilot.css は同じ中身）。2026-11-18 に 38a81d7 の pilot.css へ置き換えた（写し元で音声入力のマイクのボタンの形が足され、`.pilot-ai-controls > textarea.pilot-input` が `.pilot-ai-controls textarea.pilot-input` に変わった。直していない、写し元とバイト単位で同じ）。2026-11-19 に 7921456 の pilot.css へ置き換えた（写し元で左右の面の初めの幅が 58:42 から 72:28 に、AI の面の入力欄の形が .pilot-voice-row から .pilot-chat-input に、組の表の面の最低の高さが変わった。CommandPilot の画面はどの class も使っていない。直していない、写し元とバイト単位で同じ）。最初は 5f29506（依頼書 REQ-19 の判断。73f3faf と同じ中身）。写しの材料は third_party_src/driftpilot-7921456/src/driftpilot/gui_web/static/pilot.css。試作の prototype/src/commandpilot/gui/static/pilot.css は写し元と違うので使っていない",
+]
+contract_tests = [
+    "tests/gui/test_static.py",
+]
+
+[[part]]
+name = "convoypilot-prompt"
+owner = "ConvoyPilot"
+source = "ConvoyPilot-dev:src/convoypilot/core/engine/prompt.py と、それが使う types.py の3つの型・rules_spec.py の3つの値・words.py"
+commit = "2e09088"
+dest = "src/commandpilot/terminal/completion/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのは prompt.py・types.py（3つの型と初期値だけ）・rules_spec.py（3つの値だけ）・words.py の4ファイル（REQ-35。コマンドの終わりの判定の「覚えたプロンプト」。ADR-0011 決定4）。dest のほかのファイル（defaults・marker・shell_change・prompt_track・alt_screen・classify・pager・watch・__init__）は CommandPilot が書いた",
+    "words.py：全部を写した（28行、標準ライブラリだけ）。写し元とバイト単位で同じ",
+    "prompt.py：読み込み先だけを書き換えた（convoypilot.core.engine.rules_spec・types・words を commandpilot.terminal.completion.rules_spec・types・words に）。まとめ答えの鍵を作る関数（make_group_key）と、その定数（GROUP_KEY_HOST）・正準形の読み込み（convoypilot.core.canonical の canonical_str）は外した（CommandPilot では使わない）。ほかの行は写し元のまま",
+    "types.py：写し元（528行）から、PromptMatch・PromptState・INITIAL_PROMPT_STATE・HostnameCandidate の4つだけを、中身を変えずに写した（初期値は写した試験が使う）。写し元の残り（行の結果・待ち受けの種類・規則の型など）と、それが読み込む core.check_output・core.segments は写さない。先頭の説明の文は CommandPilot が書いた",
+    "rules_spec.py：ENGINE_RULES のうち prompt・hostname_candidate・login_question の3つの値だけを、値を変えずに写した。ほかの値（schema・self_inputs・interaction・answer_forbidden・normalize・prompt_wait）と、規則の版を作る関数（engine_rules_copy・engine_rules_content_hash。正準形のハッシュ）は写さない。先頭の説明の文は CommandPilot が書いた",
+    "canonical.py は写していない：prompt.py が使っていたのは make_group_key（外した）の中の canonical_str だけで、要る部分がなくなったため",
+    "照合の規則は ConvoyPilot と同じ：大元＋モード部分＋終わりの文字（#・$・%・>）。ConvoyPilot の規則どおり、zsh の既定の「user@host ~ %」のように大元が空白で終わる形は、覚えられない（覚えられない形は「わからない」に回る）",
+    "割り込みの syslog の行の形の既定（terminal/completion/defaults.py の INTERRUPT_PATTERN）は、ConvoyPilot の core/drivers/device-strings.yaml の interruptPattern から取った（写した文字列。引数で変えられる）",
+    "写したテスト（tests/vendor/convoypilot_prompt/）：test_prompt.py は写し元の tests/core/engine/test_prompt.py を全部写した。変えたのは読み込み先（convoypilot.core.engine の1かたまりを、commandpilot.terminal.completion の prompt と types の2かたまりに）と、まとめ答えの鍵（make_group_key）を読み込みの並びから外したことだけ（その関数の試験は写し元にも無い）。test_words.py は写し元の tests/core/engine/test_words_and_time.py のうち、語に分ける試験（test_split_words）と語の前方一致の試験（test_command_matches）を写した。待ち時間の読み取り（parse_duration）の2つの試験は、写さない部品のものなので写さない",
+    "写さなかったテスト：写し元の tests/core/engine/ のうち、エンジン本体と試験用の道具（tests/support/scenes.py など）に頼るもの（test_custom_prompt.py・test_engine.py・test_hostname_flow.py・test_interactions.py など）。そのファイルだけでは動かないため",
+]
+contract_tests = [
+    "tests/vendor/convoypilot_prompt/test_prompt.py",
+    "tests/vendor/convoypilot_prompt/test_words.py",
+]
+
+[[part]]
+name = "convoypilot-danger-common"
+owner = "ConvoyPilot"
+source = "ConvoyPilot-dev:src/convoypilot/core/approval/danger-common.yaml（UnisonPilot の危険コマンドの共通の規則。ADR-0009 決定6）"
+commit = "2e09088"
+dest = "src/commandpilot/safety/rules/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのはデータだけ（REQ-36。ADR-0014 決定5）：danger-common.yaml の words（危険の語）・pipe_words（パイプの右の append・redirect・tee）・url_schemes（外への送信の URL の形）の3つの並びを、値を変えずに、dest の common.yaml の unisonpilot の区分に置いた。コードは写していない",
+    "形を変えた点：写し元は先頭に説明のコメントがあり、キーが words・pipe_words・url_schemes の3つだけの YAML。写し先の common.yaml は version: 1 と、unisonpilot の下にその3つ、ほかに CommandPilot が書いた pipe_filters（パイプの右に許す道具）を持つ。説明の文は書き直した。写し元は読み込むと各並びを重複を除いて昇順にするが、写し先は並びのまま持つ（並べ替えても同じ値になる）",
+    "words（clear・configure・copy・debug・delete・erase・format・install・reload・write）は、共通・Linux の分類には使わない（決定者の決定 2026-11-17：Linux では clear や copy を含むパスを誤って止めるため）。ネットワーク機器の一覧の依頼書で使う。pipe_words の tee は、パイプの右が tee のときに変更以上にするために使う。url_schemes は、行の中の語の頭か記号の直後にあれば「外への送信」の印にする",
+    "linux.yaml・common.yaml のほかの項目（読み取り・危険・変更・印・パイプの右に許す道具など）は CommandPilot が書いた（写し元に無い）。分類のコードは safety/classify/ に CommandPilot が書いた",
+    "写したテスト：tests/vendor/convoypilot_danger_common/test_danger_common.py は CommandPilot が書いた（写し元に、この YAML だけを見るテストが無いため）。写し元の YAML と同じ値であること、写し元のファイルを直していないことを確かめる",
+]
+contract_tests = [
+    "tests/vendor/convoypilot_danger_common/test_danger_common.py",
+]
+
+[[part]]
+name = "unisonpilot-read-common"
+owner = "UnisonPilot"
+source = "UnisonPilot-dev:src/unisonpilot/core/approval/read-common.yaml（読み取りの共通の一覧。UnisonPilot の ADR-0067 決定1・決定2）"
+commit = "bc5574b"
+dest = "src/commandpilot/safety/rules/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのはデータだけ（REQ-47。ADR-0030 決定6）：read-common.yaml の words（display・show）・pipe_words（begin・exclude・include・section）・session_lines（つなぎの間だけの設定4行）・heavy（show tech・show tech-support）の4つの並びを、値を変えずに、dest の cisco-ios.yaml の unisonpilot_read の区分に置いた。コードは写していない",
+    "データだけを cisco-ios.yaml の unisonpilot_read に置いた（写し元は先頭に説明のコメントがあり、キーが4つだけの YAML。写し先の cisco-ios.yaml は version: 1 と、その下に unisonpilot_read、ほかに CommandPilot が書いた danger・change・opaque・marks を持つ）",
+    "説明の文を書き直した",
+    "並びは昇順のまま持つ（写し元は読み込むと各並びを重複を除いて昇順にする。写し先は並びのまま持つ。並べ替えても同じ値になる）",
+    "当て方を縮めた形にも広げた（決定者の決定 2026-11-18）。写し元は語の完全一致。写し先は show（2文字以上）・display（3文字以上）・パイプの右の語（1文字以上）・つなぎの間だけの設定（各語3文字以上）・重い読み取り（2語目から後ろは頭の部分）に縮めた形も当てる。ただし危険・変更・印・設定モード・中身の見えない実行を先に調べ、どれにも当たらなかった行だけを読み取りの一覧に照らす。縮め方の長さは写したデータに入れず、CommandPilot の照らし方の側（safety/classify/network.py の決まった値）に書いた",
+    "照らし方のコードは写していない（CommandPilot が network.py に書いた）。cisco-ios.yaml のほかの項目と、分類のコードは CommandPilot が書いた（写し元に無い）",
+    "写しの材料は third_party_src/unisonpilot-bc5574b/（read-common.yaml・LICENSE・NOTICE は、UnisonPilot-dev から git show bc5574b:<パス> で読んだ内容をバイト単位で同じに置いた。README.md は CommandPilot が書いた）",
+    "写したテスト：tests/vendor/unisonpilot_read_common/test_read_common.py は CommandPilot が書いた（写し元に、この YAML だけを見るテストが無いため）。写し先の値が写し元と同じであること、写しの材料が bc5574b の指紋と同じであること（写し元のファイルを直していないこと）、台帳の欄がそろっていることを確かめる",
+]
+contract_tests = [
+    "tests/vendor/unisonpilot_read_common/test_read_common.py",
+]
+
+# REQ-89（ADR-0043 決定1・2・5）：DriftPilot の ADR-0188・REQ-252 と同じ仕組み。新しい版を確かめる部品（update/check.py）と、署名の道具（tools/release/）。
+# 写しの材料は third_party_src/driftpilot-29bd154/（今ある driftpilot-7921456 などは変えず、新しいフォルダーとして足した）
+[[part]]
+name = "driftpilot-update-check"
+owner = "DriftPilot"
+source = "driftpilot-dev:src/driftpilot/update/check.py（新しい版を確かめる部分。ADR-0188 決定2・REQ-252）"
+commit = "29bd154"
+dest = "src/commandpilot/update/"
+license = "Apache-2.0"
+local_changes = [
+    "REQ-89 で写したのは check.py の1ファイルだけ。先頭の説明に「DriftPilot の src/driftpilot/update/ から写した（コミット 29bd154）」と書いた。errors.py（更新の誤りの型）と apply・download・keys・prepare・verify は REQ-90 で写した（次の項 driftpilot-self-update）",
+    "__init__.py は CommandPilot が書いた（説明文だけ。写し元の __init__ は取ってくる・署名の部分の名前をまとめて出すが、REQ-89 では使わない。使う側は commandpilot.update.check から読む。tests/test_structure.py の決まり）",
+    "確かめる先と開いてよいページを CommandPilot のものにした：https://api.github.com/repos/yusaku-umemoto/CommandPilot/releases/latest・https://github.com/yusaku-umemoto/CommandPilot/releases・開いてよい頭 https://github.com/yusaku-umemoto/CommandPilot/。User-Agent は CommandPilot/<版>（版は commandpilot.__version__）。Accept・X-GitHub-Api-Version は写し元のまま。認証のトークンは使わない",
+    "ssl_context は DriftPilot の llm_analyzer.http_json のものでなく、同じ中身の小さな関数を check.py の中に置いた（tests/test_import_rules.py の「llm/clients を import してよいのは llm の関所だけ」を弱めないため）",
+    "default_fetch は urllib.request.urlopen をやめ、自分で組んだ opener（HTTPSHandler(context=ssl_context()) と、転送先が https://api.github.com/ で始まらなければ断る転送の部品）を使う。最初の URL の頭の確かめ・待ち 10 秒・本文は 1 MB + 1 バイトまで読むこと・プロキシは urllib の既定は写し元のまま",
+    "理由の文は messages.py でなく check.py の定数にした（404「公開されている版が見つかりません」・403/429「GitHub が混み合っています」・ほか「確認できませんでした」）。画面と src/commandpilot の文字列の言葉の決まり（tests/gui/test_static_req64.py。「確かめ」「つなぐ」などを使わない）に合わせて、写し元の「確かめられませんでした」を「確認できませんでした」にし、説明文も書き直した（ロジックは同じ）",
+    "check_latest・UpdateStatus・parse_version・比べ方・install_kind・open_release_page は写し元のまま（assets は REQ-90 のために持つだけ）。DriftPilot の版・メッセージ表・設定の置き場所への依存は CommandPilot のものに置き換えた",
+    "写したテスト：tests/vendor/test_update_check.py は写し元の tests/test_req252_update_check.py の確かめの部分の契約を、CommandPilot の値（URL・User-Agent・理由の文）で書き直したもの。写し元の試験は DriftPilot の画面・設定・batch・compare に依存するので、そのままは写さず、材料にだけ置いた",
+    "写しの材料は third_party_src/driftpilot-29bd154/（LICENSE・NOTICE・src/driftpilot/update/__init__.py・check.py・errors.py・tools/release/ の2つ・tests/test_req252_update_check.py は、driftpilot-dev から git show 29bd154:<パス> で読んだ内容をバイト単位で同じに置いた。README.md は CommandPilot が書いた）",
+]
+contract_tests = [
+    "tests/vendor/test_update_check.py",
+]
+
+# REQ-90：新しい版を取ってきて署名を確認し、その場で入れ替える部分（DriftPilot の REQ-253）。写しの材料は上の項と同じ third_party_src/driftpilot-29bd154/
+[[part]]
+name = "driftpilot-self-update"
+owner = "DriftPilot"
+source = "driftpilot-dev:src/driftpilot/update/（apply・download・keys・prepare・verify・errors）と packaging/gui_main.py の --apply-update の入口（ADR-0188 決定3・4・REQ-253）"
+commit = "29bd154"
+dest = "src/commandpilot/update/"
+license = "Apache-2.0"
+local_changes = [
+    "写したのは apply.py・download.py・keys.py・prepare.py・verify.py・errors.py の6ファイル（check.py は driftpilot-update-check）。先頭の説明に「DriftPilot の src/driftpilot/update/<名前> から写した（コミット 29bd154）」と書いた。入口は packaging/gui_main.py の --apply-update の部分を packaging/entry_gui.py に写した（引数がちょうど「--apply-update <plan.json>」のときだけ update.apply の main を呼び、画面は読み込まない。pywebview は読み込まない）。__init__.py は CommandPilot が書いた（説明の1行だけ。写し元の __init__ は名前をまとめて出すが、tests/test_structure.py の決まりで出さない）",
+    "写しの材料は third_party_src/driftpilot-29bd154/ に足した：src/driftpilot/update/ の apply.py・download.py・keys.py・prepare.py・verify.py、packaging/gui_main.py、tests/test_req253_self_update.py。git show 29bd154:<パス> の中身をバイト単位で同じに置いた（既にあるファイルは直していない。写し元の update/ と gui_main.py は 29bd154 から今まで変わっていない）",
+    "置き換えた部品：DriftPilot の messages.py の文の表は使わず、文は errors.py の定数（SIGNATURE_FAILED など）と TEXTS にした。画面の言葉の決まり（tests/gui/test_static_req64.py）に合わせて、「配る物」を「配布物」、「署名を確かめられませんでした」を「署名を確認できませんでした」、「指紋」を「SHA-256」、「アプリケーションフォルダー」を「「アプリケーション」フォルダ」にした（ロジックは同じ）。取ってこられないときの文は check.py の理由の文（確認できませんでした）をそのまま使う",
+    "置き換えた部品：llm_analyzer.http_json.ssl_context は check.ssl_context（同じ中身の小さな関数）に（tests/test_import_rules.py の「llm/clients を import してよいのは関所だけ」を弱めないため）。DriftPilot の settings の置き場所（portable_settings_dir）は使わず、Windows の入れ替える場所は実行ファイルのフォルダー（ADR-0005 決定2 の exe の隣の settings\\・data\\ の親。settings/paths.py と同じ決め方）、準備の場所は Windows が <exe のフォルダー>\\_update\\<版>\\、Mac が ~/Library/Caches/CommandPilot/update/<版>/",
+    "名前を CommandPilot にした：取ってよい URL の頭 https://github.com/yusaku-umemoto/CommandPilot/releases/download/、配布物の名前 CommandPilot-<版>-windows-x64.zip・CommandPilot-<版>-macos-arm64.dmg、zip の中の形 CommandPilot/CommandPilot.exe・dmg の中の CommandPilot.app、Mac の控え .CommandPilot-<版>-backup.app、User-Agent CommandPilot/<版>、HDIUTIL・DITTO の引数の一覧は写し元のまま（shell は使わない）",
+    "zip の展開で断る名前に data を足した（settings・data・_update。CommandPilot/ の直下。写し元は settings・_update）。入れ替えでも settings・data・_update には触らない（ADR-0005 決定2：Windows は exe の隣の settings\\・data\\）。packaging/check_dist.py も、配る zip の CommandPilot/ の直下に settings・data・_update があれば止める",
+    "keys.py の公開の鍵は、決定者から受け取った CommandPilot の main・backup の2つ（2026-12-03。Ed25519 の 32 バイトの base64 と印）に替えた。DriftPilot の鍵は入れない。verify.py のロジック（Ed25519・どちらかが合えば通す・SUMS の形・大きさ・SHA-256 の順）は写し元のまま",
+    "写したテスト：tests/vendor/test_self_update.py は写しの契約（先頭の写し元とコミット・値が CommandPilot のもの・DriftPilot の鍵が無いこと）。製品の試験は tests/test_update_req90.py・tests/test_update_apply_req90.py・tests/test_entry_req90.py・tests/gui/test_bridge_update_req90.py・tests/gui/test_dom_req90.py（写し元の tests/test_req253_self_update.py は DriftPilot の画面・設定に依存するので、そのままは写さず、材料にだけ置いた）",
+]
+contract_tests = [
+    "tests/vendor/test_self_update.py",
+]
+
+[[part]]
+name = "driftpilot-release-tools"
+owner = "DriftPilot"
+source = "driftpilot-dev:tools/release/make_signing_key.py・sign_release.py（ADR-0188 決定4・REQ-253 §8）"
+commit = "29bd154"
+dest = "tools/release/"
+license = "Apache-2.0"
+local_changes = [
+    "写した2ファイルの先頭に「DriftPilot の tools/release/ から写した（コミット 29bd154）」と書いた。配る物には入れない（packaging/public-tree.toml の never に tools/ を足した）。公開の書き出しにも入れない",
+    "名前を CommandPilot にした（配る物は CommandPilot-<版>-windows-x64.zip・CommandPilot-<版>-macos-arm64.dmg）",
+    "秘密の鍵の既定の場所（写し元の KEY_DIR）を持たない：どちらの道具も --key-dir を必ず渡す形にした。秘密の鍵の置き場所は、道具にも docs/notes/release-process.md にも書かない",
+    "配る物の名前の決まり・SUMS の形・版は、driftpilot.update.download・verify・__version__ の代わりに packaging/release_common.py（ASSET_NAME_PATTERN・SUMS_NAME・SIG_NAME・sums_bytes・sha256_file・read_version）をファイルの場所で読み込んで使う。版は src/commandpilot/__init__.py の __version__ と比べる",
+    "書いた後の確かめ直し：REQ-89 には組み込みの公開鍵がまだ無いので、写し元の「keys.py の公開鍵で verify_listing」をやめ、読んだ秘密の鍵の公開鍵で署名を確かめ、配る物ごとに SUMS の指紋と比べる（合わなければ SHA256SUMS.txt と .sig を消して止める）。組み込みの公開鍵での確かめは REQ-90 で足す。出すのは名前・大きさ・使った鍵の名前と印だけ",
+    "main の引数から keys（組み込みの公開鍵）と key_dir を外し、ask と out だけ差し替えられる形にした。make_signing_key の main は argv を受ける。既にある SUMS・.sig を上書きしないこと・合言葉を 1 回だけ聞くこと・合言葉と鍵を出さないこと・鍵のファイルを 0600 で O_EXCL で作ることは写し元のまま",
+    "写したテスト：tests/vendor/test_release_tools.py は CommandPilot が書いた（写し元には tools/release/ だけの試験が無いため）。一時の Ed25519 の鍵で、鍵のファイルの 0600・上書きしないこと・--key-dir が無ければ止まること・SUMS の形・名前の順・LF・署名・既にある SUMS/.sig・版の食い違い・合言葉の違いを確かめる",
+    "写さなかったもの：tools/release/check_windows_zip.py（DriftPilot の Windows の配る物の確かめ。CommandPilot の check_dist.py が受け持つ）",
+]
+contract_tests = [
+    "tests/vendor/test_release_tools.py",
+]
+
+# 外のライブラリ（シリーズの他のソフトの写しではない。ADR-0003 の「持ち主とコピー」の表の対象外）をそのまま置いたもの。
+# xterm.js はコードを直さずに置く。ライセンスの文は一緒に置く（NOTICE にも表示を書く）。
+[[library]]
+name = "xterm"
+source = "https://github.com/xtermjs/xterm.js（npm: @xterm/xterm・@xterm/addon-fit）"
+dest = "src/commandpilot/gui/static/vendor/"
+license = "MIT"
+versions = { "@xterm/xterm" = "6.0.0", "@xterm/addon-fit" = "0.11.0" }
+files = ["xterm.js", "xterm.css", "addon-fit.js", "LICENSE-xterm.txt"]
+copied_from = "prototype/src/commandpilot/gui/static/vendor/"
+local_changes = ["直していない（試作の vendor/ とバイト単位で同じ）"]
+contract_tests = ["tests/gui/test_static.py"]

@@ -1,0 +1,65 @@
+{
+  "input": {
+    "purpose": "core-sw01 の Gi1/0/12 が1日に何度か落ちる原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "Gi1/0/12 が落ちた時刻と回数が、機器のログからわかっている。"},
+      {"id": "C2", "text": "落ちたときの理由（リンクの状態の変化、エラー、ケーブルなど）が、機器の出力から確かめられている。"},
+      {"id": "C3", "text": "原因として考えられることが、機器の出力を根拠にまとまっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "ホスト名", "value": "core-sw01"},
+        {"key": "管理アドレス", "value": "192.0.2.11"},
+        {"key": "OS", "value": "IOS-XE 17.9"}
+      ],
+      "facts": [
+        {
+          "id": "F1",
+          "text": "Gi1/0/12 は 11月14日に 3 回 down になった（02:14・09:40・17:03）。",
+          "source": {"command": "show logging | include Gi1/0/12"}
+        },
+        {
+          "id": "F2",
+          "text": "Gi1/0/12 の入力エラーの CRC が 1,842 件ある。",
+          "source": {"command": "show interfaces Gi1/0/12"}
+        }
+      ],
+      "commands": [
+        "show version",
+        "show logging | include Gi1/0/12",
+        "show interfaces Gi1/0/12"
+      ],
+      "hypotheses": [
+        {"id": "H1", "text": "ケーブルまたは SFP の不良で CRC が出て、リンクが落ちている可能性がある。", "fact_ids": ["F2"]}
+      ],
+      "omitted_commands": 0,
+      "omitted_fact_ids": [],
+      "last_fact_no": 2,
+      "last_hypothesis_no": 1
+    }
+  },
+  "fake_response": {
+    "conclusion": "Gi1/0/12 は 11月14日に 3 回落ちている。CRC エラーが多く、ケーブルか SFP の不良が疑われるが、これだけでは断定できない。",
+    "fact_numbers": [1, 2],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [1], "value": "11月14日に 3 回（02:14・09:40・17:03）"},
+      {"number": 2, "satisfied": false, "fact_numbers": [], "value": ""},
+      {"number": 3, "satisfied": true, "fact_numbers": [2], "value": "CRC 1,842 件"}
+    ],
+    "unknowns": [
+      "落ちたときの直前のメッセージ（リンクの状態を変えた理由）は、調査メモの事実にない。",
+      "相手側の機器の状態は調べていない。"
+    ],
+    "next_steps": [
+      "Gi1/0/12 の SFP の状態を確かめる（提案であり、実行はしない）。\n```\nshow interfaces transceiver detail\n```",
+      "ケーブルを交換して、CRC が増えるか見る。"
+    ]
+  },
+  "expect": {
+    "all": [
+      "F2",
+      "C2",
+      "CRC"
+    ]
+  }
+}

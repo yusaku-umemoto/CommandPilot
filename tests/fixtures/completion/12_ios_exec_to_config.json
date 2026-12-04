@@ -1,0 +1,59 @@
+{
+ "name": "ios_exec_to_config",
+ "category": "no_marker_device",
+ "shell": "ios",
+ "description": "IOS 風。特権モードから configure terminal で (config) のモードへ。目印は付けない。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "core-sw01#",
+  "configure terminal",
+  "\r\nEnter configuration commands, one per line.  End with CNTL/Z.\r\ncore-sw01(config)#"
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05
+ ],
+ "final_wait": 0.0,
+ "command": "configure terminal",
+ "sent": "configure terminal",
+ "marker_id": null,
+ "setup": {
+  "link": "ssh",
+  "use_marker": false,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "finished",
+  "exit_code": null,
+  "decided_by": "prompt",
+  "waiting": null,
+  "answers": [],
+  "state_base": "core-sw01",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [
+   "Enter configuration commands"
+  ],
+  "output_excludes": [
+   "core-sw01(config)#"
+  ],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true,
+  "state_mode": "config"
+ }
+}

@@ -1,0 +1,25 @@
+{
+  "input": {
+    "question": "ディスクの空きが少ない場所はどこか。",
+    "command": "df -h",
+    "output": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda2        40G   18G   20G  47% /\ntmpfs           2.0G     0  2.0G   0% /dev/shm\n/dev/sda1       488M  120M  332M  27% /boot\n/dev/sdb1        50G   47G  2.6G  95% /var\n"
+  },
+  "fake_response": {
+    "facts": [
+      {
+        "statement": "/var の使用率は 95% で、空きは 2.6G。",
+        "evidence": "/dev/sdb1        50G   47G  2.6G  95% /var"
+      }
+    ],
+    "unknowns": [
+      "/var の中で何が容量を使っているかは、この出力からはわからない。"
+    ]
+  },
+  "expect": {
+    "all": [
+      "/var",
+      "95%"
+    ]
+  },
+  "check_evidence": true
+}

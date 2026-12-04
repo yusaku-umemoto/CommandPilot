@@ -1,0 +1,6 @@
+name = "log_name_rule"
+version = 1
+input = "LogNameRuleInput"
+output = "LogNameRuleResult"
+model = "fast"
+fragments = {}

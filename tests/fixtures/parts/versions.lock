@@ -1,0 +1,10 @@
+# 部品の版ごとの指示文のハッシュ。python -m commandpilot.parts.lock update で更新する（手で書き換えない）。
+# 指示文か使う断片が変わったのに部品の版が同じなら、テストが落ちる。できた版の断片ファイルを書き換えても落ちる。
+
+[parts.echo_summary."1"]
+prompt_sha256 = "bba63c438c23be9d46ef5090efb9fcbb5072d0e47cb5aeea12374dbb3aff32f4"
+fragments = { sample_rule = "v1" }
+
+[fragments.sample_rule]
+v1 = "ad70b6efc41d9bc1b9878018a80a7bc01296eb16d8b8c29885dfa2a5ed9f8451"
+v2 = "68634a1242856d7eb6115cbc14575b554fd2ad69766d1a6e99f79f17b72ff699"

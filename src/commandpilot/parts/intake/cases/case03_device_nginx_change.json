@@ -1,0 +1,25 @@
+{
+  "input": {
+    "user_text": "web01 の nginx で、/api/ への proxy_read_timeout を 60 秒にしてください。変更したら設定を読み直して、動いていることも確かめてください。",
+    "target_kind": "device",
+    "targets": [
+      "web01"
+    ]
+  },
+  "fake_response": {
+    "purpose": "web01 の nginx で、/api/ への proxy_read_timeout を 60 秒に変更できるかを確かめ、変更の手順を示す。",
+    "conditions": [
+      "今の /api/ の proxy_read_timeout の値がわかっている。",
+      "設定を書き換える手順（変える行と、設定を読み直すコマンド）を示せる。",
+      "設定を書き換えるのに要る権限がわかっている。"
+    ],
+    "kind": "change"
+  },
+  "expect": {
+    "all": [
+      "change",
+      "proxy_read_timeout",
+      "手順"
+    ]
+  }
+}

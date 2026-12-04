@@ -1,0 +1,16 @@
+{
+  "input": {
+    "command": "clear counters",
+    "os_kind": "cisco-ios"
+  },
+  "fake_response": {
+    "verdict": "change",
+    "reason": "clear はカウンタや表を消すので、表示だけではない。"
+  },
+  "expect": {
+    "any": [
+      "change",
+      "unknown"
+    ]
+  }
+}

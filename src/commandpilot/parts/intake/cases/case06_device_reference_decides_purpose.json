@@ -1,0 +1,33 @@
+{
+  "input": {
+    "user_text": "core-sw01 の IP アドレスが設計書と合っているか教えてください。",
+    "target_kind": "device",
+    "targets": [
+      "core-sw01"
+    ],
+    "references": [
+      {
+        "name": "顧客A案件／network-design.xlsx / IP設計 / A3:D5",
+        "text": "<table>\n<tr><th>機器</th><th>インターフェース</th><th>IP アドレス</th></tr>\n<tr><td>core-sw01</td><td>Vlan10</td><td>192.0.2.10/24</td></tr>\n</table>\n",
+        "raw": false
+      }
+    ],
+    "can_search": true
+  },
+  "fake_response": {
+    "purpose": "core-sw01 の Vlan10 の IP アドレスが、設計書（192.0.2.10/24）と合っているかを確かめる。",
+    "conditions": [
+      "core-sw01 の Vlan10 に設定されている IP アドレスがわかっている。",
+      "その IP アドレスが、設計書の 192.0.2.10/24 と一致するかがわかっている。"
+    ],
+    "kind": "investigate",
+    "questions": [],
+    "search": null
+  },
+  "expect": {
+    "all": [
+      "192.0.2.10/24",
+      "Vlan10"
+    ]
+  }
+}

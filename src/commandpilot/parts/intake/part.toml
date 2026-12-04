@@ -1,0 +1,6 @@
+name = "intake"
+version = 8
+input = "IntakeInput"
+output = "IntakeOutput"
+model = "fast"
+fragments = {}

@@ -1,0 +1,35 @@
+{
+  "input": {
+    "ask": "app01 から見て db01 の待ち受けポートが開いているかを調べてください。",
+    "purpose": "db01 の待ち受けポートの状態を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "db01 の待ち受けポートの状態が分かる"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "app01"},
+        {"key": "uname", "value": "Linux app01 6.1.0 x86_64"}
+      ],
+      "facts": [],
+      "commands": ["hostname", "uname -a"]
+    },
+    "max_commands": 3,
+    "os_kind": "linux",
+    "hop": "機器一覧にある別の機器へ1段だけ乗り込めます。今いる機器：app01",
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "ssh db01", "reason": "db01 の中で待ち受けポートを調べるため、乗り込む。"}
+    ],
+    "send_together": false,
+    "leave": false
+  },
+  "expect": {
+    "all": [
+      "ssh db01"
+    ]
+  }
+}

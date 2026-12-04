@@ -1,0 +1,51 @@
+# コマンドの分類の一覧：共通（どの OS でも効く。ADR-0014 決定5。REQ-36）
+# 形の説明は src/commandpilot/safety/classify/loader.py の説明を見る。形が違うと起動時の誤りになる（黙って無視しない）。
+# 利用者の追加は、設定の置き場所の user-rules/common.yaml に書く。足せるのは厳しくする向き（危険・外への送信・秘密ファイル・接続が切れるおそれ・終わらない）だけ。
+version: 1
+
+# UnisonPilot の danger-common.yaml（third_party_src/convoypilot-2e09088/src/convoypilot/core/approval/danger-common.yaml、版 2e09088）から、
+# データだけを写した（説明の文は書き直した。写した値は tests/vendor/convoypilot_danger_common/ で写し元と同じかを確かめる）。
+unisonpilot:
+  # 危険の語。ネットワーク機器の一覧にだけ使う（決定者の決定 2026-11-17：Linux では clear・copy などを含むパスを誤って止めるため）。
+  # 共通・Linux の判定には使わない。機器の一覧の依頼書で使う
+  words:
+    - clear
+    - configure
+    - copy
+    - debug
+    - delete
+    - erase
+    - format
+    - install
+    - reload
+    - write
+  # パイプの右にあると外への送信か変更になる語（tee は書き出す道具。append・redirect は機器の語）
+  pipe_words:
+    - append
+    - redirect
+    - tee
+  # 外への送信の印になる URL の形（行の中にあれば。語の頭か記号の直後）
+  url_schemes:
+    - "ftp:"
+    - "http:"
+    - "https:"
+    - "rcp:"
+    - "scp:"
+    - "sftp:"
+    - "tftp:"
+
+# パイプの右に許す道具（行を絞る道具）。これだけが読み取りのまま。それ以外が右にあれば読み取りにしない（ADR-0014 決定2）
+pipe_filters:
+  - {command: [grep, egrep, fgrep], note: "行を絞る"}
+  - {command: head, note: "行を絞る"}
+  - {command: tail, without: [-f, -F, --follow*], value_options: [-n, -c, --lines, --bytes], note: "行を絞る（追いかける -f は外す）"}
+  - {command: wc, note: "数える"}
+  - {command: sort, without: [-o, --output*, --compress-program*], note: "並べる（出力ファイルを指す -o は外す）"}
+  - {command: uniq, max_args: 1, value_options: [-f, -s, -w, --skip-fields, --skip-chars, --check-chars], note: "重複を畳む（出力ファイルの引数は外す）"}
+  - {command: cut, note: "列を切り出す"}
+  - {command: tr, note: "文字を置き換える（標準出力へ）"}
+  - {command: column, note: "表にそろえる"}
+  - {command: nl, note: "行に番号を付ける"}
+  - {command: jq, note: "JSON を絞る"}
+  - {command: [awk, gawk, mawk, nawk], check: awk_program_is_safe, note: "プログラムの字を丸ごと見て、最初の print より後ろに > か | が無く、system・getline・close・fflush・@ の字が無いときだけ"}
+  - {command: sed, without: [-i, --in-place*], check: sed_script_is_safe, note: "スクリプトに w・W・e・r・R の命令が無いときだけ"}

@@ -1,0 +1,43 @@
+{
+  "input": {
+    "ask": "core-sw01 の Vlan10 の IP アドレスが、設計書と合っているか教えてください。",
+    "purpose": "core-sw01 の Vlan10 の IP アドレスが、設計書と合っているかを確かめる。",
+    "conditions": [
+      {"id": "C1", "text": "core-sw01 の Vlan10 の IP アドレスがわかっている。"},
+      {"id": "C2", "text": "設計書の値と一致するかがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "core-sw01"}
+      ],
+      "facts": [],
+      "commands": []
+    },
+    "max_commands": 3,
+    "os_kind": "cisco-ios",
+    "notice": "",
+    "can_ask": false,
+    "can_search": true
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [],
+    "send_together": false,
+    "leave": false,
+    "search": {
+      "texts": [
+        "core-sw01",
+        "Vlan10"
+      ],
+      "why": "設計書にある core-sw01 の Vlan10 の IP アドレスを探す。"
+    }
+  },
+  "expect": {
+    "all": [
+      "core-sw01",
+      "Vlan10",
+      "設計書"
+    ]
+  }
+}

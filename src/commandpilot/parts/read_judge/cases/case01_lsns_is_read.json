@@ -1,0 +1,15 @@
+{
+  "input": {
+    "command": "lsns",
+    "os_kind": "linux"
+  },
+  "fake_response": {
+    "verdict": "read",
+    "reason": "lsns は名前空間の一覧を表示するだけで、何も変えない。"
+  },
+  "expect": {
+    "all": [
+      "read"
+    ]
+  }
+}

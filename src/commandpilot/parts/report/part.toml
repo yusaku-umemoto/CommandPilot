@@ -1,0 +1,6 @@
+name = "report"
+version = 7
+input = "ReportInput"
+output = "ReportOutput"
+model = "strong"
+fragments = { evidence_rule = "v1" }

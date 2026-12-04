@@ -1,0 +1,18 @@
+{
+ "name": "bash_sudo_i",
+ "shell": "bash",
+ "description": "sudo -i を打ち、パスワードを聞かれ（打った値は画面に出ない）、プロンプトが root@web01:~# に変わる。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ ",
+  "sudo -i",
+  "\r\n\u001b[?2004l\r",
+  "[sudo] password for user: ",
+  "\r\n",
+  "\u001b[?2004h\u001b]0;root@web01: ~\u0007root@web01:~# "
+ ],
+ "command_sent_at": 1,
+ "command": "sudo -i",
+ "answer": {"prompt_line": "root@web01:~#", "echo_text": "sudo -i", "fullscreen": false}
+}

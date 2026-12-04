@@ -1,0 +1,66 @@
+{
+  "input": {
+    "purpose": "web01 の nginx が、昨日から断続的に 504 を返す原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "504 が返る時間帯の傾向がわかっている。"},
+      {"id": "C2", "text": "upstream の応答が遅れている証拠が、ログにあるかがわかっている。"},
+      {"id": "C3", "text": "原因として考えられることがまとまっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "ホスト名", "value": "web01"},
+        {"key": "OS", "value": "Ubuntu 24.04"}
+      ],
+      "facts": [
+        {
+          "id": "F3",
+          "text": "504 は 02:00 台と 14:00 台に集中している。",
+          "source": {"command": "awk '$9==504' /var/log/nginx/access.log"}
+        },
+        {
+          "id": "F4",
+          "text": "エラーログに「upstream timed out (110: Connection timed out) while reading response header from upstream」が 14 回ある。",
+          "source": {"file": "error.log", "start_line": 310, "end_line": 330}
+        },
+        {
+          "id": "F6",
+          "text": "upstream の 198.51.100.31:9000 の応答時間（upstream_response_time）が、504 の前後で 60 秒に達している。",
+          "source": {"command": "tail -n 200 /var/log/nginx/access.log"}
+        }
+      ],
+      "commands": [
+        "tail -n 200 /var/log/nginx/access.log"
+      ],
+      "hypotheses": [
+        {"id": "H2", "text": "upstream の 198.51.100.31:9000 が、14:00 台と 02:00 台に重い処理を始めて、応答が proxy_read_timeout を超えている。", "fact_ids": ["F4", "F6"]}
+      ],
+      "omitted_commands": 3,
+      "omitted_fact_ids": ["F1", "F2", "F5"],
+      "last_fact_no": 7,
+      "last_hypothesis_no": 2
+    }
+  },
+  "fake_response": {
+    "conclusion": "504 は、upstream の 198.51.100.31:9000 の応答が 60 秒に達して、nginx が待ちきれずに返している可能性が高い。重い処理が走る時間帯の確認は終わっていない。",
+    "fact_numbers": [2, 3],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [1], "value": "02:00 台と 14:00 台に集中"},
+      {"number": 2, "satisfied": true, "fact_numbers": [2, 3], "value": "upstream の応答時間が 60 秒に達している"},
+      {"number": 3, "satisfied": false, "fact_numbers": [], "value": ""}
+    ],
+    "unknowns": [
+      "古い事実とコマンドの一部は、調査メモが長くなったため省かれている。省いた部分に何があったかはわからない。",
+      "upstream 側で、その時間帯に何が動いているかは確かめていない。"
+    ],
+    "next_steps": [
+      "198.51.100.31 のアプリケーションの、02:00 台と 14:00 台の処理を確かめる（例：cron の一覧を見る。提案であり、実行はしない）。"
+    ]
+  },
+  "expect": {
+    "all": [
+      "F4",
+      "F6",
+      "省かれている"
+    ]
+  }
+}

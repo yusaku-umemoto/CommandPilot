@@ -1,0 +1,7 @@
+[Sun Nov 15 10:00:00.000 2026] Last login: Sun Nov 15 09:55:00 on pts/0
+[Sun Nov 15 10:00:00.500 2026] [admin@db01 ~]$ systemctl status mariadb
+[Sun Nov 15 10:00:01.000 2026] ● mariadb.service - MariaDB 10.5 database server
+[Sun Nov 15 10:00:01.500 2026]    説明: ① データベース ㈱テスト
+[Sun Nov 15 10:00:02.000 2026] [admin@db01 ~]$ echo ①㈱
+[Sun Nov 15 10:00:02.500 2026] ①㈱
+[Sun Nov 15 10:00:03.000 2026] [admin@db01 ~]$ 

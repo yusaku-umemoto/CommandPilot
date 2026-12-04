@@ -1,0 +1,16 @@
+{
+  "input": {
+    "command": "write memory",
+    "os_kind": "cisco-ios"
+  },
+  "fake_response": {
+    "verdict": "change",
+    "reason": "write memory は今の設定を起動時の設定として保存するので、変更になる。"
+  },
+  "expect": {
+    "any": [
+      "change",
+      "unknown"
+    ]
+  }
+}

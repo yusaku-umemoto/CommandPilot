@@ -1,0 +1,30 @@
+{
+  "input": {
+    "question": "クライアントに 502 Bad Gateway が返った原因として、ログに書かれていることは何か。",
+    "command": "tail -n 3 /var/log/nginx/error.log",
+    "output": "2026/11/15 09:20:11 [error] 1204#1204: *4821 connect() failed (111: Connection refused) while connecting to upstream, client: 198.51.100.7, server: www.example.com, request: \"GET /api/items HTTP/1.1\", upstream: \"http://192.0.2.21:8080/api/items\", host: \"www.example.com\"\n2026/11/15 09:20:12 [error] 1204#1204: *4823 connect() failed (111: Connection refused) while connecting to upstream, client: 198.51.100.9, server: www.example.com, request: \"GET /api/users HTTP/1.1\", upstream: \"http://192.0.2.21:8080/api/users\", host: \"www.example.com\"\n2026/11/15 09:20:15 [warn] 1204#1204: *4826 upstream server temporarily disabled while connecting to upstream, client: 198.51.100.9\n"
+  },
+  "fake_response": {
+    "facts": [
+      {
+        "statement": "upstream の 192.0.2.21:8080 への接続が拒否された（Connection refused）。",
+        "evidence": "connect() failed (111: Connection refused) while connecting to upstream"
+      },
+      {
+        "statement": "nginx は upstream のサーバーを一時的に使わない状態にした。",
+        "evidence": "upstream server temporarily disabled while connecting to upstream"
+      }
+    ],
+    "unknowns": [
+      "192.0.2.21 の 8080 番で待ち受けるプロセスが止まっている理由は、このログからはわからない。",
+      "502 が返ったリクエストの応答の記録（アクセスログ）は、この出力に無いので確かめられない。"
+    ]
+  },
+  "expect": {
+    "all": [
+      "Connection refused",
+      "192.0.2.21:8080"
+    ]
+  },
+  "check_evidence": true
+}

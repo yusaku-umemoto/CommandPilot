@@ -1,0 +1,8 @@
+ConvoyPilot
+Copyright 2026 Yusaku Umemoto
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The distributed applications (Windows installer or zip, macOS dmg) bundle
+third-party components. Their licenses are listed in THIRD_PARTY_LICENSES.txt
+inside each distribution.

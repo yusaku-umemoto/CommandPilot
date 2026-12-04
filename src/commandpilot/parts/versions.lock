@@ -1,0 +1,129 @@
+# 部品の版ごとの指示文のハッシュ。python -m commandpilot.parts.lock update で更新する（手で書き換えない）。
+# 指示文か使う断片が変わったのに部品の版が同じなら、テストが落ちる。できた版の断片ファイルを書き換えても落ちる。
+
+[parts.intake."1"]
+prompt_sha256 = "542208d2b3bd93f994b656a4a3be2a0132f6ec95971e6971185e4e744bf053f7"
+fragments = {}
+
+[parts.intake."2"]
+prompt_sha256 = "c9ec9b4d629c866faecc3539c19d05a94fcb2911d498b756aca229fb42ffd413"
+fragments = {}
+
+[parts.intake."3"]
+prompt_sha256 = "87f2c7da315123cacb5010a1b2c7c3e1d14c019fe11c92747a29c32ea1ced9c7"
+fragments = {}
+
+[parts.intake."4"]
+prompt_sha256 = "bdc35e158e1fb061e988999291a2fec3e1618913fc6576b5ded38ceb45657e0e"
+fragments = {}
+
+[parts.intake."5"]
+prompt_sha256 = "13e5a12822181691d72cc29dd9d6d85aab511d09a6e61374d6efb416c5cc594f"
+fragments = {}
+
+[parts.intake."6"]
+prompt_sha256 = "f53eb194a0583075049510a82133033caceb5dcb21c92b36f324c5d0730ae486"
+fragments = {}
+
+[parts.intake."7"]
+prompt_sha256 = "982f57d0278a33663a862b5c508f7d29c58734ceeecadcff36337649106fce88"
+fragments = {}
+
+[parts.intake."8"]
+prompt_sha256 = "a8e0ba3cca5a2fed65910d99ba891d8035c4a3c4dcb8fc37fe1c96aaca30e3e2"
+fragments = {}
+
+[parts.log_name_rule."1"]
+prompt_sha256 = "30bc9115c2c5d8aaf5631552ee2cd6a27e777208be1154558a24e0afd49c1f70"
+fragments = {}
+
+[parts.next_step."1"]
+prompt_sha256 = "6ba9a0cd4200dd071561df6a1eb953ffae743e1776b487ee0d368100b5ac441e"
+fragments = {}
+
+[parts.next_step."2"]
+prompt_sha256 = "aa9eed26d63854afc721dc5bab2b33d9b4ceb6b02fa31ec5f0d33938803aa43f"
+fragments = {}
+
+[parts.next_step."3"]
+prompt_sha256 = "d861411650f02014997520b78b1ca037f5b8e0fb8affcbb498a2a4eb65c6ca0f"
+fragments = {}
+
+[parts.next_step."4"]
+prompt_sha256 = "911aabc4cc381003f6002f3dc9ff8826ab86d2960155fc09d674a4897d10368e"
+fragments = {}
+
+[parts.next_step."5"]
+prompt_sha256 = "aa87338d7b42cd9a655717e8367f4055a0c858b22118c823a4f61c000f24a6d5"
+fragments = {}
+
+[parts.next_step."6"]
+prompt_sha256 = "823d9a48dad2ef6d3c760801fdd0c959e953074602aa560c5224c7e49e8dfa76"
+fragments = {}
+
+[parts.next_step."7"]
+prompt_sha256 = "00a75f3aebec537820bb27024d7537eb6410538c31668a21124147010ea56867"
+fragments = {}
+
+[parts.next_step."8"]
+prompt_sha256 = "435d81ea8570c42bac337ef1684a5d8542ebc1722e4b2f57b3f47b754a1e489d"
+fragments = {}
+
+[parts.next_step."9"]
+prompt_sha256 = "0f4f9d5005379d73882301e8dfa1d57dcd5c8aecd7522f811b6135e04b160e49"
+fragments = {}
+
+[parts.next_step."10"]
+prompt_sha256 = "66a527fddba7a971c253205f0912fb7c3b449f77aaa93e239e5f66147abeb144"
+fragments = {}
+
+[parts.next_step."11"]
+prompt_sha256 = "40e0c64ce9c49686cef12ca33028ae50080860ad727077f88914e88cc4ed8402"
+fragments = {}
+
+[parts.next_step."12"]
+prompt_sha256 = "2517ee2e4b591e88ceb116ff5cb8fe54a5dd63346bb28cd9b50a22edd292745a"
+fragments = {}
+
+[parts.read_judge."1"]
+prompt_sha256 = "f99c08719407d1649556703e888d17838941939a3eb6b9baedd884e972ac7d9c"
+fragments = {}
+
+[parts.read_judge."2"]
+prompt_sha256 = "47057392900351c7dd1e8176ef13a787ffe40e1966b6fb60f9bb2b6fc73f3099"
+fragments = {}
+
+[parts.read_output."1"]
+prompt_sha256 = "15ef504aec667b9fb1d9cdb4557ef92db7a7bd59f2899311a8226a11839be868"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."1"]
+prompt_sha256 = "fcb7a679f65bb5468c14930e8d6090ca7eb7bb5d048ac83845b6ecd104a0993a"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."2"]
+prompt_sha256 = "937b3d0496981e273df8680b7c0f9c796e1625f3b7a4c3aa385ec4ae77de6f75"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."3"]
+prompt_sha256 = "1a26733f9ed171d411b9b602ecd39d3225dfe93075d3cf6bce701e27ac936719"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."4"]
+prompt_sha256 = "049463bf9fe0870dd2a11930a4e612976059ba0df1c89c3510c53d425d92de7b"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."5"]
+prompt_sha256 = "16f8904346e6fd0eae2977d68893d51c8b6d0ac9cac2a1387c2fbbe598d433f5"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."6"]
+prompt_sha256 = "f588e11d12839c6680fa5bf544d3e369813f9911f964f36b1fe060ec3b53b95d"
+fragments = { evidence_rule = "v1" }
+
+[parts.report."7"]
+prompt_sha256 = "9f68e0a9247b437b4c71f9d7c29908c1203f2a9c5c410681c3760d0c986179ea"
+fragments = { evidence_rule = "v1" }
+
+[fragments.evidence_rule]
+v1 = "f5762a7bb2b71d0908453ee1bf299c634823b4ceae9686654d973027f42f560c"

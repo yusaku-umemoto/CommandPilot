@@ -1,0 +1,7 @@
+[Sun Nov 15 10:00:00.000 2026] user@web01:~$ ss -tlnp
+[Sun Nov 15 10:00:00.500 2026] State   Recv-Q  Send-Q  Local Address:Port  Peer Address:Port
+[Sun Nov 15 10:00:00.600 2026] LISTEN  0       511     0.0.0.0:80          0.0.0.0:*
+[Sun Nov 15 10:00:01.000 2026] user@web01:~$ systemctl restart app
+[Sun Nov 15 10:00:05.000 2026] user@web01:~$ systemctl is-active app
+[Sun Nov 15 10:00:05.500 2026] active
+[Sun Nov 15 10:00:06.000 2026] user@web01:~$

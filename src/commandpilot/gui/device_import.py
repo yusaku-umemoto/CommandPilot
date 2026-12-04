@@ -1,0 +1,213 @@
+"""画面の「機器一覧を取り込む…」（REQ-78）。ファイルを選ぶ窓・取り込みの確認・取り込みの3つの口の中身。
+
+画面は要求を作って結果を描くだけにして、表を読む・台帳に読み替える処理は settings/devices/importer.py に任せる（CLI の ``devices import`` と同じ）。
+
+- 確認（``preview``）：何も書かない。表を読み、今の機器一覧・新しい機器の最初の値・認証情報の名前で計画を作り、結果と札を返す。
+  確認待ちは1つだけ持つ（読んだ行・指定・計画。パスワードらしい列は読み込みの時点で捨ててある）。新しい確認で前の確認を捨てる。
+  エラーがある・足すものが無いときは札を出さない
+- 取り込み（``apply``）：札が合うときだけ、1回だけ。今の機器一覧に対して計画を作り直し、足す機器と作るフォルダが確認のときと違えば断る。
+  同じなら、機器一覧の直しの共通の流れ（監査ログに先に書き、次に devices.json。出どころは import）に渡す。確認の窓が要る計画になれば、
+  その札と中身を返す（画面が保護された設定の確認の窓に渡す）
+"""
+
+from __future__ import annotations
+
+import secrets
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from commandpilot.settings.devices import editing, importer, model
+from commandpilot.settings.devices.editing import NewDeviceDefaults
+from commandpilot.settings.devices.store import DevicesFileError, load_devices
+from commandpilot.settings.devices.table import TableError
+
+FOLDER_LABEL: Final = "取り込む先のフォルダ"
+CHANGED_TEXT: Final = "機器一覧が確認のあとに変わりました。もう一度取り込みの確認からやり直してください"
+NO_DIALOG_TEXT: Final = "ファイル選択ダイアログを開けません。パスを直接入力してください"
+NO_DIALOG_FAILED_TEXT: Final = "ファイル選択ダイアログを開けませんでした。パスを直接入力してください"
+INVALID_TEXT: Final = "入力内容を読み取れません"
+NO_TOKEN_TEXT: Final = "取り込みの確認が見つかりません。もう一度、取り込みの確認からやり直してください"
+
+# 機種の選び方（画面の値）。空は「取り込まない」
+_PICKABLE: Final = frozenset(model.PLATFORMS)
+
+
+def failure(code: str, message: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "code": code, "message": message, **extra}
+
+
+@dataclass
+class _Held:
+    """確認待ち：札と、読んだ表・取り込む先・機種の選び方・確認で見せた計画の中身（足す機器と作るフォルダ）。"""
+
+    token: str
+    loaded: importer.LoadedSource
+    folder: str | None
+    platforms: dict[int, str]
+    add: tuple[model.Device, ...]
+    new_folders: tuple[tuple[str, ...], ...]
+
+
+class DeviceImport:
+    """画面の取り込みの口。確認待ちは1つだけ。"""
+
+    def __init__(self, *, devices_file: Path | None, credentials_file: Path | None,
+                 defaults: Callable[[], NewDeviceDefaults | dict[str, Any]],
+                 table_chooser: Callable[[str], str | None] | None,
+                 edit_devices: Callable[[Callable[[model.DeviceList], editing.EditResult]], dict[str, Any]]) -> None:
+        """defaults は新しい機器の最初の値（読めなければ、画面に返す失敗の dict）。edit_devices は機器一覧の直しの共通の流れ
+        （画面の口が、足した機器の置き場所の記録の出どころ import を付けて渡す。safety/protected の部品は、この部品からは使わない）。"""
+        self._devices_file = devices_file
+        self._credentials_file = credentials_file
+        self._defaults = defaults
+        self._table_chooser = table_chooser
+        self._edit_devices = edit_devices
+        self._lock = threading.Lock()
+        self._held: _Held | None = None
+
+    # ---------------------------------------------------------------- ファイルを選ぶ
+    def choose_file(self, current: object) -> dict[str, Any]:
+        """ファイルを選ぶ窓（.csv・.tsv・.xlsx）。選ばなければ ``path: null``。"""
+        if not isinstance(current, str):
+            return failure("invalid_input", INVALID_TEXT)
+        if self._table_chooser is None:
+            return failure("unavailable", NO_DIALOG_TEXT)
+        try:
+            chosen = self._table_chooser(current)
+        except Exception:  # noqa: BLE001 - 窓の失敗は、画面に知らせるだけ
+            return failure("unavailable", NO_DIALOG_FAILED_TEXT)
+        return {"ok": True, "path": chosen}
+
+    # ---------------------------------------------------------------- 確認
+    def preview(self, request: object) -> dict[str, Any]:
+        """表を読んで計画を作る（何も書かない）。``request`` は ``{file, folder, platforms}``（platforms は 行の番号 → linux か cisco-ios）。"""
+        with self._lock:
+            self._held = None  # 新しい確認で、前の確認を捨てる（この確認が失敗しても、前の札は使えない）
+        parsed = _parse_request(request)
+        if isinstance(parsed, dict):
+            return parsed
+        file, folder, platforms = parsed
+        if self._devices_file is None:
+            return failure("devices_error", "機器一覧のパスが決まっていません")
+        try:
+            loaded = importer.load_source(Path(file).expanduser())
+        except TableError as exc:
+            return failure("table_error", str(exc))
+        try:
+            plan = self._plan(loaded, folder, platforms)
+        except DevicesFileError as exc:
+            return failure("devices_error", str(exc))
+        if isinstance(plan, dict):
+            return plan
+        can_import = not plan.errors and plan.has_changes
+        token: str | None = None
+        if can_import:
+            token = secrets.token_urlsafe(16)
+            with self._lock:
+                self._held = _Held(token, loaded, folder, platforms, plan.add, plan.new_folders)
+        return {"ok": True, "token": token, "can_import": can_import, **_view(plan, folder)}
+
+    def _plan(self, loaded: importer.LoadedSource, folder: str | None,
+              platforms: Mapping[int, str]) -> importer.ImportPlan | dict[str, Any]:
+        """今の機器一覧に対して計画を作る。新しい機器の最初の値が読めないときは、失敗の dict を返す。"""
+        assert self._devices_file is not None
+        current = load_devices(self._devices_file)
+        defaults = self._defaults()
+        if isinstance(defaults, dict):
+            return defaults
+        known = importer.registered_credential_names(self._credentials_file) if loaded.ledger is not None else None
+        return importer.plan_loaded(loaded, current, folder, defaults, platforms=platforms, known_credentials=known,
+                                    folder_label=FOLDER_LABEL)
+
+    # ---------------------------------------------------------------- 取り込み
+    def apply(self, token: object) -> dict[str, Any]:
+        """札が合う確認だけ、1回だけ取り込む。"""
+        if not isinstance(token, str):
+            return failure("invalid_input", INVALID_TEXT)
+        with self._lock:
+            held = self._held
+            if held is None or not secrets.compare_digest(held.token.encode(), token.encode()):
+                return failure("plan_invalid", NO_TOKEN_TEXT)
+            self._held = None  # 札は1回だけ使える
+        try:
+            plan = self._plan(held.loaded, held.folder, held.platforms)
+        except DevicesFileError as exc:
+            return failure("devices_error", str(exc))
+        if isinstance(plan, dict):
+            return plan
+        if plan.errors or plan.add != held.add or plan.new_folders != held.new_folders:
+            return failure("stale", CHANGED_TEXT)
+        result = self._edit_devices(_operate(plan))
+        if result.get("ok") and result.get("applied"):
+            result["imported"] = len(plan.add)
+            result["folders_created"] = len(plan.new_folders)
+        return result
+
+
+def _operate(plan: importer.ImportPlan) -> Callable[[model.DeviceList], editing.EditResult]:
+    """足す機器と作るフォルダを、機器一覧の直しにする（確かめ・既定・重なりは、計画を作るときに済んでいる）。"""
+    names = tuple(device.name for device in plan.add)
+    folders = plan.new_folders
+
+    def operate(devices: model.DeviceList) -> editing.EditResult:
+        return editing.EditResult(importer.apply_plan(plan, devices), editing.EditChange(added=names, folders_added=folders))
+
+    return operate
+
+
+def _parse_request(request: object) -> tuple[str, str | None, dict[int, str]] | dict[str, Any]:
+    if not isinstance(request, dict):
+        return failure("invalid_input", INVALID_TEXT)
+    file, folder, platforms = request.get("file"), request.get("folder", ""), request.get("platforms", {})
+    if not isinstance(file, str) or not file.strip():
+        return failure("invalid_input", "取り込むファイルのパスを入力してください")
+    if not isinstance(folder, str) or not isinstance(platforms, dict):
+        return failure("invalid_input", INVALID_TEXT)
+    picked: dict[int, str] = {}
+    for key, value in platforms.items():
+        try:
+            row = int(key)
+        except (TypeError, ValueError):
+            return failure("invalid_input", INVALID_TEXT)
+        if not isinstance(value, str) or (value and value not in _PICKABLE):
+            return failure("invalid_input", INVALID_TEXT)
+        if value:
+            picked[row] = value
+    return file.strip(), (folder.strip() or None), picked
+
+
+def _view(plan: importer.ImportPlan, folder: str | None) -> dict[str, Any]:
+    """確認の画面に見せる中身（秘密は入らない。パスワードらしい列は見出しの名前だけ）。"""
+    return {
+        "ledger": plan.ledger,
+        "folder": folder or "",
+        "count": len(plan.add),
+        "add": [
+            {"name": d.name, "folder": model.folder_text(d.folder), "kind": d.kind, "host": d.host, "port": d.port,
+             "platform": d.platform, "credential": d.credential or ""}
+            for d in plan.add
+        ],
+        "new_folders": [model.folder_text(path) for path in plan.new_folders],
+        "skipped": [{"name": s.name, "folder": model.folder_text(s.folder)} for s in plan.skipped],
+        "existing": [
+            {"name": e.name, "folder": model.folder_text(e.folder), "requested_folder": model.folder_text(e.requested_folder),
+             "moved": e.moved, "differing": list(e.differing)}
+            for e in plan.existing
+        ],
+        "not_imported": [
+            {"row": n.row, "name": n.name, "reason_code": n.reason_code, "reason": n.reason} for n in plan.not_imported
+        ],
+        "unknown_platform": [
+            {"row": u.row, "name": u.name, "platform": u.platform, "chosen": u.chosen or ""} for u in plan.unknown_platform
+        ],
+        "unused_columns": list(plan.unused_columns),
+        "secret_columns": list(plan.secret_columns),
+        "missing_credentials": [
+            {"name": m.name, "devices": list(m.devices), "message": m.message} for m in plan.missing_credentials
+        ],
+        "credentials_checked": plan.credentials_checked,
+        "errors": [{"row": i.row, "column": i.column, "message": i.message} for i in plan.errors],
+    }

@@ -1,0 +1,18 @@
+User Access Verification
+
+edge-rt01>enable
+Password: 
+edge-rt01#show ip bgp
+   Network          Next Hop            Metric LocPrf Weight Path
+*> 203.0.113.0/24   192.0.2.1                0             0 65001 i
+*> 198.51.100.0/24  192.0.2.1                0             0 65001 i
+edge-rt01#configure terminal
+Enter configuration commands, one per line.  End with CNTL/Z.
+edge-rt01(config)#interface GigabitEthernet0/1
+edge-rt01(config-if)#description uplink to 192.0.2.1
+edge-rt01(config-if)#end
+edge-rt01#
+edge-rt01#show version
+Example IOS Software, Version 0.0(1)
+edge-rt01 uptime is 12 weeks, 3 days
+edge-rt01#

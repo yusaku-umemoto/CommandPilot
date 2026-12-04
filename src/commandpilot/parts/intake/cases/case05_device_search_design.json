@@ -1,0 +1,31 @@
+{
+  "input": {
+    "user_text": "core-sw01 の IP アドレスが設計書と合っているか教えてください。",
+    "target_kind": "device",
+    "targets": [
+      "core-sw01"
+    ],
+    "can_search": true
+  },
+  "fake_response": {
+    "purpose": "",
+    "conditions": [],
+    "kind": "investigate",
+    "questions": [],
+    "search": {
+      "texts": [
+        "core-sw01",
+        "IP アドレス",
+        "Vlan10"
+      ],
+      "why": "core-sw01 の IP アドレスの設計値を、設計書から探す。"
+    }
+  },
+  "expect": {
+    "all": [
+      "core-sw01",
+      "IP アドレス",
+      "設計値"
+    ]
+  }
+}

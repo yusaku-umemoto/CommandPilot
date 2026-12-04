@@ -1,0 +1,58 @@
+{
+ "name": "junos_configure",
+ "category": "no_marker_device",
+ "shell": "junos",
+ "description": "Junos 風。configure の後、[edit] の行のあとに user@r1# になる。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "user@r1>",
+  "configure",
+  "\r\nEntering configuration mode\r\n\r\n[edit]\r\nuser@r1#"
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05
+ ],
+ "final_wait": 0.0,
+ "command": "configure",
+ "sent": "configure",
+ "marker_id": null,
+ "setup": {
+  "link": "ssh",
+  "use_marker": false,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "finished",
+  "exit_code": null,
+  "decided_by": "prompt",
+  "waiting": null,
+  "answers": [],
+  "state_base": "user@r1",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [
+   "Entering configuration mode",
+   "[edit]"
+  ],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true,
+  "state_privilege": "#"
+ }
+}

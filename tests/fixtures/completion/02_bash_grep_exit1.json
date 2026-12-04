@@ -1,0 +1,58 @@
+{
+ "name": "bash_grep_exit1",
+ "category": "linux_end",
+ "shell": "bash",
+ "description": "bash。grep が見つからず終了コード 1。出力は無い。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ ",
+  "grep x /dev/null ; printf '\\033]7701;commandpilot-end;2b3c4d5e;%d\\007' $?",
+  "\r\n",
+  "\u001b]7701;commandpilot-end;2b3c4d5e;1\u0007",
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  0.05,
+  0.05
+ ],
+ "final_wait": 0,
+ "command": "grep x /dev/null",
+ "sent": "grep x /dev/null ; printf '\\033]7701;commandpilot-end;2b3c4d5e;%d\\007' $?",
+ "marker_id": "2b3c4d5e",
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "finished",
+  "exit_code": 1,
+  "decided_by": "marker",
+  "waiting": null,
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

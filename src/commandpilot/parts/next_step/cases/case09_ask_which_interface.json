@@ -1,0 +1,46 @@
+{
+  "input": {
+    "ask": "core-sw01 のポートが落ちています。原因を調べてください。",
+    "purpose": "core-sw01 のポートが落ちている原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "落ちているポートと、その原因が分かる"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "core-sw01"}
+      ],
+      "facts": [
+        {"id": "F1", "text": "Gi1/0/3 が down（notconnect）、Gi1/0/12 も down（err-disabled）", "source": {"command": "show ip interface brief"}}
+      ],
+      "last_fact_no": 1,
+      "commands": ["show ip interface brief"]
+    },
+    "max_commands": 3,
+    "os_kind": "cisco-ios",
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [],
+    "send_together": false,
+    "leave": false,
+    "questions": [
+      {
+        "text": "インターフェースが2つ落ちています。どちらを先に調べますか？",
+        "choices": [
+          "Gi1/0/3（notconnect）",
+          "Gi1/0/12（err-disabled）",
+          "両方"
+        ],
+        "recommended": 2
+      }
+    ]
+  },
+  "expect": {
+    "all": [
+      "インターフェースが2つ落ちています。どちらを先に調べますか？",
+      "Gi1/0/12（err-disabled）"
+    ]
+  }
+}

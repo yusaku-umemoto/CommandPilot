@@ -1,0 +1,1539 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <!--
+    CSP（ADR-0009 決定2）。目標の形は、style-src が 'self' だけ（'unsafe-inline' なし）：
+
+      default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'
+
+    下の meta は、目標の形から style-src に 'unsafe-inline' だけを足した形。足した理由（REQ-19。xterm.js 6.0.0 の中身を読んで確かめた。
+    この作業の環境では Chrome が動かず、CSP の違反の表示は集められていない。持ち主が Windows と Mac で確かめる）：
+
+    - xterm.js の標準の描き方（DOM の描き方）は、起動のときに <style> の要素を作り、textContent に CSS の文を入れる。
+      文字の枡の大きさ（span の display・height）、色の表（xterm-fg-N・xterm-bg-N の色）、選択の色、スクロールの見た目がそこに入る。
+      'unsafe-inline' が無いと、この <style> が止められ、桁がずれ、256色・24ビットの色が出ないと見込む
+    - 描いた文字の要素と測る用の要素に、setAttribute("style", …) で style 属性を書く所がある。これも 'unsafe-inline' が無いと止められる
+      （element.style.x = … の形は CSP に止められない）
+
+    目標の形を試すには、下の meta の content の style-src 'self' 'unsafe-inline' を style-src 'self' に1行で差し替える
+    （開発者の道具は COMMANDPILOT_GUI_DEBUG=1 で開け、違反の表示が見える）。自分のページの HTML には <style>・style 属性・
+    インラインのスクリプトを置かない。完了報告に「DriftPilot への提案の案」として書く（ADR は直さない）。
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>CommandPilot</title>
+  <link rel="stylesheet" href="pilot.css">
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="pilot-window">
+  <!-- 起動の絵（REQ-76）：キャラクターがオンのときだけ、起動のとき短く重ねる（押すか、キーを押すと消える。飾りなので alt は空） -->
+  <div id="cp-splash" class="pilot-splash" hidden><img id="cp-splash-img" class="pilot-character" src="character/splash.png" alt=""></div>
+  <header class="cp-top">
+    <!-- 接続の欄（REQ-30）：接続中もいつも出す（REQ-82 件28。使っているタブで［接続］を押すと、新しいタブでつなぐ）。細かい設定は「今回の接続設定」の中（保存しない。次からの初めの値は、設定の「接続」タブの「新しい接続の既定」） -->
+    <form id="connect-form" class="cp-toolbar" autocomplete="off">
+      <span class="cp-toolbar-label" title="ホストを入力して接続するときの欄です。機器一覧から開く接続には使わず、機器に登録した接続方式で接続します">直接接続</span>
+      <select id="kind" class="pilot-input cp-kind" aria-label="接続の種類（直接接続）">
+        <option value="ssh">SSH</option>
+        <option value="telnet">Telnet</option>
+        <option value="serial">シリアル</option>
+      </select>
+      <input id="host" class="pilot-input cp-wide" data-kinds="ssh telnet" placeholder="ホスト" aria-label="ホスト">
+      <input id="port" class="pilot-input cp-narrow" data-kinds="ssh telnet" placeholder="22" inputmode="numeric" aria-label="ポート">
+      <input id="username" class="pilot-input" data-kinds="ssh" placeholder="ユーザー名" aria-label="ユーザー名">
+      <input id="password" class="pilot-input" data-kinds="ssh" type="password" placeholder="パスワード" aria-label="パスワード">
+      <select id="device-select" class="pilot-input cp-wide" data-kinds="serial" aria-label="シリアルポート"></select>
+      <input id="device" class="pilot-input" data-kinds="serial" placeholder="COM3・/dev/cu.usbserial-…" aria-label="シリアルポート（手動入力）" hidden>
+      <button id="connect" type="submit" class="pilot-button pilot-button--primary">接続</button>
+      <!-- ［接続］の後に置く：開いても［接続］の位置が動かない（REQ-94） -->
+      <details id="connect-advanced" class="cp-advanced">
+        <summary>今回の接続設定</summary>
+        <div class="cp-advanced-body">
+          <p id="connect-advanced-note" class="cp-prompt-line cp-setting-note cp-advanced-note">この接続にだけ適用し、保存しません。既定値は［設定］→［接続］→「新しい接続の既定」で変更できます。</p>
+          <label class="cp-check cp-check--wrap" data-kinds="ssh"><input id="legacy" class="pilot-check" type="checkbox"> レガシー SSH（旧式の暗号方式を許可。接続できない場合のみ）</label>
+          <label class="cp-check" data-kinds="serial">ボーレート（bps）<input id="baudrate" class="pilot-input cp-narrow" list="baud-list" placeholder="9600" inputmode="numeric" aria-label="ボーレート"></label>
+          <datalist id="baud-list"><option value="1200"><option value="2400"><option value="4800"><option value="9600"><option value="19200"><option value="38400"><option value="57600"><option value="115200"></datalist>
+          <button id="speed-probe" type="button" class="pilot-button pilot-button--secondary" data-kinds="serial" title="主なボーレートを順に試し、Enter を1回ずつ送信して、応答を正しく読めるボーレートを検出します">ボーレートを自動検出</button>
+          <label class="cp-check">文字コード
+            <select id="encoding" class="pilot-input cp-kind" aria-label="文字コード">
+              <option value="utf-8">UTF-8</option>
+              <option value="shift_jis">Shift_JIS</option>
+              <option value="euc-jp">EUC-JP</option>
+            </select>
+          </label>
+          <label class="cp-check">Enter キーの送信コード（CR／LF／CRLF）
+            <select id="enter" class="pilot-input cp-narrow" aria-label="Enter キーの送信コード（CR／LF／CRLF）">
+              <option value="CR">CR</option>
+              <option value="LF">LF</option>
+              <option value="CRLF">CRLF</option>
+            </select>
+          </label>
+          <label class="cp-check">BS/DEL
+            <select id="backspace" class="pilot-input cp-narrow" aria-label="BS/DEL">
+              <option value="DEL">DEL</option>
+              <option value="BS">BS</option>
+            </select>
+          </label>
+        </div>
+      </details>
+    </form>
+    <div class="cp-top-buttons">
+      <!-- 端末ログのフォルダを開く（REQ-85 件23。もとは一番下の行にあった） -->
+      <button id="open-log-folder" type="button" class="pilot-button pilot-button--secondary">ログフォルダを開く</button>
+      <button id="credentials-open" type="button" class="pilot-button pilot-button--secondary" hidden>認証情報</button>
+      <button id="settings-open" type="button" class="pilot-button pilot-button--secondary">設定</button>
+      <!-- AI の欄の開け閉め（REQ-45）。畳んでいる間、どれかのタブで承認待ち・質問・止まったが起きたら、ここに印（●）が付く -->
+      <button id="ai-toggle" type="button" class="pilot-button pilot-button--secondary cp-ai-toggle" aria-expanded="false" aria-controls="ai-pane">AI<span id="ai-toggle-mark" class="cp-ai-mark" aria-hidden="true" hidden>●</span></button>
+    </div>
+  </header>
+  <div class="cp-tabrow">
+    <!-- 機器一覧を閉じている間だけ出す、開くボタン（開いている間は、機器一覧の枠の中の「閉じる」で閉じる） -->
+    <button id="devices-open" type="button" class="pilot-button pilot-button--secondary" aria-controls="devices-pane" hidden>機器一覧を開く</button>
+    <div id="tabs" class="pilot-tabs cp-tabs" role="tablist" aria-label="セッション"></div>
+    <!-- タブの右端の「＋」：空のタブを開き、上の接続の欄からホストを打って接続する（機器一覧に無い機器へつなぐとき）。機器一覧からはダブルクリックで開く -->
+    <button id="new-tab" type="button" class="pilot-button pilot-button--secondary cp-new-tab" title="新しいタブ（機器一覧にないホストへ接続）" aria-label="新しいタブ">＋</button>
+    <!-- 端末ログ（REQ-31。2026-11-20 から状態の行ではなくタブの列に出す）：記録中・一時停止中・書けないと、今のファイル名。押すとメニュー -->
+    <div class="cp-log-chip">
+      <button id="log-state" type="button" class="cp-log-state" aria-haspopup="menu" hidden></button>
+      <span id="log-chip-name" class="cp-log-chip-name" ></span>
+      <input id="log-chip-input" class="pilot-input cp-log-chip-input" type="text" autocomplete="off" spellcheck="false" aria-label="ログファイル名（Enter で確定、Esc で取り消し）" title="ログファイル名。書き換えて Enter で確定します（記録中は新しいファイルに切り替えて記録を続けます）" hidden>
+    </div>
+  </div>
+  <!-- タブの右クリックのメニュー（REQ-30。窓ではなく小さな枠。外をクリックするか Esc で閉じる）。切断・もう1つのタブ・つなぎ直しは、ここに置く -->
+  <div id="tab-menu" class="cp-menu" role="menu" aria-label="タブのメニュー" hidden>
+    <button id="tab-menu-commands" type="button" role="menuitem" class="cp-menu-item">登録コマンド</button>
+    <button id="tab-menu-disconnect" type="button" role="menuitem" class="cp-menu-item" disabled>切断</button>
+    <button id="new-same" type="button" role="menuitem" class="cp-menu-item" disabled>同じ機器をもう1つのタブで開く</button>
+    <button id="reconnect" type="button" role="menuitem" class="cp-menu-item" disabled>再接続</button>
+    <!-- シリアルのタブだけ出す（REQ-82 件31）。ポートを選び直して、同じタブでつなぎ直す -->
+    <button id="tab-menu-change-port" type="button" role="menuitem" class="cp-menu-item" hidden>ポートを変えて再接続…</button>
+  </div>
+  <!-- 端末ログの状態の印を押したときのメニュー（REQ-31）。記録中は「一時停止」「ファイル名を変更して記録を続ける」、一時停止中は「再開」「ログファイルを切り替え」。「ログを表示」（今の生ログを既定のアプリで開く。REQ-85）と「ログフォルダを開く」はどの状態でも出す -->
+  <div id="log-menu" class="cp-menu" role="menu" aria-label="端末ログのメニュー" hidden>
+    <button id="log-menu-pause" type="button" role="menuitem" class="cp-menu-item">一時停止</button>
+    <button id="log-menu-rename" type="button" role="menuitem" class="cp-menu-item">ファイル名を変更して記録を続ける</button>
+    <button id="log-menu-resume" type="button" role="menuitem" class="cp-menu-item" hidden>再開</button>
+    <button id="log-menu-switch" type="button" role="menuitem" class="cp-menu-item" hidden>ログファイルを切り替え</button>
+    <button id="log-menu-view" type="button" role="menuitem" class="cp-menu-item">ログを表示</button>
+    <button id="log-menu-folder" type="button" role="menuitem" class="cp-menu-item" hidden>ログフォルダを開く</button>
+  </div>
+  <!-- 機器一覧のフォルダの右クリックのメニュー（REQ-30） -->
+  <div id="folder-menu" class="cp-menu" role="menu" aria-label="フォルダのメニュー" hidden>
+    <button id="folder-menu-add-device" type="button" role="menuitem" class="cp-menu-item">この中に機器を追加</button>
+    <button id="folder-menu-add-folder" type="button" role="menuitem" class="cp-menu-item">フォルダを追加</button>
+    <button id="folder-menu-import" type="button" role="menuitem" class="cp-menu-item">機器一覧を取り込む…</button>
+    <button id="folder-menu-rename" type="button" role="menuitem" class="cp-menu-item">名前変更</button>
+    <button id="folder-menu-remove" type="button" role="menuitem" class="cp-menu-item">削除</button>
+    <button id="folder-menu-settings" type="button" role="menuitem" class="cp-menu-item">フォルダの設定（AI・承認）</button>
+  </div>
+  <!-- 機器の右クリックのメニュー（2026-11-20 の画面の整理）。複数選んでいるときは「接続」だけ押せる -->
+  <div id="device-menu" class="cp-menu" role="menu" aria-label="機器のメニュー" hidden>
+    <button id="device-menu-connect" type="button" role="menuitem" class="cp-menu-item">接続</button>
+    <button id="device-menu-edit" type="button" role="menuitem" class="cp-menu-item">編集</button>
+    <button id="device-menu-duplicate" type="button" role="menuitem" class="cp-menu-item">複製</button>
+    <button id="device-menu-remove" type="button" role="menuitem" class="cp-menu-item">削除</button>
+    <button id="device-menu-add" type="button" role="menuitem" class="cp-menu-item">機器を追加</button>
+  </div>
+  <!-- 機器一覧の何も無い所の右クリックのメニュー -->
+  <div id="tree-menu" class="cp-menu" role="menu" aria-label="機器一覧のメニュー" hidden>
+    <button id="tree-menu-add-device" type="button" role="menuitem" class="cp-menu-item">機器を追加</button>
+    <button id="tree-menu-add-folder" type="button" role="menuitem" class="cp-menu-item">フォルダを追加</button>
+  </div>
+  <div id="band" class="pilot-band cp-band" role="status" hidden>
+    <div id="band-body" class="cp-band-body"></div>
+    <span class="pilot-spacer"></span>
+    <button id="band-accept" type="button" class="pilot-button pilot-button--primary" hidden>ホストキーを登録して接続</button>
+    <button id="band-replace" type="button" class="pilot-button pilot-button--secondary" hidden>ホストキーを再登録</button>
+    <button id="band-settings" type="button" class="pilot-button pilot-button--secondary" hidden>設定を開く</button>
+    <button id="band-stop" type="button" class="pilot-button pilot-button--secondary" hidden>送信を中止</button>
+    <button id="band-stop-ctrlc" type="button" class="pilot-button pilot-button--secondary" hidden>中止して Ctrl+C を送信</button>
+    <button id="band-cancel" type="button" class="pilot-button pilot-button--secondary" hidden>キャンセル</button>
+    <button id="band-change-port" type="button" class="pilot-button pilot-button--secondary" hidden>ポートを変えて再接続…</button>
+    <!-- 知らせの帯を閉じる（REQ-31）。答えを求める帯（ホスト鍵・登録コマンドを止める）では「やめる」と同じ扱い。下げた設定の表示（lowered-banner）には付けない -->
+    <button id="band-close" type="button" class="pilot-button pilot-button--secondary cp-band-close" aria-label="通知を閉じる">×</button>
+  </div>
+  <div id="lowered-banner" class="cp-lowered-banner" role="alert" hidden></div>
+  <!-- AI が使用中（REQ-67）：AI が登録の経路で開いた（か使い回している）タブに、使っている間だけ出す。AI が戻したら消える。タブとつながりは残る -->
+  <div id="ai-borrowed-band" class="cp-lowered-banner cp-ai-borrowed-band" role="status" hidden></div>
+  <!-- 設定の覚え方（REQ-33）：書き戻していない・書き戻し先が無い・監査ログの問題を、出し続ける -->
+  <div id="storage-banner" class="cp-lowered-banner cp-storage-banner" role="alert" hidden>
+    <span id="storage-banner-text"></span>
+    <button id="storage-banner-retry" type="button" class="pilot-button pilot-button--secondary" hidden>再試行</button>
+    <button id="storage-banner-create" type="button" class="pilot-button pilot-button--secondary" hidden>ファイルを作成</button>
+  </div>
+  <!-- 新しい版の帯（REQ-89）：起動時の確認（設定がオンのとき）で新しい版があったときだけ出す。［更新…］で設定の「更新」タブを開く。［閉じる］はその起動の間だけ隠す -->
+  <div id="update-banner" class="pilot-band pilot-band--info cp-update-banner" role="status" hidden>
+    <div class="cp-band-body"><span id="update-banner-text"></span></div>
+    <span class="pilot-spacer"></span>
+    <button id="update-banner-open" type="button" class="pilot-button pilot-button--secondary">更新…</button>
+    <button id="update-banner-close" type="button" class="pilot-button pilot-button--secondary">閉じる</button>
+  </div>
+  <div id="workspace" class="cp-workspace">
+    <aside id="devices-pane" class="cp-devices" aria-label="機器一覧">
+      <div class="cp-devices-title">
+        <h2 class="cp-section-title">機器一覧</h2>
+        <!-- 操作の説明（REQ-85 件13）：ふだんは隠し、マウスを載せたとき・キーボードで［?］に移ったときにツールチップで出す。Esc で消える -->
+        <span class="cp-help">
+          <button id="devices-help-button" type="button" class="cp-help-button" aria-label="機器一覧の操作の説明" aria-describedby="devices-help">?</button>
+          <span id="devices-help" class="cp-help-tip cp-devices-help" role="tooltip">右クリック（Shift+F10）で追加・編集・削除。Shift／<span class="cp-mod-key">Ctrl</span>で複数選択して一括接続。操作キー：↑↓・Space・Enter・F2・Delete</span>
+        </span>
+        <span class="pilot-spacer"></span>
+        <button id="devices-toggle" type="button" class="pilot-button pilot-button--secondary" aria-expanded="true" aria-controls="devices-pane" aria-label="機器一覧を閉じる" title="機器一覧を閉じる">×</button>
+      </div>
+      <div class="cp-devices-head">
+        <input id="device-filter" type="search" class="pilot-input" placeholder="機器名で絞り込み" aria-label="機器名で絞り込み" autocomplete="off">
+      </div>
+      <p id="devices-error" class="cp-devices-error" hidden></p>
+      <div id="device-tree" class="cp-device-tree" role="tree"></div>
+      <button id="device-connect" type="button" class="pilot-button pilot-button--primary" disabled>選んだ機器に接続</button>
+      <p id="device-connect-hint" class="cp-prompt-line cp-setting-note" role="status">機器を選択すると有効になります</p>
+      <!-- 登録コマンド（REQ-85 件19。もとはタブの並びにあった。「選んだ機器に接続」の下に置く） -->
+      <button id="commands-open" type="button" class="pilot-button pilot-button--secondary cp-commands-open" title="登録コマンドを選択して現在のタブへ送信（送信前に内容を表示）">登録コマンド ▾</button>
+      <!-- 編集のボタンは画面に出さない（右クリックのメニューから同じ処理を呼ぶ。2026-11-20 の画面の整理） -->
+      <fieldset class="cp-devices-edit" role="group" aria-label="機器" hidden>
+        <legend>機器</legend>
+        <button id="device-add" type="button" class="pilot-button pilot-button--secondary">追加</button>
+        <button id="device-edit" type="button" class="pilot-button pilot-button--secondary" disabled>編集</button>
+        <button id="device-duplicate" type="button" class="pilot-button pilot-button--secondary" disabled>複製</button>
+        <button id="device-remove" type="button" class="pilot-button pilot-button--secondary" disabled>削除</button>
+      </fieldset>
+      <fieldset class="cp-devices-edit" role="group" aria-label="フォルダ" hidden>
+        <legend>フォルダ</legend>
+        <button id="folder-add" type="button" class="pilot-button pilot-button--secondary">追加</button>
+        <button id="folder-rename" type="button" class="pilot-button pilot-button--secondary" disabled>名前変更</button>
+        <button id="folder-remove" type="button" class="pilot-button pilot-button--secondary" disabled>削除</button>
+        <button id="folder-settings-open" type="button" class="pilot-button pilot-button--secondary" disabled>フォルダの設定（AI・承認）</button>
+      </fieldset>
+      <p id="devices-edit-message" class="cp-prompt-line" role="status"></p>
+    </aside>
+    <!-- 機器一覧と端末の境目（REQ-30）：ドラッグか矢印キーで機器一覧の幅を変える。幅は設定（devices_pane_width）に覚える -->
+    <div id="devices-splitter" class="cp-splitter" role="separator" aria-orientation="vertical" aria-label="機器一覧の幅" aria-controls="devices-pane" tabindex="0"></div>
+    <main id="terminal" class="cp-terminal" aria-label="端末"><div id="log-badge" class="cp-log-badge" role="status" hidden></div><div id="ai-typing-badge" class="cp-ai-typing" role="status" hidden>AI がコマンドを実行中</div></main>
+    <!-- 端末と AI の欄の境目（REQ-45）：ドラッグか矢印キーで AI の欄の幅を変える（幅はこのアプリを動かしている間だけ覚える） -->
+    <div id="ai-splitter" class="cp-splitter" role="separator" aria-orientation="vertical" aria-label="AI パネルの幅" aria-controls="ai-pane" tabindex="0" hidden></div>
+    <!-- AI に頼む欄（REQ-45。ADR-0029）。タブごとの中身。最初は畳んでいて、依頼を始めると開く。既定の幅は 360px。
+         承認・質問の部品は、問いごとに作り直す（autofocus も focus() も使わない。端末に打っていた Enter・Space が承認に入らないように） -->
+    <aside id="ai-pane" class="cp-ai" aria-label="AI アシスタント" hidden>
+      <div class="cp-ai-head">
+        <!-- キャラクター（REQ-76。ADR-0040）の絵はすべて飾り（alt は空・フォーカスを受けない）。設定でオンにしたときだけ JS が hidden を外す。オフのときは場所を空けない -->
+        <img id="ai-title-face" class="cp-ai-face" src="character/CommandPilot_05_icon.png" alt="" hidden>
+        <h2 id="ai-title" class="cp-section-title">AI アシスタント</h2>
+        <span class="pilot-spacer"></span>
+        <button id="ai-new-conversation" type="button" class="pilot-button pilot-button--secondary" title="今の会話を閉じて、新しい会話を始めます（前の会話の記録は残っています）">新しい会話</button>
+        <button id="ai-close" type="button" class="pilot-button pilot-button--secondary" aria-label="AI パネルを閉じる" title="閉じる">×</button>
+      </div>
+      <!-- 場面の絵（キャラクターがオンのときだけ。場面は terminal.js の aiScene が AI の状態から決める。動く絵と止まった絵は組で、動きを減らす設定では止まった絵になる） -->
+      <div id="ai-character" class="cp-ai-character" aria-hidden="true" hidden>
+        <div data-scene="welcome" hidden><img id="ai-char-welcome" class="pilot-character" src="character/welcome.png" alt=""></div>
+        <div data-scene="progress" hidden>
+          <div id="ai-char-progress-motion" class="pilot-character pilot-character--motion"></div>
+          <img id="ai-char-progress-still" class="pilot-character pilot-character--still" src="character/progress.png" alt="">
+        </div>
+        <div data-scene="success" hidden>
+          <img id="ai-char-success-motion" class="pilot-character pilot-character--motion" src="character/success_motion.png" alt="">
+          <img id="ai-char-success-still" class="pilot-character pilot-character--still" src="character/success.png" alt="">
+        </div>
+        <div data-scene="warning" hidden><img id="ai-char-warning" class="pilot-character" src="character/warning.png" alt=""></div>
+        <div data-scene="confirm" hidden><img id="ai-char-confirm" class="pilot-character" src="character/confirm.png" alt=""></div>
+      </div>
+      <!-- 再起動の後の知らせ（REQ-45）：終わっていない AI の作業の記録があるとき。押すと記録の窓を開く（続きからは動かさない）。2026-11-20 から AI の欄の中に出す -->
+      <div id="ai-recovery-banner" class="cp-prompt-line cp-ai-recovery-note" role="status" hidden>
+        <span id="ai-recovery-text"></span>
+        <button id="ai-recovery-open" type="button" class="pilot-button pilot-button--secondary">記録を見る</button>
+      </div>
+      <p id="ai-unavailable" class="cp-prompt-line cp-ai-unavailable" role="status" hidden></p>
+      <div id="ai-nopermission" class="cp-ai-buttons" hidden>
+        <button id="ai-open-folder-settings" type="button" class="pilot-button pilot-button--secondary" title="フォルダの設定（AI・承認）を開く">フォルダの設定を開く…</button>
+        <button id="ai-open-safety" type="button" class="pilot-button pilot-button--secondary" title="設定ダイアログの「安全」タブを開く" hidden>設定の「安全」タブを開く</button>
+      </div>
+      <!-- 会話（REQ-86。ADR-0042 決定1・2）：チャットの並び。上から、前の会話を開く入口・前の依頼の吹き出し・今の依頼（依頼・進み具合・答え）・知らせ・承認と質問。
+           新しいものが来たら下までスクロールする。承認・質問の箱は、入力の所のすぐ上（会話の欄のいちばん下）に出す -->
+      <div id="ai-chat" class="pilot-chat cp-ai-chat" role="log" aria-label="会話">
+        <section id="ai-previous" class="cp-ai-section cp-ai-previous" aria-label="前の会話" hidden>
+          <button id="ai-previous-open" type="button" class="pilot-button pilot-button--secondary">前の会話を開く</button>
+          <ul id="ai-previous-list" class="cp-ai-previous-list" hidden></ul>
+        </section>
+        <div id="ai-turns" class="pilot-chat-turns cp-ai-turns"></div>
+        <div id="ai-user-bubble" class="pilot-bubble pilot-bubble--me cp-ai-bubble" hidden></div>
+        <!-- 進捗（REQ-77・REQ-86）：1手順1行（手順N　コマンド　判定・結果　端末へ）。畳める（始めると開き、終わると畳む。人が開け閉めしたらそれに従う） -->
+        <details id="ai-progress" class="cp-ai-section cp-ai-box cp-ai-box--progress" aria-label="進捗" hidden>
+          <summary id="ai-progress-summary" class="cp-ai-box-title">進捗</summary>
+          <ol id="ai-steps" class="cp-ai-steps"></ol>
+        </details>
+        <!-- 答え（REQ-86）：数行の要約（何を調べて何が分かったか）。全部は［詳しいレポート］の窓（ai-report-dialog）で見る -->
+        <section id="ai-answer" class="pilot-bubble pilot-bubble--ai cp-ai-bubble cp-ai-answer" aria-label="答え" hidden>
+          <div id="ai-answer-lines" class="cp-ai-answer-lines"></div>
+          <div class="cp-ai-buttons">
+            <button id="ai-report-open" type="button" class="pilot-button pilot-button--secondary">詳しいレポート</button>
+            <button id="ai-answer-copy" type="button" class="pilot-button pilot-button--secondary">コピー</button>
+          </div>
+        </section>
+        <div id="ai-notes" class="cp-ai-notes" role="status"></div>
+        <section id="ai-asks" class="cp-ai-section" aria-label="承認・質問" hidden>
+          <div id="ai-ask-box" class="cp-ai-ask-box"></div>
+        </section>
+      </div>
+      <section id="ai-recovery" class="cp-ai-section" aria-label="終了していない作業の記録" hidden>
+        <h3 class="cp-section-title">再起動前の作業の記録</h3>
+        <div id="ai-recovery-box"></div>
+      </section>
+      <!-- 入力の所（REQ-86）：欄のいちばん下に固定。状況の行（3つだけ）・オプション・作業中のボタン・入力欄（枠の中の右下にマイクと送信） -->
+      <section id="ai-request" class="pilot-ai-controls cp-ai-composer" aria-label="依頼">
+        <div id="ai-state" class="cp-ai-status" role="status" aria-label="状況" hidden>
+          <div id="ai-state-box" class="cp-ai-status-box">
+            <span id="ai-status-calls" class="cp-ai-status-item"></span>
+            <span id="ai-status-profile" class="cp-ai-status-item"></span>
+            <label id="ai-profile-field" class="cp-ai-status-item cp-ai-status-select" hidden><span class="cp-ai-status-label">LLM</span><select id="ai-profile" class="pilot-input" aria-label="使用する LLM プロファイル"></select></label>
+            <!-- 承認モード（REQ-86 決定3）：設定の画面から移した。下げる側の切り替えは、保護された設定の確認の画面と監査ログを通る -->
+            <label id="ai-stage-field" class="cp-ai-status-item cp-ai-status-select"><span class="cp-ai-status-label">承認モード</span><select id="ai-stage" class="pilot-input" aria-label="承認モード"></select></label>
+          </div>
+          <p id="ai-stage-note" class="cp-prompt-line cp-setting-note" role="status" hidden>
+            <span id="ai-stage-note-text"></span>
+            <button id="ai-stage-adopt" type="button" class="pilot-button pilot-button--secondary" hidden>この値を使う</button>
+          </p>
+        </div>
+        <ul id="ai-attach-list" class="cp-ai-attach-list" aria-label="添付した資料" hidden></ul>
+        <span id="ai-attach-count" class="cp-setting-note"></span>
+        <!-- オプション（REQ-86）：資料の添付・PartsPilot-RAG・乗り込む道・前の資料・機種。畳んで入れる（開け閉めはタブの間だけ覚える。それぞれの中身と決まりは変えない） -->
+        <details id="ai-options" class="cp-ai-options">
+          <summary id="ai-options-summary">オプション</summary>
+          <p id="ai-safety-note" class="cp-prompt-line cp-setting-note">AI には参照系コマンドだけを提案するよう指示しています。機器へ送る前に、必ず安全チェックを行います。</p>
+          <!-- 資料の添付（REQ-72・REQ-75。ADR-0037・ADR-0039 決定4）：依頼の欄へファイルをドラッグするか、ファイル・画像を貼り付けて添える。資料は PC の中で読み、送る前に確認の窓（ai-attach-dialog）で、送り先と実際に送る中身を確かめる -->
+          <p id="ai-attach-hint" class="cp-prompt-line cp-setting-note">資料は、依頼の欄へのドラッグ、またはコピー＆ペーストで添えられます（PDF・Word・Excel・PowerPoint・Visio・CSV・TSV・テキスト・JSON・YAML・XML・画像）。</p>
+          <!-- 案件資料の検索（REQ-75。ADR-0039 決定4）：AI が必要だと考えたら、PartsPilot で、この機器のフォルダに結んだ案件だけを検索する。チェックを外すと検索しない（案件を足す口は無い） -->
+          <div id="ai-rag" class="cp-ai-rag">
+            <label class="cp-check"><input id="ai-rag-use" type="checkbox" checked><span>PartsPilot-RAG</span></label>
+            <span id="ai-rag-note" class="cp-setting-note"></span>
+          </div>
+          <!-- 乗り込む道の選び方（REQ-79。ADR-0036 の 2026-11-28 の注記）：オンのとき、AI が ssh・telnet で別の機器へ乗り込むのは、新しいタブを開かず、今の機器から乗り込む道だけにする。タブごと・既定はオフ・タブの間だけ覚える -->
+          <div id="ai-hop-route" class="cp-ai-rag">
+            <label class="cp-check"><input id="ai-hop-route-use" type="checkbox"><span>ほかの機器へは、今の機器から乗り込む</span></label>
+          </div>
+          <!-- 前の依頼の資料の引き継ぎ（REQ-74。ADR-0037 決定9）：送り先とモデルが前と同じときだけ使える。メモリの中だけに持つ -->
+          <div id="ai-carry" class="cp-ai-carry" hidden>
+            <label class="cp-check"><input id="ai-carry-use" type="checkbox" checked><span id="ai-carry-label">前の資料を使う</span></label>
+            <ul id="ai-carry-list" class="cp-ai-attach-list" aria-label="前の依頼の資料"></ul>
+            <p id="ai-carry-note" class="cp-prompt-line cp-setting-note-pending" role="status" hidden></p>
+          </div>
+          <label id="ai-platform-field" class="cp-prompt-field" hidden><span>機種（接続欄から直接接続したシリアル）</span>
+            <select id="ai-platform" class="pilot-input">
+              <option value="">（選んでください）</option>
+              <option value="cisco-ios">Cisco IOS</option>
+              <option value="linux">Linux</option>
+            </select>
+          </label>
+          <p id="ai-platform-note" class="cp-prompt-line" role="status" hidden></p>
+        </details>
+        <div class="cp-ai-buttons cp-ai-running-buttons">
+          <button id="ai-stop" type="button" class="pilot-button pilot-button--secondary" disabled>中止</button>
+          <button id="ai-manual" type="button" class="pilot-button pilot-button--secondary" disabled title="AI の操作を止めて、人の番にします（作業は終わりません。端末を操作したあと［AI に戻す］で同じ作業を続けます）">手動で操作</button>
+          <button id="ai-resume" type="button" class="pilot-button pilot-button--primary" title="人の番を終えて、同じ作業を AI に戻します（人が打ったコマンドと結果は、秘密を隠して AI に渡します）" hidden>AI に戻す</button>
+        </div>
+        <!-- 音声入力（REQ-59。ADR-0032）：入力欄の枠の中のマイクのボタン。PartsPilot の音声入力があるときだけ出す。文字は入力欄に入れるだけで、送らない（始めるのは［送信］だけ）。端末には付けない -->
+        <div class="pilot-chat-input cp-ai-ask-row">
+          <textarea id="ai-ask" class="pilot-input cp-ai-ask" rows="3" spellcheck="false" placeholder="調べたいことを入力" aria-label="依頼の文"></textarea>
+          <div class="pilot-chat-input-buttons">
+            <button id="ai-voice" type="button" class="pilot-button pilot-voice-button cp-ai-voice" aria-label="音声入力" aria-pressed="false" title="音声入力（Ctrl＋Shift＋Space）" hidden disabled><svg class="pilot-voice-icon cp-ai-voice-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z" fill="currentColor"></path></svg></button>
+            <button id="ai-start" type="button" class="pilot-button pilot-chat-send" aria-label="送信" title="送信（Enter は改行です）。AI には参照系コマンドだけを提案するよう指示し、機器へ送る前に必ず安全チェックを行います"><svg class="pilot-chat-send-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 20.5v-6.8l11-1.7-11-1.7V3.5L22 12z" fill="currentColor"></path></svg></button>
+          </div>
+        </div>
+        <div id="ai-voice-status" class="cp-ai-voice-status" role="status" hidden>
+          <span id="ai-voice-dot" class="cp-ai-voice-dot" aria-hidden="true" hidden></span>
+          <span id="ai-voice-text" class="cp-ai-voice-text"></span>
+          <span id="ai-voice-meter" class="cp-ai-voice-meter" aria-hidden="true" hidden><span id="ai-voice-meter-bar" class="cp-ai-voice-meter-bar"></span></span>
+          <span id="ai-voice-seconds" class="cp-ai-voice-seconds"></span>
+          <button id="ai-voice-undo" type="button" class="pilot-button pilot-button--secondary cp-ai-voice-undo" hidden>補正前に戻す</button>
+        </div>
+        <p id="ai-message" class="cp-prompt-line" role="status"></p>
+      </section>
+    </aside>
+    <!-- 畳んでいる間の欄の端（REQ-45）。承認待ち・質問・止まったが起きたら、印（●）を付ける。押すと開く -->
+    <button id="ai-edge" type="button" class="cp-ai-edge" aria-label="AI パネルを開く" aria-controls="ai-pane">AI<span id="ai-edge-mark" class="cp-ai-mark" aria-hidden="true" hidden>●</span></button>
+  </div>
+  <div id="status" class="pilot-statusbar pilot-statusbar--split">
+    <span id="status-main" class="pilot-status-main">未接続</span>
+    <span id="status-log" class="pilot-status-side"></span>
+    <button id="disconnect" type="button" class="pilot-button pilot-button--secondary cp-status-button" hidden>切断</button>
+  </div>
+  <!-- 再起動の後の記録の窓（REQ-45）：送ったもの・送れたか不明なもの（目立たせる）・調査メモ。ボタンは「記録を閉じる」「新しく頼む」だけ。続きからは動かさない -->
+  <dialog id="ai-recovery-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="ai-recovery-title">
+    <h2 id="ai-recovery-title" class="pilot-dialog-title">終了していない AI の作業の記録</h2>
+    <div class="pilot-dialog-body">
+      <p class="cp-prompt-line">前回の AI の作業が正常に終了していません（アプリの終了・異常終了など）。<br>作業は再開しません。<br>送信結果不明のコマンドは、機器の画面と端末ログで確認してください。</p>
+      <div id="ai-recovery-list" class="cp-ai-recovery-list"></div>
+      <p id="ai-recovery-message" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="ai-recovery-close" type="button" class="pilot-button pilot-button--secondary">閉じる</button>
+    </div>
+  </dialog>
+  <!-- 詳しいレポート（REQ-86 決定2）：答えの［詳しいレポート］で開く。状況（状況の行から外したもの）・レポート本体（表・根拠・コマンドと出力・完了条件・止めた理由）・進捗の全部の行。
+       ［コピー］［テキストファイルに保存］はこの窓にある。窓は動かせて、最大化できる（設定の窓と同じ部品） -->
+  <dialog id="ai-report-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="ai-report-title">
+    <div id="ai-report-titlebar" class="cp-dialog-titlebar">
+      <h2 id="ai-report-title" class="pilot-dialog-title">詳しいレポート</h2>
+      <button id="ai-report-maximize" type="button" class="pilot-button pilot-button--secondary cp-dialog-maximize" aria-pressed="false" aria-label="最大化" title="最大化"><svg class="cp-icon cp-icon--maximize" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5"></rect></svg><svg class="cp-icon cp-icon--restore" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="2.5" y="5.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.5"></rect><path d="M5.5 5.5V2.5h8v8h-3" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg></button>
+    </div>
+    <div class="pilot-dialog-body">
+      <div id="ai-report-status" class="cp-ai-state cp-ai-report-status" aria-label="状況"></div>
+      <div id="ai-report-body" class="cp-ai-report"></div>
+      <h3 id="ai-report-steps-title" class="cp-ai-report-head">進捗（全部の行）</h3>
+      <ol id="ai-report-steps" class="cp-ai-steps cp-ai-steps--full"></ol>
+      <p id="ai-report-message" class="cp-prompt-line" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="ai-report-copy" type="button" class="pilot-button pilot-button--secondary">コピー</button>
+      <button id="ai-report-export" type="button" class="pilot-button pilot-button--secondary">テキストファイルに保存</button>
+      <button id="ai-report-close" type="button" class="pilot-button pilot-button--primary">閉じる</button>
+    </div>
+  </dialog>
+  <dialog id="prompt-dialog" class="pilot-dialog" aria-labelledby="prompt-title">
+    <h2 id="prompt-title" class="pilot-dialog-title"></h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <p id="prompt-stage" class="cp-prompt-line"></p>
+      <p id="prompt-detail" class="cp-prompt-line"></p>
+      <div id="prompt-fields" class="cp-prompt-fields"></div>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="prompt-ok" type="button" class="pilot-button pilot-button--primary">回答</button>
+      <button id="prompt-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="paste-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="paste-title">
+    <h2 id="paste-title" class="pilot-dialog-title">貼り付けの確認</h2>
+    <div class="pilot-dialog-body">
+      <p id="paste-summary" class="cp-prompt-line"></p>
+      <textarea id="paste-body" class="pilot-input cp-paste-body" spellcheck="false" wrap="off" aria-label="貼り付ける内容（編集できます）"></textarea>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="paste-send" type="button" class="pilot-button pilot-button--primary">貼り付けて送信</button>
+      <button id="paste-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="log-switch-dialog" class="pilot-dialog" aria-labelledby="log-switch-title">
+    <h2 id="log-switch-title" class="pilot-dialog-title">ログファイルを切り替える</h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <p class="cp-prompt-line">新しいファイルに切り替えて記録を再開します。<br>現在のファイルは閉じて保存されます。<br>同じ名前のファイルがある場合は、上書きせずに末尾に _2 を付けます。</p>
+      <label class="cp-prompt-field"><span>新しいファイル名（拡張子なし。生ログと注釈付きログの2ファイルを作成）</span><input id="log-switch-name" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+      <label class="cp-prompt-field"><span>保存先（絶対パス）</span><input id="log-switch-dir" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+      <button id="log-switch-choose" type="button" class="pilot-button pilot-button--secondary">参照…</button>
+      <p id="log-switch-message" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="log-switch-ok" type="button" class="pilot-button pilot-button--primary">切り替えて再開</button>
+      <button id="log-switch-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="privileged-dialog" class="pilot-dialog" aria-labelledby="privileged-title">
+    <h2 id="privileged-title" class="pilot-dialog-title">enable パスワードを送信しますか？</h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <p id="privileged-detail" class="cp-prompt-line"></p>
+      <p class="cp-prompt-line">パスワードの入力プロンプトが表示されています。<br>「送信」を選んだ場合のみ送信します。</p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="privileged-send" type="button" class="pilot-button pilot-button--secondary">送信</button>
+      <button id="privileged-cancel" type="button" class="pilot-button pilot-button--primary">送信しない</button>
+    </div>
+  </dialog>
+  <!-- 設定の画面を閉じるとき、保存していない変更があれば出す小さな画面（REQ-81 件23）。初めのフォーカスは［キャンセル］（閉じない） -->
+  <dialog id="settings-unsaved-dialog" class="pilot-dialog" aria-labelledby="settings-unsaved-title">
+    <h2 id="settings-unsaved-title" class="pilot-dialog-title">保存していない変更があります</h2>
+    <div class="pilot-dialog-body">
+      <p id="settings-unsaved-text" class="cp-prompt-line"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="settings-unsaved-save" type="button" class="pilot-button pilot-button--secondary">保存して閉じる</button>
+      <button id="settings-unsaved-discard" type="button" class="pilot-button pilot-button--secondary">保存せずに閉じる</button>
+      <button id="settings-unsaved-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <!-- 更新の確認の画面（REQ-90）：準備ができたあと、［入れ替える］の前に出す。文・数・行は Python が返したものを textContent で入れる。初めのフォーカスは［やめる］ -->
+  <dialog id="update-confirm-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="update-confirm-title">
+    <h2 id="update-confirm-title" class="pilot-dialog-title">更新</h2>
+    <div class="pilot-dialog-body">
+      <p id="update-confirm-text" class="cp-prompt-line"></p>
+      <ul id="update-confirm-lines" class="cp-update-confirm-lines"></ul>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="update-confirm-yes" type="button" class="pilot-button pilot-button--secondary">入れ替える</button>
+      <button id="update-confirm-no" type="button" class="pilot-button pilot-button--primary">やめる</button>
+    </div>
+  </dialog>
+  <!-- LLM のプロファイルの［新規作成］：押すと、ここで種類を選ぶ（REQ-81 件19。一覧の下の「種類」の欄はやめた） -->
+  <dialog id="llm-new-dialog" class="pilot-dialog" aria-labelledby="llm-new-title">
+    <h2 id="llm-new-title" class="pilot-dialog-title">プロファイルの新規作成</h2>
+    <div class="pilot-dialog-body">
+      <label class="cp-prompt-field"><span>種類</span><select id="llm-new-template" class="pilot-input"></select></label>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="llm-new-create" type="button" class="pilot-button pilot-button--primary">作成</button>
+      <button id="llm-new-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="settings-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="settings-title">
+    <!-- 設定の画面の見出しの帯（REQ-81 件15）：ドラッグで動かせる（メインウィンドウの中）。右端の［最大化］で、ウィンドウいっぱいに広げる／元に戻す。ダブルクリックでも切り替える -->
+    <div id="settings-titlebar" class="cp-dialog-titlebar">
+      <h2 id="settings-title" class="pilot-dialog-title">設定</h2>
+      <button id="settings-maximize" type="button" class="pilot-button pilot-button--secondary cp-dialog-maximize" aria-pressed="false" aria-label="最大化" title="最大化"><svg class="cp-icon cp-icon--maximize" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5"></rect></svg><svg class="cp-icon cp-icon--restore" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="2.5" y="5.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.5"></rect><path d="M5.5 5.5V2.5h8v8h-3" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg></button>
+    </div>
+    <!-- 設定のタブ（REQ-30）。タブを足すときは、ここにボタン（data-settings-tab）と、下の本文に中身（data-settings-panel）の組を置く。
+         保存のボタンは下の［保存］の1つだけ（REQ-81 件23）。タブごとに「今の値を集める」「保存する」の組を JS に登録し、変えたタブの名前の後ろに「●」を付ける -->
+    <!-- 設定を読めなかった理由・監査ログの問題・検出の誤り（REQ-30 のレビュー）：どのタブで開いても見えるよう、タブの外に置く -->
+    <p id="settings-problem" class="cp-prompt-line cp-cred-message-error cp-settings-problem" role="alert" hidden></p>
+    <div id="settings-tabs" class="pilot-tabs cp-settings-tabs" role="tablist" aria-label="設定の分類">
+      <button id="settings-tab-display" type="button" class="pilot-tab" role="tab" data-settings-tab="display" aria-controls="settings-panel-display" aria-selected="true">表示とキー</button>
+      <button id="settings-tab-connect" type="button" class="pilot-tab" role="tab" data-settings-tab="connect" aria-controls="settings-panel-connect" aria-selected="false">接続</button>
+      <button id="settings-tab-credentials" type="button" class="pilot-tab" role="tab" data-settings-tab="credentials" aria-controls="settings-panel-credentials" aria-selected="false">認証情報</button>
+      <button id="settings-tab-commands" type="button" class="pilot-tab" role="tab" data-settings-tab="commands" aria-controls="settings-panel-commands" aria-selected="false">登録コマンド</button>
+      <button id="settings-tab-log" type="button" class="pilot-tab" role="tab" data-settings-tab="log" aria-controls="settings-panel-log" aria-selected="false">端末ログ</button>
+      <button id="settings-tab-safety" type="button" class="pilot-tab" role="tab" data-settings-tab="safety" aria-controls="settings-panel-safety" aria-selected="false">安全</button>
+      <button id="settings-tab-ai" type="button" class="pilot-tab" role="tab" data-settings-tab="ai" aria-controls="settings-panel-ai" aria-selected="false">AI</button>
+      <button id="settings-tab-voice" type="button" class="pilot-tab" role="tab" data-settings-tab="voice" aria-controls="settings-panel-voice" aria-selected="false">音声入力</button>
+      <button id="settings-tab-storage" type="button" class="pilot-tab" role="tab" data-settings-tab="storage" aria-controls="settings-panel-storage" aria-selected="false">保存モード</button>
+      <button id="settings-tab-update" type="button" class="pilot-tab" role="tab" data-settings-tab="update" aria-controls="settings-panel-update" aria-selected="false">更新</button>
+    </div>
+    <div class="pilot-dialog-body">
+      <section id="settings-panel-display" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-display" data-settings-panel="display">
+        <h3 class="cp-section-title">表示とキー</h3>
+        <p class="cp-prompt-line">端末のフォント・サイズ・配色と、Ctrl+C／Ctrl+V などのキー操作を設定します。［保存］で、開いているタブにすぐ反映されます。</p>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>フォント名</span><select id="display-font-select" class="pilot-input"></select></label>
+          <label id="display-font-other" class="cp-prompt-field" hidden><span>フォント名（一覧に無い名前を打ち込む）</span><input id="display-font-family" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+          <p id="display-font-sample" class="cp-font-sample" aria-label="フォントの見本"></p>
+          <p id="display-font-note" class="cp-prompt-line cp-setting-note"></p>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>フォントサイズ（8〜48）</span><input id="display-font-size" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>配色</span>
+            <select id="display-color" class="pilot-input">
+              <option value="dark">ダーク</option>
+              <option value="light">ライト</option>
+            </select>
+          </label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>Ctrl+V</span>
+            <select id="display-ctrl-v" class="pilot-input">
+              <option value="paste">貼り付け</option>
+              <option value="send">Ctrl+V を機器へ送信する（vi などで使用）</option>
+            </select>
+          </label>
+          <p class="cp-prompt-line cp-setting-note">Ctrl+C は、文字列を選択中はコピー（選択を解除）、未選択時は機器へ Ctrl+C を送信します。<span class="cp-mac-only" hidden>Mac の Cmd+C・Cmd+V は、常に OS のコピー・貼り付けです。</span></p>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="display-copy-on-select" class="pilot-check" type="checkbox"> 選択した文字列を自動でコピーする</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="display-right-click" class="pilot-check" type="checkbox"> 右クリックで貼り付ける（オフの場合、右クリックは無効）</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="display-paste-confirm" class="pilot-check" type="checkbox"> 複数行の貼り付け時に確認ダイアログを表示する（内容を編集できます。オフの場合は確認せずに貼り付けます）</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>スクロールバッファ（行数。100〜100000）</span><input id="display-scrollback" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>カーソルの形状</span>
+            <select id="display-cursor" class="pilot-input"><option value="block">ブロック</option><option value="bar">バー</option><option value="underline">アンダーライン</option></select>
+          </label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="display-prompt-color" class="pilot-check" type="checkbox"> プロンプトに色を付ける（Cisco・Linux・AI 用シェルのプロンプトの形の行と、AI が送ったコマンド。機器が色を付けた部分はそのまま）</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>プロンプトの色</span>
+            <select id="display-prompt-color-name" class="pilot-input"><option value="cyan">シアン</option><option value="green">緑</option><option value="yellow">黄</option><option value="magenta">マゼンタ</option><option value="blue">青</option></select>
+          </label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="display-character" class="pilot-check" type="checkbox"> <span id="display-character-label">キャラクターを表示する</span></label>
+        </div>
+        <p id="display-message" class="cp-prompt-line" role="status"></p>
+      </section>
+      <section id="settings-panel-connect" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-connect" data-settings-panel="connect" hidden>
+        <h3 class="cp-section-title">新しい接続の既定</h3>
+        <p class="cp-prompt-line">メインウィンドウの接続欄と、新規登録する機器の初期値です。登録済みの機器には、機器ごとの設定が使われます。</p>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="connect-default-legacy" class="pilot-check" type="checkbox"> レガシー SSH（旧式の暗号方式を許可。接続できない場合のみ）</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>文字コード</span>
+            <select id="connect-default-encoding" class="pilot-input">
+              <option value="utf-8">UTF-8</option>
+              <option value="shift_jis">Shift_JIS</option>
+              <option value="euc-jp">EUC-JP</option>
+            </select>
+          </label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>Enter キーの送信コード（CR／LF／CRLF）</span>
+            <select id="connect-default-enter" class="pilot-input">
+              <option value="CR">CR</option>
+              <option value="LF">LF</option>
+              <option value="CRLF">CRLF</option>
+            </select>
+          </label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>BS/DEL</span>
+            <select id="connect-default-backspace" class="pilot-input">
+              <option value="DEL">DEL</option>
+              <option value="BS">BS</option>
+            </select>
+          </label>
+        </div>
+        <h3 id="connect-all-title" class="cp-section-title">すべての接続に適用される設定</h3>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="connect-close-tab" class="pilot-check" type="checkbox"> 切断したらタブを閉じる</label>
+          <p class="cp-prompt-line cp-setting-note">機器側から切断されたとき、または［切断］を押したときにタブを閉じます。接続に失敗したときと、AI の作業中に切断されたときは閉じません。</p>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="connect-resize-notice" class="pilot-check" type="checkbox"> 接続後のウィンドウサイズの変更を機器に通知する（window-change）</label>
+          <p class="cp-prompt-line cp-setting-note">オフにすると、接続時のサイズだけを通知します。Cisco 機器はサイズの変更通知を受けると terminal length／width を再設定するため、terminal length 0 が解除されます。機器ごとの設定は、機器の編集ダイアログの「この機器の詳細設定」で選択できます。</p>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>貼り付け時の行間の待ち時間（ミリ秒。旧式の機器で取りこぼす場合は増やします）</span><input id="connect-paste-line-delay" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>貼り付け時の1文字ごとの待ち時間（ミリ秒。通常は 0）</span><input id="connect-paste-char-delay" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+        </div>
+        <p id="connect-message" class="cp-prompt-line" role="status"></p>
+      </section>
+      <section id="settings-panel-credentials" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-credentials" data-settings-panel="credentials" hidden>
+        <h3 id="credentials-title" class="cp-section-title">認証情報</h3>
+      <p class="cp-prompt-line">ログイン用のユーザー名とパスワードに名前を付けて登録し、機器の「自動ログイン」で選びます。パスワードは OS の認証情報ストアにだけ保存します。</p>
+      <div class="pilot-table-wrap cp-cred-list">
+        <table class="pilot-table" aria-label="認証情報の一覧">
+          <thead><tr><th>名前</th><th>ユーザー名</th><th>認証方式</th><th>パスワード</th><th>秘密鍵ファイル</th><th>enable パスワード</th></tr></thead>
+          <tbody id="cred-rows"></tbody>
+        </table>
+      </div>
+      <div class="cp-cred-form">
+        <label class="cp-prompt-field"><span>名前</span><input id="cred-name" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+        <label class="cp-prompt-field"><span>ユーザー名</span><input id="cred-username" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+        <label class="cp-prompt-field"><span>認証方式</span>
+          <select id="cred-auth" class="pilot-input">
+            <option value="password">パスワード</option>
+            <option value="key_file">秘密鍵ファイル</option>
+          </select>
+          <span id="cred-auth-note" class="cp-setting-note" hidden>登録済みの認証方式は変えられません。変えるときは、［新規入力］を押して新しく追加してください</span>
+        </label>
+        <label id="cred-keyfile-field" class="cp-prompt-field" hidden><span>秘密鍵ファイルのパス</span><input id="cred-keyfile" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+        <label class="cp-prompt-field"><span id="cred-secret-label">パスワード</span><input id="cred-secret" class="pilot-input" type="password" autocomplete="new-password"></label>
+        <label class="cp-prompt-field"><span>enable パスワード（任意）</span><input id="cred-enable" class="pilot-input" type="password" autocomplete="new-password"></label>
+      </div>
+      <p id="cred-unknown-note" class="cp-prompt-line cp-setting-note" hidden></p>
+      <p id="cred-selected" class="cp-prompt-line"></p>
+      <p id="cred-message" class="cp-prompt-line" role="status"></p>
+
+        <div class="cp-ai-buttons cp-panel-buttons">
+      <button id="cred-new" type="button" class="pilot-button pilot-button--secondary" title="一覧の選択を外して、欄を空にします">新規入力</button>
+      <button id="cred-add" type="button" class="pilot-button pilot-button--secondary">追加</button>
+      <button id="cred-update" type="button" class="pilot-button pilot-button--secondary">選択した認証情報の名前・ユーザー名を変更</button>
+      <button id="cred-set-secret" type="button" class="pilot-button pilot-button--secondary">パスワードを変更</button>
+      <button id="cred-set-enable" type="button" class="pilot-button pilot-button--secondary">enable パスワードを変更</button>
+      <button id="cred-check" type="button" class="pilot-button pilot-button--secondary">確認</button>
+      <button id="cred-remove" type="button" class="pilot-button pilot-button--secondary">削除</button>
+    </div>
+      </section>
+      <section id="settings-panel-commands" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-commands" data-settings-panel="commands" hidden>
+        <h3 id="commands-edit-title" class="cp-section-title">登録コマンドの一覧の編集</h3>
+        <p class="cp-prompt-line">よく使うコマンドに名前を付けて登録し、現在のタブの機器へ送信する機能の一覧を編集します。送信は、機器一覧の「登録コマンド ▾」またはタブの右クリックメニューから行います。</p>
+      <label class="cp-prompt-field"><span>適用範囲（全体またはフォルダ。フォルダに登録したコマンドは配下のフォルダの機器でも使えます）</span><select id="cmd-place" class="pilot-input"></select></label>
+      <div class="pilot-table-wrap cp-cred-list">
+        <table class="pilot-table" aria-label="この場所の登録コマンド">
+          <thead><tr><th>名前</th><th>複数行の送信方法</th><th>説明</th></tr></thead>
+          <tbody id="cmd-edit-rows"></tbody>
+        </table>
+      </div>
+      <div class="cp-cred-form">
+        <label class="cp-prompt-field"><span>名前</span><input id="cmd-name" class="pilot-input" autocomplete="off" spellcheck="false" aria-describedby="cmd-name-error"><span id="cmd-name-error" class="cp-cred-message-error" role="alert"></span></label>
+        <label class="cp-prompt-field"><span>説明（任意）</span><input id="cmd-description" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+        <label class="cp-prompt-field"><span>複数行の送信方法</span>
+          <select id="cmd-mode" class="pilot-input">
+            <option value="prompt">1行ずつ送信（プロンプトの表示を待つ）</option>
+            <option value="wait">1行ずつ送信（指定秒数待つ）</option>
+            <option value="continuous">連続して送信</option>
+          </select>
+        </label>
+        <label id="cmd-timeout-field" class="cp-prompt-field"><span>プロンプト待ちのタイムアウト（秒。空欄は 30）</span><input id="cmd-timeout" class="pilot-input" inputmode="numeric" autocomplete="off"></label>
+        <label id="cmd-wait-field" class="cp-prompt-field" hidden><span>待ち時間（秒。必須）</span><input id="cmd-wait" class="pilot-input" inputmode="decimal" autocomplete="off"></label>
+        <label id="cmd-interval-field" class="cp-prompt-field" hidden><span>行の間隔（ミリ秒。空欄は 0）</span><input id="cmd-interval" class="pilot-input" inputmode="numeric" autocomplete="off"></label>
+      </div>
+      <label class="cp-prompt-field"><span>コマンド（複数行可。置換できる変数は {{device}} と {{host}}）</span><textarea id="cmd-body" class="pilot-input cp-cmd-body" rows="6" spellcheck="false" aria-describedby="cmd-body-error"></textarea><span id="cmd-body-error" class="cp-cred-message-error" role="alert"></span></label>
+      <p id="cmd-edit-selected" class="cp-prompt-line"></p>
+      <p id="cmd-edit-message" class="cp-prompt-line" role="status"></p>
+
+        <div class="cp-ai-buttons cp-panel-buttons">
+      <button id="cmd-add" type="button" class="pilot-button pilot-button--secondary">追加</button>
+      <button id="cmd-update" type="button" class="pilot-button pilot-button--secondary">変更</button>
+      <button id="cmd-remove" type="button" class="pilot-button pilot-button--secondary">削除</button>
+    </div>
+      </section>
+      <section id="settings-panel-log" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-log" data-settings-panel="log" hidden>
+        <h3 class="cp-section-title">端末ログ</h3>
+        <p class="cp-prompt-line">機器との送受信を記録するログの設定です。次回の接続から適用されます（現在の接続のログには影響しません）。</p>
+        <p id="log-current" class="cp-prompt-line cp-setting-note"></p>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>保存先（絶対パス。空欄はデータフォルダ内の logs）</span><input id="log-dir" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>ファイル名の形式（strftime 書式。%Y 年・%m 月・%d 日・%H 時・%M 分・%S 秒。{device} 機器名・{host} ホスト・{kind} 接続方式）</span><input id="log-name-format" class="pilot-input" type="text" autocomplete="off" spellcheck="false" placeholder="%Y%m%d-%H%M%S_{device}_{kind}"></label>
+          <p id="log-name-example" class="cp-prompt-line cp-setting-note"></p>
+          <!-- AI でファイル名の形式を作る（REQ-81 件13）：畳まずに［AI アシスタント］を出し、押すと「どんなファイル名にしたいか」を聞く。送るのは入力した文だけ -->
+          <div class="cp-setting-row">
+            <button id="log-name-assist" type="button" class="pilot-button pilot-button--secondary">ログファイル名AI生成</button>
+            <span id="log-name-assist-note" class="cp-prompt-line cp-setting-note">既定の LLM プロファイルに、入力した文だけを送ります。</span>
+          </div>
+          <div id="log-name-ask" class="cp-dev-more" hidden>
+            <label class="cp-prompt-field"><span>どんなファイル名にしたいですか？（例：年月日と機器名、時分まで）</span><input id="log-name-wish" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+            <div class="cp-ai-buttons">
+              <button id="log-name-suggest" type="button" class="pilot-button pilot-button--primary">作成</button>
+              <button id="log-name-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+            </div>
+          </div>
+          <p id="log-name-suggest-message" class="cp-prompt-line" role="status"></p>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="log-plain" class="pilot-check" type="checkbox"> プレーンテキストで記録（エスケープシーケンスを除去し、画面表示どおりに記録）</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="log-timestamp" class="pilot-check" type="checkbox"> 行の頭に時刻を付ける</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="log-omit-pager" class="pilot-check" type="checkbox"> ページャ表示（--More-- など）をログから除外する</label>
+        </div>
+        <p id="log-message" class="cp-prompt-line" role="status"></p>
+      </section>
+      <section id="settings-panel-safety" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-safety" data-settings-panel="safety" hidden>
+        <h3 class="cp-section-title">安全</h3>
+        <p id="settings-safety-intro" class="cp-prompt-line">全体の安全設定です。承認必須の項目・使用を許可する LLM・SSH ホストキーの自動受け入れは、フォルダごとに［フォルダの設定を開く…］から変更します（安全性を下げる変更は［保存］で確認します）。</p>
+        <div class="cp-setting-row">
+          <button id="settings-open-folder-settings" type="button" class="pilot-button pilot-button--secondary" title="フォルダの設定（AI・承認）を開く">フォルダの設定を開く…</button>
+          <p id="settings-folder-message" class="cp-prompt-line cp-setting-note" role="status"></p>
+        </div>
+        <div class="cp-setting-row">
+          <button id="settings-open-rules" type="button" class="pilot-button pilot-button--secondary" title="コマンドの分類の一覧の行を開いて、分類を上書きする">コマンドの分類ルールを開く…</button>
+          <p class="cp-prompt-line cp-setting-note">コマンドが「参照系・変更・危険・分類不明」のどれに分類されるかを決める一覧の行を、開いて見られます。分類を上書きすることもできます（軽くする上書きは、確認と監査ログの記録を通ります）。</p>
+          <p id="settings-rules-message" class="cp-prompt-line cp-setting-note" role="status"></p>
+        </div>
+        <div class="cp-setting-row">
+          <p id="settings-stage-moved" class="cp-prompt-line cp-setting-note">承認モードは AI パネルの入力欄の横で切り替えます。</p>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="settings-auto-accept" class="pilot-check" type="checkbox"> SSH ホストキーが登録済みのものと異なる場合のみ、自動で受け入れる（初めて接続するホストは自動では受け入れません）</label>
+          <p class="cp-prompt-line cp-setting-note">全体の既定値です（フォルダごとに上書きできます）。<br>オンにすると、なりすまし機器に接続しても検知できません。</p>
+          <p id="settings-note-auto" class="cp-prompt-line cp-setting-note"></p>
+        </div>
+        <div class="cp-setting-row" id="settings-llm-default-row">
+          <label class="cp-prompt-field"><span>全体の既定の LLM プロファイル</span>
+            <select id="settings-llm-default" class="pilot-input">
+              <option value="none">許可しない（既定）</option>
+              <option value="list">選択したプロファイルのみ</option>
+              <option value="all">すべてのプロファイル（あとから追加したプロファイルも許可）</option>
+            </select>
+          </label>
+          <div id="settings-llm-list" class="cp-llm-list" hidden></div>
+          <p class="cp-prompt-line cp-setting-note">フォルダの設定が「全体の既定に従う」、または「親フォルダから継承」で全体まで行き着くフォルダで、この値を使います。</p>
+          <p id="settings-llm-warning" class="cp-prompt-line cp-setting-note cp-setting-warning" hidden>あとから追加したプロファイル（外の送り先を含む）にも、全体の既定を継承しているフォルダの機器の出力が送られます。</p>
+          <p id="settings-note-llm" class="cp-prompt-line cp-setting-note"></p>
+        </div>
+        <h3 id="settings-edits-title" class="cp-section-title" hidden>手動で編集された設定</h3>
+        <div id="settings-edits" class="cp-edits"></div>
+        <p id="settings-message" class="cp-prompt-line" role="status"></p>
+      </section>
+      <section id="settings-panel-ai" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-ai" data-settings-panel="ai" hidden>
+        <h3 class="cp-section-title">AI</h3>
+        <p class="cp-prompt-line cp-setting-note">AI が使う LLM のプロファイル（接続先・モデル・API キー）を登録し、［既定にする］で既定のプロファイルを決めます。どのフォルダの機器で使えるかは、機器一覧のフォルダを右クリックして［フォルダの設定（AI・承認）］で選びます。</p>
+        <p id="llm-storage-note" class="cp-prompt-line cp-setting-note" hidden></p>
+        <p id="llm-problem" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+        <h3 class="cp-section-title">LLM のプロファイル</h3>
+        <div class="cp-llm-columns">
+          <div class="cp-llm-side">
+            <div class="pilot-table-wrap cp-llm-list" id="llm-list-wrap" tabindex="0">
+              <table class="pilot-table" aria-label="LLM のプロファイルの一覧">
+                <tbody id="llm-profile-rows"></tbody>
+              </table>
+            </div>
+            <div class="cp-ai-buttons">
+              <button id="llm-add" type="button" class="pilot-button pilot-button--secondary">新規作成</button>
+              <button id="llm-duplicate" type="button" class="pilot-button pilot-button--secondary">複製</button>
+              <button id="llm-delete" type="button" class="pilot-button pilot-button--secondary">削除…</button>
+            </div>
+            <div class="cp-ai-buttons">
+              <button id="llm-export" type="button" class="pilot-button pilot-button--secondary" title="プロファイルをファイルに書き出す（API キーは入りません）">書き出す…</button>
+              <button id="llm-import" type="button" class="pilot-button pilot-button--secondary" title="書き出したファイルからプロファイルを足す（API キーは入りません）">取り込む…</button>
+            </div>
+          </div>
+          <div class="cp-llm-main">
+            <h4 class="cp-section-title"><span>選択中のプロファイル</span> <span id="llm-editor-name" class="cp-setting-note"></span></h4>
+            <label class="cp-prompt-field"><span>名前</span><input id="llm-name" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+            <label class="cp-prompt-field"><span>API の形式</span><select id="llm-api-format" class="pilot-input"></select></label>
+            <label class="cp-prompt-field"><span>モデル</span><input id="llm-model" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+            <label class="cp-prompt-field" data-llm-field="base_url"><span>エンドポイント（ベース URL）</span><input id="llm-base-url" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+            <p id="llm-http-warning" class="cp-prompt-line cp-lowering-warning" role="alert" hidden></p>
+            <div data-llm-field="cli_path">
+              <label class="cp-prompt-field"><span>CLI のパス（空欄は PATH から検索）</span>
+                <span class="cp-setting-row"><input id="llm-cli-path" class="pilot-input" type="text" autocomplete="off" spellcheck="false"><button id="llm-choose-cli" type="button" class="pilot-button pilot-button--secondary cp-nowrap">参照…</button><button id="llm-cli-check" type="button" class="pilot-button pilot-button--secondary cp-nowrap">確認</button></span>
+              </label>
+              <p id="llm-cli-check-result" class="cp-prompt-line cp-setting-note" role="status"></p>
+            </div>
+            <label class="cp-prompt-field" data-llm-field="timeout_seconds"><span>タイムアウト（秒。空欄は既定値）</span><input id="llm-timeout" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+            <label class="cp-prompt-field" data-llm-field="cli_effort"><span>Thinking（深さ）</span><select id="llm-cli-effort" class="pilot-input"></select></label>
+            <p class="cp-prompt-line cp-setting-note" data-llm-field="codex_note">ユーザーの ~/.codex/config.toml は読み込みません。送信先は Codex CLI のログイン時の既定です</p>
+            <label class="cp-prompt-field" data-llm-field="custom_url"><span>リクエスト URL</span><input id="llm-custom-url" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+            <label class="cp-prompt-field" data-llm-field="custom_auth"><span>認証</span><select id="llm-custom-auth" class="pilot-input"></select></label>
+            <label class="cp-prompt-field" data-llm-field="custom_headers"><span>固定ヘッダー（1行に「名前: 値」。API キーはここに書かず、［認証］で選択して保存してください）</span><textarea id="llm-custom-headers" class="pilot-input" rows="2" spellcheck="false"></textarea></label>
+            <label class="cp-prompt-field" data-llm-field="custom_body"><span>リクエストボディ（JSON。文字列中の {{model}}・{{prompt}}・{{max_output_tokens}} を置換して送信）</span><textarea id="llm-custom-body" class="pilot-input" rows="6" spellcheck="false"></textarea></label>
+            <label class="cp-prompt-field" data-llm-field="answer_path"><span>レスポンスの取得パス（例：choices.0.message.content。ドット区切り、数字は配列の添字）</span><input id="llm-answer-path" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+            <label class="cp-prompt-field" data-llm-field="auth_header"><span>認証</span><select id="llm-auth-header" class="pilot-input"></select></label>
+            <details id="llm-wire-pane" class="cp-dev-more">
+              <summary>リクエストの詳細設定（最大トークン・Thinking）</summary>
+              <label class="cp-prompt-field" data-llm-field="max_output_tokens"><span>最大出力トークン数</span><input id="llm-max-tokens" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+              <label class="cp-prompt-field" data-llm-field="max_tokens_name"><span>最大トークンのパラメーター名（空欄は max_completion_tokens。Responses は max_output_tokens）</span><input id="llm-max-tokens-name" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+              <div data-llm-field="thinking">
+                <label class="cp-prompt-field"><span>thinking</span><select id="llm-thinking" class="pilot-input"></select></label>
+                <label class="cp-prompt-field"><span>パラメーター名（空欄の場合 thinking は送信しない）</span><input id="llm-thinking-name" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+                <label class="cp-prompt-field"><span>ON の値（JSON）</span><input id="llm-thinking-on" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+                <label class="cp-prompt-field"><span>OFF の値（JSON）</span><input id="llm-thinking-off" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <label class="cp-prompt-field" data-llm-field="query"><span>クエリパラメーター（1行に「キー=値」。URL の末尾に付けて送信）</span><textarea id="llm-query" class="pilot-input" rows="3" spellcheck="false"></textarea></label>
+            </details>
+            <fieldset id="llm-key-box" class="cp-dev-group" data-llm-field="api_key">
+              <legend>このプロファイルの API キー</legend>
+              <p id="llm-key-state" class="cp-prompt-line"></p>
+              <div class="cp-setting-row">
+                <input id="llm-key-input" class="pilot-input" type="password" autocomplete="off" spellcheck="false" aria-label="API キー">
+                <button id="llm-key-save" type="button" class="pilot-button pilot-button--secondary">OS の認証情報ストアに保存</button>
+                <button id="llm-key-delete" type="button" class="pilot-button pilot-button--secondary">削除…</button>
+                <button id="llm-key-check" type="button" class="pilot-button pilot-button--secondary">確認</button>
+              </div>
+              <p id="llm-key-note" class="cp-prompt-line cp-setting-note"></p>
+            </fieldset>
+            <p class="cp-prompt-line cp-setting-note" data-llm-field="cli_login_note">この形式は CLI のログインを使用します。API キーは使用しません</p>
+            <div class="cp-setting-row">
+              <button id="llm-check" type="button" class="pilot-button pilot-button--secondary">AI 接続テスト</button>
+              <span id="llm-check-result" class="cp-prompt-line" role="status"></span>
+            </div>
+            <fieldset id="llm-limits-box" class="cp-dev-group">
+              <legend id="llm-limits-title">上限</legend>
+              <p id="llm-limits-note" class="cp-prompt-line cp-setting-note" hidden></p>
+              <div id="llm-limits-body">
+                <p id="llm-limits-tokens" class="cp-prompt-line"></p>
+                <p id="llm-limits-price-text" class="cp-prompt-line"></p>
+                <div id="llm-limits-kinds" role="radiogroup" aria-label="上限の種類"></div>
+                <label class="cp-prompt-field"><span id="llm-limits-value-label">月の上限（空欄は既定）</span><input id="llm-limits-value" class="pilot-input" type="text" inputmode="decimal" autocomplete="off"></label>
+                <label class="cp-prompt-field"><span>コンテキスト長（トークン。空欄は自動）</span><input id="llm-limits-context" class="pilot-input" type="text" inputmode="numeric" autocomplete="off"></label>
+                <p id="llm-limits-context-state" class="cp-prompt-line cp-setting-note"></p>
+                <label class="cp-prompt-field"><span>入力単価（円／100万トークン。入力・出力とも空欄にすると単価を削除）</span><input id="llm-limits-price-in" class="pilot-input" type="text" inputmode="decimal" autocomplete="off"></label>
+                <label class="cp-prompt-field"><span>出力単価（円／100万トークン）</span><input id="llm-limits-price-out" class="pilot-input" type="text" inputmode="decimal" autocomplete="off"></label>
+                <p id="llm-limits-price-note" class="cp-prompt-line cp-setting-note"></p>
+                <label class="cp-prompt-field"><span>為替レート（円／ドル。空欄は既定値）</span><input id="llm-limits-fx" class="pilot-input" type="text" inputmode="decimal" autocomplete="off"></label>
+                <p id="llm-limits-fx-note" class="cp-prompt-line cp-setting-note"></p>
+                <p id="llm-limits-usage" class="cp-prompt-line" role="status"></p>
+                <p id="llm-limits-pc-usage" class="cp-prompt-line cp-setting-note"></p>
+              </div>
+            </fieldset>
+            <fieldset id="llm-local-box" class="cp-dev-group">
+              <legend id="llm-local-title">送り先の種類（資料の送信）</legend>
+              <label class="cp-check"><input id="llm-local" type="checkbox"><span id="llm-local-label">機密情報を送付可能な LLM</span></label>
+              <p id="llm-local-help" class="cp-prompt-line cp-setting-note"></p>
+              <p id="llm-local-pending" class="cp-prompt-line cp-setting-note cp-setting-note-pending" hidden></p>
+              <p id="llm-local-note" class="cp-prompt-line cp-setting-note" hidden></p>
+            </fieldset>
+            <div class="cp-setting-row">
+              <button id="llm-use" type="button" class="pilot-button pilot-button--secondary">既定にする</button>
+            </div>
+            <p id="llm-message" class="cp-prompt-line" role="status"></p>
+          </div>
+        </div>
+        <h3 class="cp-section-title">役割ごとのプロファイル</h3>
+        <p class="cp-prompt-line">各パーツが使う LLM プロファイルを役割ごとに選択します。選択しない場合は、AI パネルで選択したプロファイルを使います（選んだものが使えない場合も同じです）。</p>
+        <div id="llm-role-rows"></div>
+        <p id="llm-roles-note" class="cp-prompt-line cp-setting-note"></p>
+        <details id="llm-parts-pane" class="cp-dev-more">
+          <summary>詳細設定（パーツごと）</summary>
+          <div id="llm-part-rows"></div>
+        </details>
+        <p id="llm-roles-warnings" class="cp-prompt-line cp-lowering-warning" role="alert" hidden></p>
+        <p id="llm-roles-message" class="cp-prompt-line" role="status"></p>
+      </section>
+      <!-- 音声入力（REQ-59。ADR-0032 決定4。REQ-81 件20：AI タブから、このタブへ移した）：AI の欄の依頼の入力欄に、PartsPilot のオフラインの音声入力のボタンを付ける。エンジンとマイクは PartsPilot の窓で選ぶ -->
+      <section id="settings-panel-voice" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-voice" data-settings-panel="voice" hidden>
+        <h3 class="cp-section-title">音声入力</h3>
+        <p class="cp-prompt-line cp-setting-note">AI アシスタントの欄の依頼入力欄にマイクボタンを表示します。音声は PartsPilot の音声入力（ローカルで処理）で文字にして、入力欄に入れます（自動送信はしません）。</p>
+        <div class="cp-setting-row">
+          <label class="cp-check cp-check--wrap"><input id="voice-enabled" class="pilot-check" type="checkbox"> 音声入力を使用する（PartsPilot に音声入力が含まれていない場合は、オンでも有効になりません）</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="voice-llm-correct" class="pilot-check" type="checkbox"> LLM で文脈に合わせて補正する</label>
+          <p id="voice-llm-correct-note" class="cp-prompt-line cp-setting-note">オンにすると、音声の内容と直近のやり取りを、AI アシスタントの欄で選んだ LLM プロファイルへ送信します（機器のフォルダが許可している場合だけ）。マスキング・上限・作業記録は通常どおり適用されます。</p>
+        </div>
+        <label class="cp-prompt-field"><span>ボタンの押し方</span><select id="voice-button-mode" class="pilot-input"><option value="toggle">クリックで開始・停止</option><option value="hold">押している間だけ録音</option></select></label>
+        <label class="cp-prompt-field"><span>PartsPilot の CLI のパス（空欄は自動検出。絶対パス。Mac では PartsPilot.app を選択してもかまいません。AI が案件資料を検索するときにも使います）</span><span class="cp-setting-row"><input id="voice-cli" class="pilot-input" type="text" autocomplete="off" spellcheck="false"><button id="voice-choose-cli" type="button" class="pilot-button pilot-button--secondary">参照…</button></span></label>
+        <p id="voice-status" class="cp-prompt-line" role="status"></p>
+        <p id="voice-engine-note" class="cp-prompt-line cp-setting-note">エンジンとマイクは PartsPilot のウィンドウで選択します</p>
+        <p id="voice-message" class="cp-prompt-line" role="status"></p>
+      </section>
+      <!-- 設定の覚え方（REQ-33）と、設定の書き出し・取り込み（REQ-32）。保存のボタンは持たず（［保存］の対象外）、切り替える・書き出す・取り込むは下のボタンから -->
+      <section id="settings-panel-storage" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-storage" data-settings-panel="storage" hidden>
+        <!-- 置き場所（REQ-58）：設定のフォルダ・データのフォルダ・端末ログのフォルダの実際の場所。パスは textContent で入れる。開くのは場所の種類だけを Python へ渡す -->
+        <h3 class="cp-section-title" id="places-title">保存先</h3>
+        <p class="cp-prompt-line cp-setting-note" id="places-guide">画面内の「設定フォルダ」「データフォルダ」は、以下の場所を指します</p>
+        <div class="cp-place-row" data-place-row="settings">
+          <span class="cp-place-label">設定フォルダ</span>
+          <span class="cp-place-path" data-place-path="settings"></span>
+          <button type="button" class="pilot-button pilot-button--secondary" data-place-open="settings">開く</button>
+          <button type="button" class="pilot-button pilot-button--secondary" data-place-copy="settings">コピー</button>
+        </div>
+        <div class="cp-place-row" data-place-row="data">
+          <span class="cp-place-label">データフォルダ</span>
+          <span class="cp-place-path" data-place-path="data"></span>
+          <button type="button" class="pilot-button pilot-button--secondary" data-place-open="data">開く</button>
+          <button type="button" class="pilot-button pilot-button--secondary" data-place-copy="data">コピー</button>
+        </div>
+        <div class="cp-place-row" data-place-row="logs">
+          <span class="cp-place-label">端末ログフォルダ</span>
+          <span class="cp-place-path" data-place-path="logs"></span>
+          <button type="button" class="pilot-button pilot-button--secondary" data-place-open="logs">開く</button>
+          <button type="button" class="pilot-button pilot-button--secondary" data-place-copy="logs">コピー</button>
+        </div>
+        <p id="places-mode-line" class="cp-prompt-line" hidden></p>
+        <p id="places-message" class="cp-prompt-line" role="status"></p>
+        <h3 class="cp-section-title">設定の保存モード</h3>
+        <p id="storage-mode-desc" class="cp-prompt-line cp-setting-note"></p>
+        <p id="storage-mode-file" class="cp-prompt-line" hidden></p>
+        <p id="storage-mode-hint" class="cp-prompt-line cp-setting-note" hidden></p>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>保存モード</span>
+            <select id="storage-mode-target" class="pilot-input">
+              <option value="persistent">ローカルに保存（通常）</option>
+              <option value="file">指定したファイルに保存</option>
+              <option value="memory">保存しない（終了時に破棄）</option>
+            </select>
+          </label>
+          <button id="storage-mode-open" type="button" class="pilot-button pilot-button--secondary">モードを変更</button>
+        </div>
+        <p id="storage-mode-message" class="cp-prompt-line" role="status"></p>
+        <h3 class="cp-section-title">設定のエクスポート</h3>
+        <p class="cp-prompt-line">機器一覧・認証情報・SSH ホストキー・登録コマンドを 1 つのファイル（.cpconf）に書き出します（既定で暗号化し、パスワードは含めません）。</p>
+        <fieldset class="cp-dev-group">
+          <legend>エクスポートする項目</legend>
+          <label class="cp-check"><input id="storage-kind-devices" class="pilot-check" type="checkbox" data-storage-kind="devices" checked> 機器一覧とフォルダの設定</label>
+          <label class="cp-check"><input id="storage-kind-credentials" class="pilot-check" type="checkbox" data-storage-kind="credentials" checked> 認証情報（名前・ユーザー名・認証方式・秘密鍵ファイルのパス）</label>
+          <label class="cp-check"><input id="storage-kind-passwords" class="pilot-check" type="checkbox" data-storage-kind="passwords"> 認証情報のパスワード（と enable パスワード）</label>
+          <label class="cp-check"><input id="storage-kind-host-keys" class="pilot-check" type="checkbox" data-storage-kind="host_keys" checked> SSH ホストキー（known_hosts）</label>
+          <label class="cp-check"><input id="storage-kind-commands" class="pilot-check" type="checkbox" data-storage-kind="commands" checked> 登録コマンド</label>
+        </fieldset>
+        <p id="storage-password-note" class="cp-prompt-line cp-setting-note" hidden>パスワードを含めたファイルは、他の人に渡さないでください。複数のユーザーで同じファイルを使う場合は、パスワードを含めずにエクスポートし、インポート後に各自が認証情報画面でパスワードを入力する方法をおすすめします。</p>
+        <label class="cp-check"><input id="storage-encrypt" class="pilot-check" type="checkbox" checked> パスフレーズで暗号化する</label>
+        <div id="storage-passphrase-box">
+          <label class="cp-prompt-field"><span>パスフレーズ（8文字以上）</span><input id="storage-passphrase" class="pilot-input" type="password" autocomplete="off" spellcheck="false"></label>
+          <label class="cp-prompt-field"><span>パスフレーズ（確認）</span><input id="storage-passphrase-again" class="pilot-input" type="password" autocomplete="off" spellcheck="false"></label>
+          <p class="cp-prompt-line cp-setting-note">パスフレーズを忘れると、このファイルは復号できません（復元する方法はありません）。</p>
+        </div>
+        <div id="storage-plain-box" hidden>
+          <p class="cp-prompt-line cp-lowering-warning">警告：暗号化しないと、内容が平文で保存されます（機器名・IP アドレス・ユーザー名など）。ファイルの取り扱いに注意してください。</p>
+          <label class="cp-check cp-check--wrap"><input id="storage-plain-confirm" class="pilot-check" type="checkbox"> 内容が平文で保存されることを理解したうえで、暗号化せずにエクスポートする</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>エクスポートするファイルの場所</span><input id="storage-export-file" class="pilot-input" type="text" autocomplete="off" spellcheck="false" placeholder="［参照］で選択するか、フルパスを入力してください"></label>
+          <button id="storage-export-choose" type="button" class="pilot-button pilot-button--secondary">参照</button>
+        </div>
+        <div id="storage-overwrite-box" hidden>
+          <p id="storage-overwrite-text" class="cp-prompt-line cp-lowering-warning"></p>
+          <button id="storage-export-overwrite" type="button" class="pilot-button pilot-button--secondary">上書きしてエクスポート</button>
+        </div>
+        <div class="cp-setting-row">
+          <button id="storage-export" type="button" class="pilot-button pilot-button--primary">エクスポート</button>
+        </div>
+        <p id="storage-export-message" class="cp-prompt-line" role="status"></p>
+        <h3 class="cp-section-title">設定のインポート</h3>
+        <p class="cp-prompt-line">ファイルの内容でローカルの設定を置き換えます（元の設定は設定フォルダの backup に保存し、ファイルに無い項目と手元の SSH ホストキーは変えません）。</p>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>インポートするファイルの場所</span><input id="storage-import-file" class="pilot-input" type="text" autocomplete="off" spellcheck="false" placeholder="［参照］で選択するか、フルパスを入力してください"></label>
+          <button id="storage-import-choose" type="button" class="pilot-button pilot-button--secondary">参照</button>
+        </div>
+        <label class="cp-prompt-field"><span>パスフレーズ（暗号化されたファイルの場合）</span><input id="storage-import-passphrase" class="pilot-input" type="password" autocomplete="off" spellcheck="false"></label>
+        <div class="cp-setting-row">
+          <button id="storage-import-preview" type="button" class="pilot-button pilot-button--secondary">内容をプレビュー</button>
+        </div>
+        <div id="storage-import-view" class="cp-protect-items"></div>
+        <div id="storage-import-buttons" class="cp-setting-row" hidden>
+          <button id="storage-import-apply" type="button" class="pilot-button pilot-button--secondary">インポート</button>
+          <button id="storage-import-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+        </div>
+        <p id="storage-import-message" class="cp-prompt-line" role="status"></p>
+        <div id="storage-import-result" class="cp-protect-items"></div>
+        <button id="storage-open-credentials" type="button" class="pilot-button pilot-button--secondary" hidden>認証情報ダイアログを開く</button>
+      </section>
+      <!-- 更新（REQ-89・REQ-90）：新しい版が公開されているかを確認し、配布版では［更新する］で取ってくる・署名を確認する・入れ替える。変更の内容は textContent で入れる。チェックはまとめた［保存］の対象 -->
+      <section id="settings-panel-update" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-update" data-settings-panel="update" hidden>
+        <h3 class="cp-section-title">更新</h3>
+        <p class="cp-prompt-line cp-setting-note" id="update-intro">新しい版が公開されているかを、GitHub で確認します。</p>
+        <p class="cp-prompt-line">現在の版：<span id="update-current"></span></p>
+        <div class="cp-setting-row">
+          <button id="update-check" type="button" class="pilot-button pilot-button--secondary">更新を確認</button>
+        </div>
+        <p id="update-result" class="cp-prompt-line" role="status"></p>
+        <pre id="update-notes" class="cp-update-notes" tabindex="0" aria-label="変更の内容" hidden></pre>
+        <div class="cp-setting-row">
+          <button id="update-start" type="button" class="pilot-button pilot-button--primary" hidden>更新する</button>
+          <button id="update-cancel" type="button" class="pilot-button pilot-button--secondary" hidden>やめる</button>
+          <button id="update-open-releases" type="button" class="pilot-button pilot-button--secondary" hidden>Releases のページを開く</button>
+        </div>
+        <p id="update-source-note" class="cp-prompt-line cp-setting-note" hidden>ソースから動かしています。<code>git pull</code> で新しくしてください。</p>
+        <div class="cp-setting-row">
+          <label class="cp-check"><input id="update-auto" class="pilot-check" type="checkbox"> 起動時に新しい版を確認する</label>
+        </div>
+        <p class="cp-prompt-line cp-setting-note">オンにすると、起動のたびに GitHub に接続します。送るのは版の番号だけです。</p>
+      </section>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <!-- 保存のボタンは、ここの［保存］1つだけ（REQ-81 件23）：変えたタブをまとめて保存する。結果は左の行に出す -->
+      <p id="settings-save-result" class="cp-prompt-line cp-settings-save-result" role="status"></p>
+      <button id="settings-save-all" type="button" class="pilot-button pilot-button--primary">保存</button>
+      <button id="settings-close" type="button" class="pilot-button pilot-button--secondary">閉じる</button>
+    </div>
+  </dialog>
+  <dialog id="folder-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="folder-title">
+    <h2 id="folder-title" class="pilot-dialog-title">フォルダの設定（AI・承認）</h2>
+    <div class="pilot-dialog-body">
+      <p id="folder-path" class="cp-prompt-line"></p>
+      <p class="cp-prompt-line">このフォルダ（配下のフォルダと機器を含む）で、AI が使用できる LLM と、承認必須とするコマンドの種類を設定します。<br>各項目は「親フォルダから継承」を選べます。<br>現在の値と継承元を表示します。</p>
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>AI が使用できる LLM プロファイル</span>
+          <select id="folder-llm-mode" class="pilot-input">
+            <option value="inherit">親フォルダから継承</option>
+            <option value="none">許可しない（このフォルダの機器では AI を使用しない）</option>
+            <option value="list">選択したプロファイルのみ</option>
+            <option value="all">すべてのプロファイル（あとから追加したプロファイルも許可）</option>
+          </select>
+        </label>
+        <div id="folder-llm-list" class="cp-llm-list" hidden></div>
+        <p id="folder-llm-all-warning" class="cp-prompt-line cp-setting-note cp-setting-warning" hidden>あとから追加したプロファイル（外の送り先を含む）にも、このフォルダの機器の出力が送られます。</p>
+        <p id="folder-llm-note" class="cp-prompt-line cp-setting-note"></p>
+      </div>
+      <!-- RAG で検索する案件（REQ-75。ADR-0039 決定3）：AI が PartsPilot で検索してよい案件。案件を足す変更は、安全性を下げる変更として確認の画面が出る -->
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>RAG で検索する案件（AI が PartsPilot で検索してよい案件）</span>
+          <select id="folder-rag-mode" class="pilot-input">
+            <option value="inherit">親フォルダから継承</option>
+            <option value="none">なし（このフォルダの機器では案件資料を検索しない）</option>
+            <option value="list">選択した案件のみ</option>
+          </select>
+        </label>
+        <div id="folder-rag-list" class="cp-llm-list" hidden></div>
+        <p id="folder-rag-status" class="cp-prompt-line cp-setting-note" role="status" hidden></p>
+        <p id="folder-rag-warning" class="cp-prompt-line cp-setting-note cp-setting-warning" hidden>選んだ案件の資料の一部が、AI の判断で LLM へ送られます（送り先が「機密情報を送付可能な LLM」だけのときを除き、秘密として印が付いた値は伏せます）。</p>
+        <p id="folder-rag-note" class="cp-prompt-line cp-setting-note"></p>
+      </div>
+      <div id="folder-must" class="cp-folder-must"></div>
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>SSH ホストキーが登録済みのものと異なる場合のみ、自動で受け入れる（初めて接続するホストは自動では受け入れません）</span>
+          <select id="folder-auto" class="pilot-input">
+            <option value="inherit">親フォルダから継承</option>
+            <option value="true">受け入れる（オン）</option>
+            <option value="false">受け入れない（オフ）</option>
+          </select>
+        </label>
+        <p class="cp-prompt-line cp-setting-note">オンにすると、なりすまし機器に接続しても検知できません。</p>
+        <p id="folder-auto-note" class="cp-prompt-line cp-setting-note"></p>
+      </div>
+      <h3 id="folder-ai-shell-title" class="cp-section-title">AI 用シェル</h3>
+      <p class="cp-prompt-line cp-setting-note">Linux 機器で AI が実行するコマンドは、環境変数を初期化したクリーンな sh で実行します（ユーザーのエイリアス・関数・スクリプトによる置き換えを防ぐため）。</p>
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>AI 用シェルにユーザーの環境変数を引き継ぐ</span>
+          <select id="folder-ai-env" class="pilot-input">
+            <option value="inherit">親フォルダから継承</option>
+            <option value="true">引き継ぐ（オン）</option>
+            <option value="false">引き継がない（オフ）</option>
+          </select>
+        </label>
+        <p id="folder-ai-env-warning" class="cp-prompt-line cp-setting-note cp-setting-warning">オンにするとユーザーのエイリアス・関数・スクリプトが有効になり、AI のコマンドで意図しないスクリプトが実行される可能性があります。</p>
+        <p id="folder-ai-env-note" class="cp-prompt-line cp-setting-note"></p>
+      </div>
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>AI 用シェルでユーザーのシェル設定（.bashrc など）を読み込む</span>
+          <select id="folder-ai-rc" class="pilot-input">
+            <option value="inherit">親フォルダから継承</option>
+            <option value="true">読み込む（オン）</option>
+            <option value="false">読み込まない（オフ）</option>
+          </select>
+        </label>
+        <p id="folder-ai-rc-warning" class="cp-prompt-line cp-setting-note cp-setting-warning">オンにするとユーザーのエイリアス・関数・スクリプトが有効になり、AI のコマンドで意図しないスクリプトが実行される可能性があります。</p>
+        <p class="cp-prompt-line cp-setting-note">オンのフォルダでは、クリーンな sh を起動せず、ユーザーのシェルで実行します。この間、許可リスト（常に許可）は適用されません。</p>
+        <p id="folder-ai-rc-note" class="cp-prompt-line cp-setting-note"></p>
+      </div>
+      <p id="folder-ai-llm-note" class="cp-prompt-line cp-setting-note">この設定は環境変数の値を LLM に送信するものではありません。LLM に送信されるのは従来どおりコマンドの出力だけです（マスキングは適用されます）。</p>
+      <h4 id="folder-always-title" class="cp-section-title">許可リスト（常に許可するコマンドのパターン）</h4>
+      <p class="cp-prompt-line cp-setting-note">承認ダイアログで［今後も許可］を選ぶと追加されます。同じパターンのコマンドは、次回から参照系として承認なしで送信されます（追加は承認ダイアログからのみ。ここでは削除できます）。</p>
+      <div id="folder-always" class="cp-always-list"></div>
+      <h3 id="folder-edits-title" class="cp-section-title" hidden>手動で編集された設定</h3>
+      <div id="folder-edits" class="cp-edits"></div>
+      <p id="folder-message" class="cp-prompt-line" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="folder-save" type="button" class="pilot-button pilot-button--primary">フォルダの設定を保存</button>
+      <button id="folder-close" type="button" class="pilot-button pilot-button--secondary">閉じる</button>
+    </div>
+  </dialog>
+  <!-- 資料を LLM へ送る前の確認（REQ-72。ADR-0037 決定3〜5）。内容・選択・送り先が変わったら、プレビューと札を作り直す。出てから 1 秒は押せない -->
+  <dialog id="ai-attach-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="ai-attach-title">
+    <h2 id="ai-attach-title" class="pilot-dialog-title">資料を LLM へ送る前の確認</h2>
+    <div class="pilot-dialog-body">
+      <p id="ai-attach-intro" class="cp-prompt-line">添付した資料の文字（と、選んだ画像）が、次の送り先へ届きます。内容を確認して、［送って調査を開始］を押してください。</p>
+      <h3 class="cp-section-title">送り先</h3>
+      <ul id="ai-attach-dests" class="cp-ai-attach-dests"></ul>
+      <h3 class="cp-section-title">送る資料</h3>
+      <ul id="ai-attach-sources" class="cp-ai-attach-dests"></ul>
+      <p id="ai-attach-carry-note" class="cp-prompt-line cp-setting-note-pending" role="status" hidden></p>
+      <h3 class="cp-section-title">機密候補の扱い</h3>
+      <div role="radiogroup" aria-label="機密候補の扱い">
+        <label class="cp-check"><input id="ai-attach-mode-masked" type="radio" name="ai-attach-mode" value="masked"><span>機密候補を伏せる</span></label>
+        <label class="cp-check"><input id="ai-attach-mode-raw" type="radio" name="ai-attach-mode" value="raw"><span>原文を送る</span></label>
+      </div>
+      <p id="ai-attach-raw-warning" class="cp-prompt-line cp-lowering-warning" role="alert" hidden></p>
+      <p id="ai-attach-counts" class="cp-prompt-line cp-setting-note"></p>
+      <p id="ai-attach-secret" class="cp-prompt-line cp-setting-note" role="status" hidden></p>
+      <h3 class="cp-section-title">画像</h3>
+      <label class="cp-check"><input id="ai-attach-images" type="checkbox"><span>読み取れた画像も送る</span></label>
+      <p id="ai-attach-images-note" class="cp-prompt-line cp-setting-note"></p>
+      <p id="ai-attach-image-warning" class="cp-prompt-line cp-lowering-warning" role="alert" hidden></p>
+      <div id="ai-attach-thumbs" class="cp-ai-attach-thumbs"></div>
+      <h3 class="cp-section-title">依頼の整理に実際に送る文</h3>
+      <pre id="ai-attach-prompt" class="cp-ai-attach-pre" tabindex="0"></pre>
+      <h3 class="cp-section-title">次のコマンド選定に送る資料の抜粋（長さの上限つき）</h3>
+      <pre id="ai-attach-excerpt" class="cp-ai-attach-pre" tabindex="0"></pre>
+      <p id="ai-attach-key-note" class="cp-prompt-line cp-setting-note"></p>
+      <p id="ai-attach-message" class="cp-prompt-line" role="status"></p>
+      <p id="ai-attach-wait" class="cp-prompt-line cp-setting-note" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="ai-attach-send" type="button" class="pilot-button pilot-button--secondary" disabled>送って調査を開始</button>
+      <button id="ai-attach-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <!-- コマンドの分類ルールの窓（REQ-84）：一覧の行を開いて、分類を上書きする。承認の画面の「パターン」ボタンも、この窓をその行を選んだ状態で開く。
+       この窓の変更は、設定の［保存］とは別。軽くする上書きは、保護された設定の確認の窓（protect-dialog）を通る -->
+  <dialog id="rules-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="rules-title">
+    <h2 id="rules-title" class="pilot-dialog-title">コマンドの分類ルール</h2>
+    <div class="pilot-dialog-body">
+      <p class="cp-prompt-line">コマンドを「参照系・変更・危険・分類不明」に分ける一覧の行です。行の条件は直せません。行の分類だけを上書きできます（同梱の一覧のファイルは書き換えません。上書きは設定のフォルダの user-rules/overrides.json に持ちます）。上書きが効くのは、次に始める調査・送信からです。</p>
+      <label class="cp-prompt-field"><span>機種</span><select id="rules-os" class="pilot-input"></select></label>
+      <label class="cp-prompt-field"><span>コマンドから、当たる行を探す</span>
+        <input id="rules-command" class="pilot-input" type="text" autocomplete="off" spellcheck="false" placeholder="例：apt-get install squid">
+      </label>
+      <div class="cp-ai-buttons"><button id="rules-search" type="button" class="pilot-button pilot-button--secondary">探す</button></div>
+      <div id="rules-results" class="cp-rules-results"></div>
+      <div id="rules-row" class="cp-rules-row" hidden>
+        <h3 id="rules-row-title" class="cp-section-title"></h3>
+        <div id="rules-row-body" class="cp-rules-row-body"></div>
+        <label class="cp-prompt-field"><span>新しい分類</span><select id="rules-new" class="pilot-input"></select></label>
+        <div class="cp-ai-buttons">
+          <button id="rules-apply" type="button" class="pilot-button pilot-button--secondary">この分類にする</button>
+          <button id="rules-remove" type="button" class="pilot-button pilot-button--secondary">上書きを消す</button>
+        </div>
+      </div>
+      <p id="rules-message" class="cp-prompt-line" role="status"></p>
+      <h3 class="cp-section-title">今の上書き</h3>
+      <div id="rules-overrides" class="cp-rules-overrides"></div>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="rules-close" type="button" class="pilot-button pilot-button--primary">閉じる</button>
+    </div>
+  </dialog>
+  <dialog id="protect-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="protect-title">
+    <h2 id="protect-title" class="pilot-dialog-title">安全性を下げる変更の確認</h2>
+    <div class="pilot-dialog-body">
+      <p id="protect-intro" class="cp-prompt-line">次の変更により、承認などの安全確認が減ります。内容を確認し、問題なければ［変更する］を押してください。</p>
+      <div id="protect-items" class="cp-protect-items"></div>
+      <div id="protect-folders" class="cp-protect-moves"></div>
+      <div id="protect-moves" class="cp-protect-moves"></div>
+      <div id="protect-prompts" class="cp-protect-prompts"></div>
+      <div id="protect-hostkeys" class="cp-protect-moves"></div>
+      <div id="protect-lowerings" class="cp-protect-lowerings"></div>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="protect-apply" type="button" class="pilot-button pilot-button--secondary">変更する</button>
+      <button id="protect-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <!-- 設定の覚え方（REQ-33）：②の起動で前回のファイルをどうするかを選ぶ窓（選ぶまで閉じられない） -->
+  <dialog id="storage-start-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="storage-start-title">
+    <h2 id="storage-start-title" class="pilot-dialog-title">前回の設定のファイル</h2>
+    <div class="pilot-dialog-body">
+      <p id="storage-start-text" class="cp-prompt-line"></p>
+      <p id="storage-start-reason" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+      <div id="storage-start-pass-box">
+        <label class="cp-prompt-field"><span>パスフレーズ</span><input id="storage-start-passphrase" class="pilot-input" type="password" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <p id="storage-start-message" class="cp-prompt-line" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="storage-start-open" type="button" class="pilot-button pilot-button--primary">開く</button>
+      <button id="storage-start-create" type="button" class="pilot-button pilot-button--secondary" hidden>新しく作る</button>
+      <button id="storage-start-empty" type="button" class="pilot-button pilot-button--secondary">初期状態で始める</button>
+    </div>
+  </dialog>
+  <!-- 設定の覚え方（REQ-33）：モードの切り替えと、②のファイルを作る窓。ファイルの欄は書き出しと同じ -->
+  <dialog id="storage-switch-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="storage-switch-title">
+    <h2 id="storage-switch-title" class="pilot-dialog-title">保存モードを変更</h2>
+    <div class="pilot-dialog-body">
+      <p id="storage-switch-confirm" class="cp-prompt-line"></p>
+      <div id="storage-switch-inventory" class="cp-protect-items" hidden></div>
+      <p id="storage-switch-advice" class="cp-prompt-line cp-lowering-warning" hidden></p>
+      <div id="storage-switch-remove-box" hidden>
+        <fieldset class="cp-dev-group">
+          <legend>ローカルの設定</legend>
+          <label class="cp-check"><input id="storage-switch-keep" class="pilot-check" type="radio" name="storage-switch-remove" value="keep" checked> 残す</label>
+          <label class="cp-check cp-check--wrap"><input id="storage-switch-delete" class="pilot-check" type="radio" name="storage-switch-remove" value="delete"> 削除する（OS の認証情報ストアのパスワードと設定のバックアップも削除。元に戻せません）</label>
+        </fieldset>
+        <button id="storage-switch-export-first" type="button" class="pilot-button pilot-button--secondary">先にエクスポートする</button>
+      </div>
+      <div id="storage-switch-forget-box" hidden>
+        <label class="cp-check"><input id="storage-switch-forget" class="pilot-check" type="checkbox"> 終了すると現在の設定が失われることを理解したうえで、変更する</label>
+      </div>
+      <div id="storage-switch-file-box" hidden>
+        <p id="storage-switch-password-advice" class="cp-prompt-line cp-setting-note"></p>
+        <fieldset class="cp-dev-group">
+          <legend>ファイルに含める項目</legend>
+          <label class="cp-check"><input id="switch-kind-devices" class="pilot-check" type="checkbox" data-switch-kind="devices" checked> 機器一覧とフォルダの設定</label>
+          <label class="cp-check"><input id="switch-kind-credentials" class="pilot-check" type="checkbox" data-switch-kind="credentials" checked> 認証情報（名前・ユーザー名・認証方式・秘密鍵ファイルのパス）</label>
+          <label class="cp-check"><input id="switch-kind-passwords" class="pilot-check" type="checkbox" data-switch-kind="passwords"> 認証情報のパスワード（と enable パスワード）</label>
+          <label class="cp-check"><input id="switch-kind-host-keys" class="pilot-check" type="checkbox" data-switch-kind="host_keys" checked> SSH ホストキー（known_hosts）</label>
+          <label class="cp-check"><input id="switch-kind-commands" class="pilot-check" type="checkbox" data-switch-kind="commands" checked> 登録コマンド</label>
+        </fieldset>
+        <p id="switch-password-note" class="cp-prompt-line cp-setting-note" hidden>パスワードを含めたファイルは、他の人に渡さないでください。</p>
+        <label class="cp-check"><input id="switch-encrypt" class="pilot-check" type="checkbox" checked> パスフレーズで暗号化する</label>
+        <div id="switch-passphrase-box">
+          <label class="cp-prompt-field"><span>パスフレーズ（8文字以上）</span><input id="switch-passphrase" class="pilot-input" type="password" autocomplete="off" spellcheck="false"></label>
+          <label class="cp-prompt-field"><span>パスフレーズ（確認）</span><input id="switch-passphrase-again" class="pilot-input" type="password" autocomplete="off" spellcheck="false"></label>
+          <p class="cp-prompt-line cp-lowering-warning">パスフレーズを忘れると、このファイルは復号できません（復元する方法はありません）。</p>
+        </div>
+        <div id="switch-plain-box" hidden>
+          <p class="cp-prompt-line cp-lowering-warning">暗号化しないと、内容が平文で保存されます（機器名・IP アドレスなど）。ファイルの取り扱いに注意してください。</p>
+          <label class="cp-check cp-check--wrap"><input id="switch-plain-confirm" class="pilot-check" type="checkbox"> 内容が平文で保存されることを理解したうえで、暗号化せずに保存する</label>
+        </div>
+        <div class="cp-setting-row">
+          <label class="cp-prompt-field"><span>ファイルの場所</span><input id="switch-file" class="pilot-input" type="text" autocomplete="off" spellcheck="false" placeholder="［参照］で選択するか、フルパスを入力してください"></label>
+          <button id="switch-choose" type="button" class="pilot-button pilot-button--secondary">参照</button>
+        </div>
+        <label id="switch-overwrite-box" class="cp-check" hidden><input id="switch-overwrite" class="pilot-check" type="checkbox"> 同じ名前のファイルがあります。上書きする</label>
+      </div>
+      <p id="storage-switch-message" class="cp-prompt-line" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="storage-switch-apply" type="button" class="pilot-button pilot-button--secondary">モードを変更</button>
+      <button id="storage-switch-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <!-- 設定の覚え方（REQ-33）：②を閉じるときの知らせ（書き出した場所と、ファイルの場所を開くボタン） -->
+  <dialog id="storage-close-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="storage-close-title">
+    <h2 id="storage-close-title" class="pilot-dialog-title">閉じる前に</h2>
+    <div class="pilot-dialog-body">
+      <p id="storage-close-text" class="cp-prompt-line"></p>
+      <p id="storage-close-message" class="cp-prompt-line" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="storage-close-folder" type="button" class="pilot-button pilot-button--secondary" hidden>場所を開く</button>
+      <button id="storage-close-retry" type="button" class="pilot-button pilot-button--secondary" hidden>再試行</button>
+      <button id="storage-close-continue" type="button" class="pilot-button pilot-button--secondary">続ける</button>
+      <button id="storage-close-exit" type="button" class="pilot-button pilot-button--primary">閉じる</button>
+    </div>
+  </dialog>
+  <!-- LLM のプロファイルの確かめの窓（REQ-57）：はい／いいえ・3択・送る／送らない。ボタンは Python が返した選択肢のとおりに作る。最初のフォーカスは Python が決めた安全なほう -->
+  <dialog id="llm-confirm-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="llm-confirm-title">
+    <h2 id="llm-confirm-title" class="pilot-dialog-title"></h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <p id="llm-confirm-note" class="cp-prompt-line" hidden></p>
+      <p id="llm-confirm-body" class="cp-prompt-line cp-llm-confirm-body"></p>
+      <ul id="llm-confirm-rows" class="cp-llm-confirm-rows" hidden></ul>
+      <p id="llm-confirm-foot" class="cp-prompt-line cp-llm-confirm-foot" hidden></p>
+    </div>
+    <div id="llm-confirm-buttons" class="pilot-dialog-buttons"></div>
+  </dialog>
+  <dialog id="device-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="dev-title">
+    <h2 id="dev-title" class="pilot-dialog-title">機器</h2>
+    <div class="pilot-dialog-body">
+      <div class="cp-dev-form">
+        <fieldset class="cp-dev-group" data-dev-group="basic">
+          <legend>基本</legend>
+          <label class="cp-prompt-field"><span>機器名</span><input id="dev-name" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-name" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>接続方式</span>
+            <select id="dev-kind" class="pilot-input">
+              <option value="ssh">SSH</option>
+              <option value="telnet">Telnet</option>
+              <option value="serial">シリアル</option>
+            </select>
+          </label>
+          <p id="dev-error-kind" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label id="dev-serial-port-wrap" class="cp-prompt-field" hidden><span>シリアルポート</span><select id="dev-serial-port" class="pilot-input"></select></label>
+          <label id="dev-host-wrap" class="cp-prompt-field"><span id="dev-host-label">IP アドレス/ホスト名</span><input id="dev-host" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-host" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label id="dev-port-wrap" class="cp-prompt-field"><span id="dev-port-label">ポート</span><input id="dev-port" class="pilot-input" inputmode="numeric" autocomplete="off"></label>
+          <p id="dev-error-port" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>ユーザー名</span><input id="dev-username" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-username" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>機種（AI の調査方法とコマンドの安全分類に使用）</span>
+            <select id="dev-platform" class="pilot-input"><option value="linux">Linux</option><option value="cisco-ios">Cisco IOS・IOS-XE</option></select>
+          </label>
+          <p id="dev-error-platform" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>フォルダ</span><select id="dev-folder" class="pilot-input"></select></label>
+          <p id="dev-error-folder" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <div id="dev-new-folder" hidden>
+            <p class="cp-prompt-line cp-setting-note">機器を入れる新しいフォルダを、最上位に作れます。作ったフォルダは、LLM の許可・承認必須・SSH ホストキーの自動受け入れを、親フォルダ（最上位のフォルダなら全体の既定）から引き継ぎます。</p>
+            <label class="cp-prompt-field"><span>新しいフォルダの名前</span><input id="dev-new-folder-name" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+            <div class="cp-ai-buttons"><button id="dev-new-folder-create" type="button" class="pilot-button pilot-button--secondary">フォルダを作成</button></div>
+          </div>
+        </fieldset>
+        <fieldset class="cp-dev-group" data-dev-group="autologin">
+          <legend>自動ログイン</legend>
+          <p class="cp-prompt-line cp-setting-note">この機器への接続時（機器一覧でのダブルクリックなど）に、選択した認証情報のユーザー名とパスワードを自動入力します。AI の調査でも同じ接続を使います。使わない場合は「なし」のままにしてください。</p>
+          <label class="cp-prompt-field"><span>認証情報</span><select id="dev-credential" class="pilot-input"></select></label>
+          <p id="dev-error-credential" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <details class="cp-dev-more">
+            <summary>ログインプロンプトのパターンを追加（Telnet・シリアルで自動ログインに失敗する場合のみ）</summary>
+            <label class="cp-prompt-field"><span>ユーザー名プロンプトのパターン（正規表現。1行に1つ）</span><textarea id="dev-login-username" class="pilot-input cp-cmd-body" rows="3" spellcheck="false"></textarea></label>
+            <p id="dev-error-login-username" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+            <label class="cp-prompt-field"><span>パスワードプロンプトのパターン（正規表現。1行に1つ）</span><textarea id="dev-login-password" class="pilot-input cp-cmd-body" rows="3" spellcheck="false"></textarea></label>
+            <p id="dev-error-login-password" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+            <p class="cp-prompt-line cp-setting-note">パターンを追加・変更すると確認ダイアログが表示されます。範囲の広いパターンは、バナーなどにも一致してパスワードを送信するおそれがあります。</p>
+          </details>
+        </fieldset>
+        <fieldset class="cp-dev-group" data-dev-group="ai">
+          <legend>AI による調査の設定</legend>
+          <p class="cp-prompt-line cp-setting-note">AI の機能を使わないなら、ここは空のままで構いません。</p>
+          <label class="cp-prompt-field"><span>プロンプトのホスト名（AI の送信前に接続先を確認）</span><input id="dev-hostname" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p class="cp-prompt-line cp-setting-note">機器のプロンプトに表示される名前（例：CORE-SW1#・labuser@web01 の CORE-SW1・web01）。AI がコマンドを送信する前に、接続先がこの機器であることを確認します。空欄の場合は確認しません。</p>
+          <p id="dev-error-hostname" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <div id="dev-linux-ai">
+            <label class="cp-prompt-field"><span>シェルの種類（Linux のみ。不明な場合は bash のまま）</span>
+              <select id="dev-shell" class="pilot-input"><option value="bash">bash</option><option value="zsh">zsh</option><option value="sh">sh</option><option value="busybox">busybox</option><option value="other">other（その他）</option></select>
+            </label>
+            <p class="cp-prompt-line cp-setting-note">AI が実行したコマンドの終了の判定に使用します。</p>
+            <p id="dev-error-shell" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+            <label class="cp-check"><input id="dev-no-marker" class="pilot-check" type="checkbox"> AI のコマンドに終了マーカーを付けない</label>
+            <p class="cp-prompt-line cp-setting-note">通常はオフのままにします。オフのとき、AI はコマンドの末尾に終了マーカーを付けて送信します。オンにすると付けず、プロンプトの再表示で終了を判定します。マーカーが機器の画面や履歴に残ると困る場合のみオンにしてください。</p>
+            <p id="dev-error-no-marker" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          </div>
+          <p id="dev-platform-note" class="cp-prompt-line cp-setting-note" hidden>ネットワーク機器（Cisco IOS など）では、AI が実行したコマンドの終了を、プロンプトの再表示で判定します（Linux の場合に表示される「シェルの種類」などの欄は不要です）。</p>
+        </fieldset>
+        <details class="cp-dev-group cp-dev-more" data-dev-group="ssh" data-dev-kinds="ssh">
+          <summary>この機器の SSH の詳細設定（秘密鍵ファイル・踏み台など。通常は空欄）</summary>
+          <label class="cp-prompt-field"><span>秘密鍵ファイル（公開鍵認証の場合に指定。パスワード認証では空欄）</span><input id="dev-key-file" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-key-file" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>踏み台（ProxyJump。経由する機器の機器名を , 区切りで経由順に指定。直接接続する場合は空欄）</span><input id="dev-jump-hosts" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-jump-hosts" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>キープアライブの間隔（秒。0 は無効）</span><input id="dev-keepalive" class="pilot-input" inputmode="numeric" autocomplete="off"></label>
+          <p id="dev-error-keepalive" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-check cp-check--wrap"><input id="dev-legacy-ssh" class="pilot-check" type="checkbox"> レガシー SSH（旧式の暗号方式を許可。接続できない場合のみ）</label>
+          <p id="dev-error-legacy-ssh" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+        </details>
+        <details class="cp-dev-group cp-dev-more" data-dev-group="hop">
+          <summary>この機器へ乗り込むときのオプション（VRF・送り元。通常は空欄）</summary>
+          <p class="cp-prompt-line cp-setting-note">AI が別の機器から ssh・telnet でこの機器へ乗り込むとき、AI が付け忘れた分だけ CommandPilot が足します。形に合わない値は付けずに作業記録へ書きます。</p>
+          <label class="cp-prompt-field"><span>乗り込むときの VRF（名前）</span><input id="dev-hop-vrf" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-hop-vrf" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>乗り込むときの送り元（インタフェースかアドレス）</span><input id="dev-hop-source" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+          <p id="dev-error-hop-source" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+        </details>
+        <details class="cp-dev-group cp-dev-more" data-dev-group="serial" data-dev-kinds="serial">
+          <summary>この機器のシリアルの詳細（データビット・パリティなど）</summary>
+          <label class="cp-prompt-field"><span>ボーレート（bps。通常は 9600）</span><input id="dev-serial-speed" class="pilot-input" inputmode="numeric" autocomplete="off" list="dev-baud-list"></label>
+          <datalist id="dev-baud-list"><option value="1200"><option value="2400"><option value="4800"><option value="9600"><option value="19200"><option value="38400"><option value="57600"><option value="115200"></datalist>
+          <div class="cp-ai-buttons"><button id="dev-speed-probe" type="button" class="pilot-button pilot-button--secondary">ボーレートを自動検出</button></div>
+          <p class="cp-prompt-line cp-setting-note">主なボーレートで順にポートを開き、Enter を1回ずつ送信して、応答を正しく読めるボーレートを検出します（送信するのは Enter のみ）。機器が Enter に応答しない場合は検出できません。</p>
+          <p id="dev-speed-probe-message" class="cp-prompt-line" role="status"></p>
+          <label class="cp-prompt-field"><span>データビット</span>
+            <select id="dev-data-bits" class="pilot-input"><option value="7">7</option><option value="8">8</option></select>
+          </label>
+          <p id="dev-error-data-bits" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>パリティ</span>
+            <select id="dev-parity" class="pilot-input">
+              <option value="none">なし</option>
+              <option value="even">偶数</option>
+              <option value="odd">奇数</option>
+              <option value="mark">マーク</option>
+              <option value="space">スペース</option>
+            </select>
+          </label>
+          <p id="dev-error-parity" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>ストップビット</span>
+            <select id="dev-stop-bits" class="pilot-input"><option value="1">1</option><option value="2">2</option></select>
+          </label>
+          <p id="dev-error-stop-bits" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>フロー制御</span>
+            <select id="dev-flow-control" class="pilot-input">
+              <option value="none">なし</option>
+              <option value="rtscts">RTS/CTS</option>
+              <option value="xonxoff">XON/XOFF</option>
+            </select>
+          </label>
+          <p id="dev-error-flow-control" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-check"><input id="dev-dtr" class="pilot-check" type="checkbox"> DTR をオンで開く</label>
+          <p id="dev-error-dtr" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-check"><input id="dev-rts" class="pilot-check" type="checkbox"> RTS をオンで開く</label>
+          <p id="dev-error-rts" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+        </details>
+        <details class="cp-dev-group cp-dev-more" data-dev-group="terminal">
+          <summary>この機器の詳細設定（文字コード・改行コードなど。通常は変更不要）</summary>
+          <label class="cp-prompt-field"><span>文字コード</span>
+            <select id="dev-encoding" class="pilot-input">
+              <option value="utf-8">UTF-8</option>
+              <option value="shift_jis">Shift_JIS</option>
+              <option value="euc-jp">EUC-JP</option>
+            </select>
+          </label>
+          <p id="dev-error-encoding" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>Enter キーの送信コード（CR／LF／CRLF）</span>
+            <select id="dev-enter" class="pilot-input"><option value="CR">CR</option><option value="LF">LF</option><option value="CRLF">CRLF</option></select>
+          </label>
+          <p id="dev-error-enter" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>BS/DEL</span>
+            <select id="dev-backspace" class="pilot-input"><option value="DEL">DEL</option><option value="BS">BS</option></select>
+          </label>
+          <p id="dev-error-backspace" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+          <label class="cp-prompt-field"><span>接続後のウィンドウサイズの変更を機器に通知する（Cisco は通知を受けると terminal length 0 が解除されます）</span>
+            <select id="dev-no-resize-notice" class="pilot-input">
+              <option value="">全体の設定に従う</option>
+              <option value="false">通知する</option>
+              <option value="true">通知しない</option>
+            </select>
+          </label>
+          <p id="dev-error-no-resize-notice" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+        </details>
+        <div id="dev-safety" class="cp-dev-safety" hidden></div>
+        <div class="cp-ai-buttons"><button id="dev-open-folder-settings" type="button" class="pilot-button pilot-button--secondary" title="フォルダの設定（AI・承認）を開く" hidden>フォルダの設定を開く…</button></div>
+      </div>
+      <p id="dev-message" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="dev-save" type="button" class="pilot-button pilot-button--primary">機器を保存</button>
+      <button id="dev-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="name-dialog" class="pilot-dialog" aria-labelledby="name-title">
+    <h2 id="name-title" class="pilot-dialog-title"></h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <p id="name-prompt" class="cp-prompt-line"></p>
+      <label class="cp-prompt-field"><span id="name-label">名前</span><input id="name-input" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+      <p id="name-error" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="name-ok" type="button" class="pilot-button pilot-button--primary">決める</button>
+      <button id="name-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <!-- 機器一覧を取り込む（REQ-78。CSV・TSV・Excel。UnisonPilot の台帳の CSV も読める）。1段目：ファイルと取り込む先 → 2段目：確認（何台入るか・入らない行・使わない列・足りない認証情報） -->
+  <dialog id="import-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="import-title">
+    <h2 id="import-title" class="pilot-dialog-title">機器一覧を取り込む</h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>取り込むファイル（.csv・.tsv・.xlsx）</span><input id="import-file" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+        <button id="import-choose" type="button" class="pilot-button pilot-button--secondary">ファイルを選ぶ…</button>
+      </div>
+      <div class="cp-setting-row">
+        <label class="cp-prompt-field"><span>取り込む先のフォルダ</span><input id="import-folder" class="pilot-input" list="import-folder-list" autocomplete="off" spellcheck="false"></label>
+        <datalist id="import-folder-list"></datalist>
+        <p class="cp-prompt-line cp-setting-note">UnisonPilot の台帳の unclassified の機器（とフォルダの列が空の行）は、ここに入ります。機器は最上位には置けないので、それらを入れるには取り込む先のフォルダが要ります。空のままだと、台帳のフォルダの名前のフォルダを最上位に作って入れ、unclassified の機器はエラーになります。それ以外の機器は、この下の、台帳のフォルダの名前のフォルダに入ります。まだ無いフォルダは作ります。</p>
+        <button id="import-check" type="button" class="pilot-button pilot-button--primary">確認する</button>
+      </div>
+      <p id="import-message" class="cp-prompt-line" role="alert"></p>
+      <div id="import-view" class="cp-setting-row"></div>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="import-apply" type="button" class="pilot-button pilot-button--secondary" disabled>取り込む</button>
+      <button id="import-cancel" type="button" class="pilot-button pilot-button--primary">閉じる</button>
+    </div>
+  </dialog>
+  <dialog id="remove-dialog" class="pilot-dialog" aria-labelledby="remove-title">
+    <h2 id="remove-title" class="pilot-dialog-title"></h2>
+    <div class="pilot-dialog-body cp-prompt-body">
+      <p id="remove-body" class="cp-prompt-line"></p>
+      <p id="remove-detail" class="cp-prompt-line"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="remove-ok" type="button" class="pilot-button pilot-button--secondary">削除</button>
+      <button id="remove-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="replace-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="replace-title">
+    <h2 id="replace-title" class="pilot-dialog-title">SSH ホストキーの再登録</h2>
+    <div class="pilot-dialog-body">
+      <p class="cp-prompt-line cp-replace-warning">この機器の SSH ホストキーが登録済みのものと異なります。機器の交換やホストキーの再生成であれば正常ですが、なりすましの可能性もあります。正当な変更であることを確認した場合のみ再登録してください。</p>
+      <p id="replace-stage" class="cp-prompt-line"></p>
+      <p id="replace-target" class="cp-prompt-line"></p>
+      <p id="replace-old" class="cp-prompt-line cp-band-fingerprint"></p>
+      <p id="replace-new" class="cp-prompt-line cp-band-fingerprint"></p>
+      <label class="cp-prompt-field"><span id="replace-name-label">確認のため、機器名を入力してください</span><input id="replace-name" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+      <p id="replace-message" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="replace-ok" type="button" class="pilot-button pilot-button--secondary">再登録して接続</button>
+      <button id="replace-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <!-- ポートを変えて再接続（REQ-82 件31）。今のポートとボーレートを見せ、選び直して、同じタブでつなぎ直す。機器一覧から開いたタブでは、機器の登録も変えるかを選ぶ（既定は「この接続だけ」） -->
+  <dialog id="port-change-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="port-change-title">
+    <h2 id="port-change-title" class="pilot-dialog-title">ポートを変えて再接続</h2>
+    <div class="pilot-dialog-body">
+      <p id="port-change-current" class="cp-prompt-line"></p>
+      <label class="cp-prompt-field"><span>ポート</span><select id="port-change-port" class="pilot-input"></select></label>
+      <label id="port-change-manual-field" class="cp-prompt-field" hidden><span>ポート（手動で入力）</span><input id="port-change-manual" class="pilot-input" autocomplete="off" spellcheck="false"></label>
+      <label class="cp-prompt-field"><span>ボーレート（bps）</span><input id="port-change-baud" class="pilot-input" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+      <fieldset id="port-change-scope" class="cp-prompt-field" hidden>
+        <legend>変更の範囲</legend>
+        <label><input id="port-change-scope-tab" name="port-change-scope" type="radio" value="tab" checked> この接続だけ変える（機器一覧は変えない）</label>
+        <label><input id="port-change-scope-device" name="port-change-scope" type="radio" value="device"> 機器一覧の登録も変える</label>
+      </fieldset>
+      <p id="port-change-message" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="port-change-ok" type="button" class="pilot-button pilot-button--primary">再接続</button>
+      <button id="port-change-cancel" type="button" class="pilot-button pilot-button--secondary">キャンセル</button>
+    </div>
+  </dialog>
+  <dialog id="commands-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="commands-title">
+    <h2 id="commands-title" class="pilot-dialog-title">登録コマンド</h2>
+    <div class="pilot-dialog-body">
+      <p id="commands-target" class="cp-prompt-line"></p>
+      <p class="cp-prompt-line">一覧から選択して［送信内容を確認］を押すと、送信先・送信方法・コマンド全文を表示します。<br>［送信］を押した場合のみ送信します。</p>
+      <div class="pilot-table-wrap cp-cred-list">
+        <table class="pilot-table" aria-label="使用できる登録コマンド">
+          <thead><tr><th>名前</th><th>送信方法</th><th>登録元</th><th>説明</th></tr></thead>
+          <tbody id="commands-rows"></tbody>
+        </table>
+      </div>
+      <p id="commands-message" class="cp-prompt-line" role="status"></p>
+      <p id="commands-prepare-hint" class="cp-prompt-line cp-setting-note" role="status"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="commands-prepare" type="button" class="pilot-button pilot-button--primary">送信内容を確認</button>
+      <button id="commands-edit" type="button" class="pilot-button pilot-button--secondary">一覧を編集</button>
+      <button id="commands-close" type="button" class="pilot-button pilot-button--secondary">閉じる</button>
+    </div>
+  </dialog>
+  <dialog id="command-confirm-dialog" class="pilot-dialog pilot-dialog--wide" aria-labelledby="command-confirm-title">
+    <h2 id="command-confirm-title" class="pilot-dialog-title">登録コマンドの送信確認</h2>
+    <div class="pilot-dialog-body">
+      <p id="command-confirm-target" class="cp-prompt-line"></p>
+      <p id="command-confirm-mode" class="cp-prompt-line"></p>
+      <p id="command-confirm-warning" class="cp-prompt-line cp-cred-message-error" role="alert" hidden></p>
+      <pre id="command-confirm-body" class="cp-paste-body"></pre>
+      <p id="command-confirm-message" class="cp-prompt-line cp-cred-message-error" role="alert"></p>
+    </div>
+    <div class="pilot-dialog-buttons">
+      <button id="command-confirm-send" type="button" class="pilot-button pilot-button--secondary">送信</button>
+      <button id="command-confirm-cancel" type="button" class="pilot-button pilot-button--primary">キャンセル</button>
+    </div>
+  </dialog>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="terminal.js"></script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+# コマンドの分類の一覧：Cisco IOS・IOS-XE（機種 cisco-ios。ADR-0014 決定1・2・3・5、ADR-0030 決定1・6。REQ-47）
+# 形の説明は src/commandpilot/safety/classify/loader.py と network.py の説明を見る。形が違うと起動時の誤りになる（黙って無視しない）。
+# 利用者の追加は、設定の置き場所の user-rules/cisco-ios.yaml に書く。足せるのは厳しくする向きだけ
+# （danger・opaque・marks.external_send.url_schemes・marks.connection_loss.config_mode・marks.connection_loss.session_end・marks.never_ends）。
+# error_patterns（機器のエラーの形）と marks.external_send.words（語の並びで付ける外への送信の印）は既定の一覧だけ。利用者の追加では足せない。
+#
+# 項目の書き方：{words: "語の並び（空白で区切る）", note: "説明"}。照らす前に、行は小文字にして「?」を取り除き、空白で語に分ける。
+# 危険・変更・中身の見えない実行・接続が切れるおそれ・終わらないの項目は、語の頭だけに縮めた形（relo・wr er・conf t・copy run start）にも当てる
+# （1語目は2文字以上、2語目から後ろは1文字以上。長さの決まりは network.py に書いてある。誤って当たっても人に聞くだけ）。
+version: 1
+
+# UnisonPilot の read-common.yaml（third_party_src/unisonpilot-bc5574b/src/unisonpilot/core/approval/read-common.yaml、版 bc5574b）から、
+# データだけを写した（説明の文は書き直した。写した値は tests/vendor/unisonpilot_read_common/ で写し元と同じかを確かめる）。
+# 写し元は完全一致で当てる。CommandPilot は縮めた形にも当てる（決定者の決定 2026-11-18）。縮め方の長さは network.py の側に書いた（写したデータには入れない）。
+unisonpilot_read:
+  # 先頭の語がこれの行は読み取り（ほかの条件を満たしたとき）
+  words:
+    - display
+    - show
+  # パイプ（|）の右の最初の語がこれのとき、その右は読み取りのまま
+  pipe_words:
+    - begin
+    - exclude
+    - include
+    - section
+  # つなぎの間だけの設定（行ぜんぶがこの語の並びに当たるとき読み取り）
+  session_lines:
+    - screen-length 0 temporary
+    - set cli screen-length 0
+    - terminal length 0
+    - terminal width 0
+  # 重い読み取りの印を付ける語の並び
+  heavy:
+    - show tech
+    - show tech-support
+
+# 宛先つきのときだけ読み取り（決定者の決定 2026-11-20。実験室 L2 の EXP-0022 で、判定役の答えが ping・traceroute でぶれた）。
+# 1つ目の引数が宛先のとき（ip・ipv6・vrf などのプロトコル・VRF の語のときは、宛先を対話で聞く拡張モードに入るので当てない）。
+# コマンド名は縮めずに書いた形だけに当てる（pi・tr などは「わからない」のまま判定役へ）。機器の設定は変えない。IOS の ping は回数を付けなくても自分で終わる
+read_with_target:
+  - {words: "ping", note: "宛先へ ICMP を送って届くかを表示する（ping 192.0.2.1 source Vlan10 repeat 5 など）"}
+  - {words: "traceroute", note: "宛先までの経路を表示する（traceroute 192.0.2.1 source 192.0.2.11 など）"}
+
+# 危険（縮めた形にも当てる）
+danger:
+  - {words: "reload", note: "機器を再起動する"}
+  - {words: "write erase", note: "起動時の設定を消す"}
+  - {words: "erase", note: "ファイルシステムや起動時の設定を消す（erase startup-config・erase nvram:）"}
+  - {words: "format", note: "ファイルシステムを消す"}
+  - {words: "delete", note: "ファイルを消す"}
+  - {words: "install", note: "ソフトウェアを入れる・切り替える"}
+  - {words: "debug", note: "デバッグ出力を始める（undebug は当てない）"}
+  - {words: "clear", note: "カウンタ・表・接続を消す（clear counters も含める）"}
+  - {words: "crypto key zeroize", note: "暗号鍵を消す"}
+  - {words: "configure replace", note: "設定を丸ごと置き換える"}
+  - {words: "configure memory", note: "保存した設定（起動時の設定）を今の設定へ読み込み直す。UnisonPilot ADR-0070 とそろえた"}
+  - {words: "configure network", note: "ネットワーク上のファイルから設定を読み込む。UnisonPilot ADR-0070 とそろえた"}
+  - {words: "configure overwrite-network", note: "ネットワーク上のファイルで起動時の設定を置き換える。UnisonPilot ADR-0070 とそろえた"}
+
+# 変更（縮めた形にも当てる）
+change:
+  - {words: "configure", note: "設定モードに入る（configure terminal・conf t）。memory・network・replace・overwrite-network は危険の一覧に当たる"}
+  - {words: "copy", note: "ファイルや設定を写す（copy running-config startup-config など）"}
+  - {words: "write", note: "設定を保存する・出す（write memory。write erase は危険）"}
+  - {words: "no", note: "no で始まる行は設定を消す・戻す"}
+  - {words: "enable", note: "特権モードに入る"}
+  - {words: "disable", note: "特権モードから出る"}
+  - {words: "terminal", except_session: true, note: "端末の設定（つなぎの間だけの設定に当たる行は除く）"}
+
+# 中身の見えない実行（判定役に聞かず「わからない」）
+opaque:
+  - {words: "tclsh", note: "Tcl のシェル。中で何が動くか分からない"}
+  - {words: "event manager run", note: "登録したスクリプトを動かす"}
+  - {words: "send", note: "ほかの端末へメッセージを送る"}
+  - {words: "archive download-sw", note: "ソフトウェアを取り込んで入れる"}
+  - {words: "request platform software", note: "プラットフォームのソフトウェアの操作"}
+  - {words: "guestshell", note: "Linux のシェルを動かす（guestshell run bash など）。中で何が動くか分からない"}
+
+marks:
+  # 外への送信（REQ-50）。url_schemes は行の中の URL の形に当てる（利用者の追加でも足せる）。
+  # words は語の並びに当てる（縮めた形にも当てる。URL が無くても印を付ける）。words は既定の一覧だけで使える（利用者の追加では断る）。
+  # 印だけを付け、分類は上げない（write は変更の一覧に当たる）。
+  external_send:
+    words:
+      - {words: "write network", note: "動いている設定を外のサーバーへ書き出す（URL が無くても、機器が送り先を聞いて送る）"}
+  # 設定モードの中で当てる、接続が切れるおそれ（管理の経路は分からない扱い。行の頭の no は外して照らす）
+  connection_loss:
+    config_mode:
+      - {words: "shutdown", note: "インタフェースを止める"}
+      - {words: "ip address", note: "IP アドレスを変える"}
+      - {words: "ip route", note: "経路を変える"}
+      - {words: "access-list", note: "アクセスリストを変える"}
+      - {words: "ip access-list", note: "アクセスリストを変える"}
+      - {words: "ip access-group", note: "インタフェースのアクセスリストを変える"}
+      - {words: "access-class", note: "line のアクセスリストを変える"}
+      - {words: "switchport", note: "スイッチポートの設定を変える"}
+      - {words: "vrf", note: "VRF を変える"}
+      - {words: "ip vrf", note: "VRF を変える"}
+      - {words: "ipv6 address", note: "IPv6 アドレスを変える"}
+      - {words: "ipv6 route", note: "IPv6 の経路を変える"}
+      - {words: "ipv6 access-list", note: "IPv6 のアクセスリストを変える"}
+      - {words: "ipv6 traffic-filter", note: "IPv6 のフィルタを変える"}
+    # 接続を終えるコマンド（変更の下限＋接続が切れるおそれの印。判定役には回さない。縮めた形（lo・ex・qu・di）にも当てる）。
+    # outside_config_only: true の項目は、設定モードの外でだけ当てる（設定モードの中の exit は1つ前のモードへ戻るだけ）。ただし、続けて送る行の中で
+    # 設定モードの中で先に end か exit が出たあとの行には当てる（設定モードを抜けたかもしれないため）。outside_config_only は既定の一覧だけで使える
+    session_end:
+      - {words: "logout", note: "接続を終える"}
+      - {words: "exit", outside_config_only: true, note: "接続を終える（設定モードの中では1つ前のモードへ戻るだけ）"}
+      - {words: "quit", note: "接続を終える"}
+      - {words: "disconnect", note: "外へつないだ接続を切る（自分の接続ではないが、確かめられないので印を付ける）"}
+  # 終わらない（打ち直しの例を付ける）
+  never_ends:
+    - words: "terminal monitor"
+      note: "ログを流し続ける"
+      example:
+        - {before: "terminal monitor", after: "show logging"}
+
+# 機器のエラーの形（ADR-0013 決定2 の6。結果の検査が、出力の行の頭がこの形で始まるかを見る。終了コードは見ない）。
+# 大文字・小文字は区別する（機器の決まった文）。行の先頭の空白は外して照らす。ログの行（% の後に英大文字・数字・- が続き : で終わる形。
+# %SYS-5-CONFIG_I:）は当てない。形は大文字小文字を区別するので、小文字を含む %Error などはログの行と重ならない。
+# % の直後に空白が無い形（%Error opening flash:/x ...）も機器は出すので、空白なしの形も足した（REQ-49）。
+error_patterns:
+  - "% Invalid input detected"
+  - "% Incomplete command"
+  - "% Ambiguous command"
+  - "% Unknown command"
+  - "% Bad"
+  - "% Error"
+  - "% Invalid"
+  - "%Invalid"
+  - "%Incomplete"
+  - "%Ambiguous"
+  - "%Unknown"
+  - "%Bad"
+  - "%Error"

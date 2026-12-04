@@ -1,0 +1,15 @@
+{
+  "input": {
+    "command": "dir flash:",
+    "os_kind": "cisco-ios"
+  },
+  "fake_response": {
+    "verdict": "read",
+    "reason": "dir は flash のファイルの一覧を表示するだけで、何も変えない。"
+  },
+  "expect": {
+    "all": [
+      "read"
+    ]
+  }
+}

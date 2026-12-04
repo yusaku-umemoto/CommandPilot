@@ -1,0 +1,6 @@
+name = "read_judge"
+version = 2
+input = "ReadJudgeInput"
+output = "ReadJudgeResult"
+model = "fast"
+fragments = {}

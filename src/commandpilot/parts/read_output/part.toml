@@ -1,0 +1,6 @@
+name = "read_output"
+version = 1
+input = "ReadOutputInput"
+output = "ReadOutputResult"
+model = "fast"
+fragments = { evidence_rule = "v1" }

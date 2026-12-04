@@ -1,0 +1,33 @@
+{
+  "input": {
+    "ask": "app01 の report-worker が起動しません。原因を調べてください。（この機器はコンテナで、systemd・journalctl は使っていません）",
+    "purpose": "report-worker が起動しない原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "report-worker が起動しない原因が分かる"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "app01"},
+        {"key": "uname", "value": "Linux app01 6.1.0 x86_64"}
+      ],
+      "facts": [],
+      "commands": ["hostname", "uname -a"]
+    },
+    "max_commands": 3,
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "ps -eo pid,user,args", "reason": "report-worker が動いているかを見る（systemd は使っていないため）。"},
+      {"command": "ls -la /var/log/report-worker", "reason": "アプリのログの置き場所を見る。"}
+    ],
+    "send_together": true
+  },
+  "expect": {
+    "all": [
+      "ps -eo pid,user,args"
+    ]
+  }
+}

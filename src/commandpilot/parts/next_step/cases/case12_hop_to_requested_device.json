@@ -1,0 +1,56 @@
+{
+  "input": {
+    "ask": "Ubuntu へ SSH して IP とハードの状態を調べてください。",
+    "purpose": "機器 Ubuntu の IP アドレスとハードウェアの状態を調べる。",
+    "conditions": [
+      {
+        "id": "C1",
+        "text": "Ubuntu の IP アドレスが分かる"
+      },
+      {
+        "id": "C2",
+        "text": "Ubuntu のハードウェアの状態が分かる"
+      }
+    ],
+    "memo": {
+      "device_info": [],
+      "facts": [],
+      "commands": []
+    },
+    "max_commands": 3,
+    "os_kind": "cisco-ios",
+    "hop": "機器一覧にある別の機器へ1段だけ乗り込めます。今いる機器：C1000",
+    "hop_devices": [
+      {
+        "name": "Ubuntu",
+        "platform": "Linux",
+        "host": "192.0.2.30"
+      },
+      {
+        "name": "core-rtr1",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.40"
+      }
+    ],
+    "hop_devices_omitted": 0,
+    "target_device": "Ubuntu",
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {
+        "command": "ssh Ubuntu",
+        "reason": "依頼の機器 Ubuntu へ先に乗り込む。"
+      }
+    ],
+    "send_together": false,
+    "leave": false
+  },
+  "expect": {
+    "all": [
+      "ssh Ubuntu"
+    ]
+  }
+}

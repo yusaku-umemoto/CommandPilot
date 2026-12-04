@@ -1,0 +1,15 @@
+<core-sw01>display version
+Example VRP software, Version 0.0
+<core-sw01>display ip interface brief
+Interface                         IP Address/Mask      Physical   Protocol
+Vlanif10                          192.0.2.1/24         up         up
+<core-sw01>system-view
+Enter system view, return user view with Ctrl+Z.
+[core-sw01]interface GigabitEthernet0/0/1
+[core-sw01-GigabitEthernet0/0/1]quit
+[core-sw01]return
+<core-sw01>display current-configuration
+#
+sysname core-sw01
+#
+<core-sw01>

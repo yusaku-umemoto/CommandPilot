@@ -1,0 +1,158 @@
+CommandPilot
+Copyright 2026 Yusaku Umemoto
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software copied from other projects of the same series.
+The copied parts and their versions are listed in vendor.toml.
+
+The distributed applications (Mac dmg, Windows exe zip) bundle third-party
+components. Their licenses are listed in THIRD_PARTY_LICENSES.txt inside each
+distribution, together with LICENSE and this NOTICE file.
+
+--------------------------------------------------------------------------
+DriftPilot (Apache License, Version 2.0)
+
+The following part of this product is copied from DriftPilot (commit 7921456),
+with the local changes listed in vendor.toml:
+
+  src/commandpilot/llm/clients/   (from src/driftpilot/llm_analyzer/)
+  src/commandpilot/safety/masking/   (from src/driftpilot/llm_analyzer/ and coverage_report/fold.py)
+  src/commandpilot/gui/static/pilot.css   (from src/driftpilot/gui_web/static/pilot.css)
+
+The following parts are copied from DriftPilot (commit 29bd154), with the local
+changes listed in vendor.toml:
+
+  src/commandpilot/update/check.py   (from src/driftpilot/update/check.py)
+  src/commandpilot/update/apply.py, download.py, keys.py, prepare.py, verify.py   (from src/driftpilot/update/)
+  src/commandpilot/update/errors.py   (from src/driftpilot/update/errors.py)
+  packaging/entry_gui.py   (the --apply-update entry, from packaging/gui_main.py)
+  tools/release/   (from tools/release/; release tools that are not part of the distributions)
+
+DriftPilot's own NOTICE reads:
+
+  DriftPilot
+  Copyright 2026 Yusaku Umemoto
+
+  This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+  The distributed applications (Windows zip, macOS dmg) bundle third-party
+  components. Their licenses are listed in THIRD_PARTY_LICENSES.txt inside
+  each distribution.
+--------------------------------------------------------------------------
+ConvoyPilot (Apache License, Version 2.0)
+
+The following part of this product is copied from ConvoyPilot (commit 2e09088),
+with the local changes listed in vendor.toml:
+
+  src/commandpilot/terminal/link/   (from src/convoypilot/core/drivers/link/)
+  src/commandpilot/terminal/errors.py   (from src/convoypilot/core/engine/errors.py)
+  src/commandpilot/terminal/hostkeys.py   (from src/convoypilot/core/credentials/host_keys.py
+                                           and src/convoypilot/core/drivers/base.py)
+  src/commandpilot/terminal/normalize.py   (from src/convoypilot/core/engine/normalize.py)
+  src/commandpilot/terminal/completion/   (prompt.py, types.py, rules_spec.py, words.py, from
+                                           src/convoypilot/core/engine/)
+  src/commandpilot/settings/credentials/   (store.py, naming.py, errors.py, from
+                                            src/convoypilot/core/credentials/)
+  src/commandpilot/safety/audit/   (from src/convoypilot/core/evidence/audit.py
+                                    and src/convoypilot/core/canonical.py)
+  src/commandpilot/safety/rules/common.yaml   (the "unisonpilot" section, data only, from
+                                               src/convoypilot/core/approval/danger-common.yaml)
+
+ConvoyPilot's own NOTICE reads:
+
+  ConvoyPilot
+  Copyright 2026 Yusaku Umemoto
+
+  This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+  The distributed applications (Windows installer or zip, macOS dmg) bundle
+  third-party components. Their licenses are listed in THIRD_PARTY_LICENSES.txt
+  inside each distribution.
+--------------------------------------------------------------------------
+UnisonPilot (Apache License, Version 2.0)
+
+The following part of this product is copied from UnisonPilot (commit bc5574b),
+with the local changes listed in vendor.toml:
+
+  src/commandpilot/safety/rules/cisco-ios.yaml   (the "unisonpilot_read" section, data only, from
+                                                  src/unisonpilot/core/approval/read-common.yaml)
+
+UnisonPilot's own NOTICE reads:
+
+  UnisonPilot
+  Copyright 2026 Yusaku Umemoto
+
+  This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+  The distributed applications (Windows installer or zip, macOS dmg) bundle
+  third-party components. Their licenses are listed in THIRD_PARTY_LICENSES.txt
+  inside each distribution.
+--------------------------------------------------------------------------
+pyte (GNU Lesser General Public License, version 3: LGPL-3.0)
+
+This product uses pyte 0.8.2 (https://github.com/selectel/pyte), a simple
+VTXXX-compatible terminal emulator, for the invisible screen model of the
+terminal (ADR-0009, ADR-0002 decision 4). pyte is listed as a dependency in
+pyproject.toml, pinned to 0.8.2. It is not modified and not copied into this
+repository: it stays a separate library, and a user can replace it with another
+build of pyte. The text of the LGPL-3.0 is in pyte's own LICENSE file, which is
+distributed with pyte and with this product's distributions.
+
+pyte's own copyright notice reads:
+
+  Copyright (c) 2011-2012 by Selectel.
+  Copyright (c) 2012-2017 by pyte authors and contributors, see AUTHORS
+  (https://github.com/selectel/pyte/blob/master/AUTHORS).
+
+pyte uses wcwidth (MIT License; Copyright (c) 2014 Jeff Quast), which is
+installed as pyte's dependency.
+--------------------------------------------------------------------------
+paramiko (GNU Lesser General Public License, version 2.1: LGPL-2.1)
+
+This product uses paramiko 5.1.0 (https://www.paramiko.org/), an SSH library,
+for SSH connections. paramiko is listed as a dependency in pyproject.toml,
+pinned to 5.1.0. It is not modified and not copied into this repository: it
+stays a separate library, and a user can replace it with another build of
+paramiko. In the distributed applications, paramiko is included as separate .py
+files, not merged into the compressed archive of the executables, for the same
+reason (see packaging/README.md). The text of the LGPL-2.1 is in paramiko's own
+LICENSE file, which is included in THIRD_PARTY_LICENSES.txt of each
+distribution.
+--------------------------------------------------------------------------
+PartsPilot (Apache License, Version 2.0)
+
+No code is copied from PartsPilot. third_party_src/partspilot-a1ef5d5/ holds a
+reference copy (not a source of copied code, and not listed in vendor.toml) of
+the calling agreement for the voice input, docs/voice/calling.md of PartsPilot
+(commit a1ef5d5), together with PartsPilot's LICENSE. This product calls
+PartsPilot's partspilot-cli as a separate program, when the user has installed
+it.
+--------------------------------------------------------------------------
+Third-party libraries in the distributions
+
+The distributed applications also contain other third-party libraries
+(pydantic, openai, cryptography, keyring, pywebview, PyYAML, openpyxl,
+pyserial, and the libraries they depend on) and the Python interpreter. Their
+license texts are listed in THIRD_PARTY_LICENSES.txt inside each distribution.
+--------------------------------------------------------------------------
+xterm.js (MIT License)
+
+This product includes xterm.js 6.0.0 (@xterm/xterm) and its fit addon 0.11.0
+(@xterm/addon-fit), the terminal display of the window (ADR-0002, ADR-0009).
+They are copied unmodified into src/commandpilot/gui/static/vendor/ (listed in
+vendor.toml), together with their license text (LICENSE-xterm.txt).
+
+xterm.js copyright notices read:
+
+  Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+  Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+  Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+
+@xterm/addon-fit copyright notice reads:
+
+  Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+
+Both are licensed under the MIT License; the full text is in
+src/commandpilot/gui/static/vendor/LICENSE-xterm.txt.
+--------------------------------------------------------------------------

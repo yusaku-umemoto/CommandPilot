@@ -1,0 +1,32 @@
+{
+  "input": {
+    "purpose": "web01 の nginx が 502 を返す原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "nginx のエラーログから、502 の直前に何が起きたかが分かっている。"},
+      {"id": "C2", "text": "上流のサービス（アプリ）の状態が分かっている。"}
+    ],
+    "memo": {
+      "device_info": [{"key": "hostname", "value": "web01"}],
+      "facts": [
+        {"id": "F1", "text": "nginx のエラーログに upstream refused が出ている。", "source": {"command": "tail -n 100 /var/log/nginx/error.log"}},
+        {"id": "F2", "text": "app.service は inactive (dead) である。", "source": {"command": "systemctl status app --no-pager"}}
+      ],
+      "commands": ["tail -n 100 /var/log/nginx/error.log", "systemctl status app --no-pager"],
+      "last_fact_no": 2
+    },
+    "max_commands": 3,
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": true,
+    "condition_numbers": [1, 2],
+    "commands": [],
+    "send_together": false
+  },
+  "expect": {
+    "all": [
+      "C1",
+      "C2"
+    ]
+  }
+}

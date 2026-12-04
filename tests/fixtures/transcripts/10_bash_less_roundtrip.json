@@ -1,0 +1,19 @@
+{
+ "name": "bash_less_roundtrip",
+ "shell": "bash",
+ "description": "bash で less を開いて代替画面に入り、q で出てプロンプトに戻る。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ ",
+  "less notes.txt",
+  "\r\n\u001b[?2004l\r",
+  "\u001b[?1049h\u001b[22;0;0t\u001b[1;24r\u001b(B\u001b[m\u001b[4l\u001b[?7h\u001b[H\u001b[2J",
+  "line one of the file\r\nline two of the file\r\nline three of the file\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n~\r\n\u001b[7m(END)\u001b[27m\u001b[K",
+  "\r\u001b[K\u001b[?1049l\u001b[23;0;0t",
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ "
+ ],
+ "command_sent_at": 1,
+ "command": "less notes.txt",
+ "answer": {"prompt_line": "user@web01:~$", "echo_text": "less notes.txt", "fullscreen": false}
+}

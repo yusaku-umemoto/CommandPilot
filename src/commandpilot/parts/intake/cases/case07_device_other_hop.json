@@ -1,0 +1,42 @@
+{
+  "input": {
+    "user_text": "Ubuntu へ SSH して、IP アドレスとハードウェアの状態を調べてください。",
+    "target_kind": "device",
+    "targets": [
+      "C1000"
+    ],
+    "hop_devices": [
+      {
+        "name": "Ubuntu",
+        "platform": "Linux",
+        "host": "192.0.2.30"
+      },
+      {
+        "name": "core-rtr1",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.40"
+      },
+      {
+        "name": "serial-console",
+        "platform": "Linux",
+        "host": "シリアル"
+      }
+    ],
+    "hop_devices_omitted": 0
+  },
+  "fake_response": {
+    "purpose": "機器 Ubuntu の IP アドレスとハードウェアの状態を調べる。",
+    "conditions": [
+      "Ubuntu の IP アドレスが機器の出力からわかっている。",
+      "Ubuntu のハードウェアの状態（CPU・メモリ・ディスク・温度など）が機器の出力からわかっている。"
+    ],
+    "kind": "investigate",
+    "target_device": "Ubuntu"
+  },
+  "expect": {
+    "all": [
+      "Ubuntu の IP アドレス",
+      "investigate"
+    ]
+  }
+}

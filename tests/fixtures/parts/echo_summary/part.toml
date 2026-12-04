@@ -1,0 +1,6 @@
+name = "echo_summary"
+version = 1
+input = "EchoInput"
+output = "EchoOutput"
+model = "fast"
+fragments = { sample_rule = "v1" }

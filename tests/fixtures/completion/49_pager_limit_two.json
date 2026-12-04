@@ -1,0 +1,69 @@
+{
+ "name": "pager_limit_two",
+ "category": "pager_limit",
+ "shell": "ios",
+ "description": "ページ数の上限を2にする。2ページ目で Space の代わりに q を返し「途中で切った」。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "core-sw01#",
+  "show running-config",
+  "\r\nline a1\r\n --More-- ",
+  "\b\b\b\b\b\b\b\b\b\b          \b\b\b\b\b\b\b\b\b\bline b1\r\n --More-- ",
+  "\b\b\b\b\b\b\b\b\b\b          \b\b\b\b\b\b\b\b\b\bcore-sw01#"
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  1.2,
+  1.2
+ ],
+ "final_wait": 0.0,
+ "command": "show running-config",
+ "sent": "show running-config",
+ "marker_id": null,
+ "setup": {
+  "link": "ssh",
+  "use_marker": false,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": 2,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "finished",
+  "exit_code": null,
+  "decided_by": "prompt",
+  "waiting": null,
+  "answers": [
+   " ",
+   "q"
+  ],
+  "state_base": "core-sw01",
+  "pages": {
+   "pages": 2,
+   "spaces": 1,
+   "quits": 1,
+   "truncated": true
+  },
+  "output_contains": [
+   "line a1",
+   "line b1"
+  ],
+  "output_excludes": [
+   "More"
+  ],
+  "earlier": [
+   "pager",
+   "pager"
+  ],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

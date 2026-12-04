@@ -1,0 +1,39 @@
+{
+  "input": {
+    "purpose": "web01 の IP アドレスを調べる。",
+    "conditions": [
+      {"id": "C1", "text": "web01 に設定されている IP アドレスがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"}
+      ],
+      "facts": [
+        {
+          "id": "F1",
+          "text": "eth0 の IP アドレスは 192.0.2.50/24 で、状態は UP。",
+          "source": {"command": "ip -brief addr"}
+        }
+      ],
+      "commands": [
+        "ip -brief addr"
+      ],
+      "last_fact_no": 1
+    }
+  },
+  "fake_response": {
+    "conclusion": "web01 の IP アドレスは `192.0.2.50/24`（eth0）です。",
+    "fact_numbers": [1],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [1], "value": "192.0.2.50/24（eth0）"}
+    ],
+    "unknowns": [],
+    "next_steps": []
+  },
+  "expect": {
+    "all": [
+      "F1",
+      "192.0.2.50/24"
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+ "name": "vi_fullscreen",
+ "category": "fullscreen",
+ "shell": "bash",
+ "description": "vi。代替画面に入って止まる。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ ",
+  "vi /etc/hosts ; printf '\\033]7701;commandpilot-end;5e6f7082;%d\\007' $?",
+  "\r\n",
+  "\u001b[?1049h\u001b[?1h\u001b=",
+  "\u001b[1;1H192.0.2.1 web01\r\n~\r\n~\r\n\"/etc/hosts\" 1L, 15B"
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  0.05,
+  0.1
+ ],
+ "final_wait": 1.5,
+ "command": "vi /etc/hosts",
+ "sent": "vi /etc/hosts ; printf '\\033]7701;commandpilot-end;5e6f7082;%d\\007' $?",
+ "marker_id": "5e6f7082",
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "waiting",
+  "exit_code": null,
+  "decided_by": null,
+  "waiting": "fullscreen",
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

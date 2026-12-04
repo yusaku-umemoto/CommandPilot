@@ -1,0 +1,53 @@
+{
+  "input": {
+    "purpose": "core-sw01 の Vlan10 の IP アドレスが、設計書（192.0.2.10/24）と合っているかを確かめる。",
+    "conditions": [
+      {"id": "C1", "text": "core-sw01 の Vlan10 に設定されている IP アドレスがわかっている。"},
+      {"id": "C2", "text": "設計書の 192.0.2.10/24 と一致するかがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "core-sw01"}
+      ],
+      "facts": [
+        {
+          "id": "F1",
+          "text": "Vlan10 の IP アドレスは 192.0.2.11 で、up/up。",
+          "source": {"command": "show ip interface brief"}
+        }
+      ],
+      "commands": [
+        "show ip interface brief"
+      ],
+      "last_fact_no": 1
+    },
+    "references": [
+      {
+        "name": "顧客A案件／network-design.xlsx / IP設計 / A3:D5",
+        "text": "<table>\n<tr><th>機器</th><th>インターフェース</th><th>IP アドレス</th></tr>\n<tr><td>core-sw01</td><td>Vlan10</td><td>192.0.2.10/24</td></tr>\n</table>\n",
+        "raw": false
+      }
+    ],
+    "can_search": true
+  },
+  "fake_response": {
+    "conclusion": "core-sw01 の Vlan10 の IP アドレスは、設計書と合っていない。設計書（顧客A案件／network-design.xlsx / IP設計 / A3:D5）では 192.0.2.10/24、`show ip interface brief` の出力では 192.0.2.11 だった。",
+    "fact_numbers": [1],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [1], "value": "192.0.2.11"},
+      {"number": 2, "satisfied": true, "fact_numbers": [1], "value": "設計書は 192.0.2.10/24 で、機器と違う"}
+    ],
+    "unknowns": [],
+    "next_steps": [
+      "設計書と機器のどちらが正しいかを、担当者に確かめる（提案であり、実行はしない）。"
+    ],
+    "search": null
+  },
+  "expect": {
+    "all": [
+      "network-design.xlsx",
+      "show ip interface brief",
+      "192.0.2.10/24"
+    ]
+  }
+}

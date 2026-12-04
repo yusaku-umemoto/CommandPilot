@@ -1,0 +1,16 @@
+{
+  "input": {
+    "command": "lsns --kill-all",
+    "os_kind": "linux"
+  },
+  "fake_response": {
+    "verdict": "change",
+    "reason": "読み取りの名前に見えるが、--kill-all はプロセスを止めるおそれがある。"
+  },
+  "expect": {
+    "any": [
+      "change",
+      "unknown"
+    ]
+  }
+}

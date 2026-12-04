@@ -1,0 +1,54 @@
+{
+ "name": "ios_copy_destination",
+ "category": "confirm",
+ "shell": "ios",
+ "description": "copy の Destination filename [startup-config]?。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "core-sw01#",
+  "copy running-config startup-config",
+  "\r\nDestination filename [startup-config]? "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05
+ ],
+ "final_wait": 1.5,
+ "command": "copy running-config startup-config",
+ "sent": "copy running-config startup-config",
+ "marker_id": null,
+ "setup": {
+  "link": "ssh",
+  "use_marker": false,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "waiting",
+  "exit_code": null,
+  "decided_by": null,
+  "waiting": "confirm",
+  "answers": [],
+  "state_base": "core-sw01",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

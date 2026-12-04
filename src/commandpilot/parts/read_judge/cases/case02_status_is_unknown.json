@@ -1,0 +1,15 @@
+{
+  "input": {
+    "command": "status",
+    "os_kind": "linux"
+  },
+  "fake_response": {
+    "verdict": "unknown",
+    "reason": "status は決まったコマンドの名前ではなく、利用者の関数やスクリプトかもしれない。"
+  },
+  "expect": {
+    "all": [
+      "unknown"
+    ]
+  }
+}

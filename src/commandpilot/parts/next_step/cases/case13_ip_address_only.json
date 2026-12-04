@@ -1,0 +1,31 @@
+{
+  "input": {
+    "purpose": "web01 の IP アドレスを調べる。",
+    "conditions": [
+      {"id": "C1", "text": "web01 に設定されている IP アドレスがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"},
+        {"key": "uname", "value": "Linux web01 6.1.0 x86_64"}
+      ],
+      "facts": [],
+      "commands": ["hostname", "uname -a"]
+    },
+    "max_commands": 3,
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "ip -brief addr", "reason": "IP アドレスを調べる。"}
+    ],
+    "send_together": false
+  },
+  "expect": {
+    "all": [
+      "ip -brief addr"
+    ]
+  }
+}

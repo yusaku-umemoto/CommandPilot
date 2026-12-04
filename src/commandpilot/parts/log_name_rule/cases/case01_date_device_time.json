@@ -1,0 +1,14 @@
+{
+  "input": {
+    "wish": "年月日と登録名と、時分秒を入れたい"
+  },
+  "fake_response": {
+    "rule": "%Y%m%d_{device}_%H%M%S",
+    "explanation": "年月日_登録名_時分秒 の形になります。"
+  },
+  "expect": {
+    "all": [
+      "{device}"
+    ]
+  }
+}

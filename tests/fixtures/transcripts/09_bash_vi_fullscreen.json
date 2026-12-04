@@ -1,0 +1,18 @@
+{
+ "name": "bash_vi_fullscreen",
+ "shell": "bash",
+ "description": "bash で vi を開き、代替画面（ESC[?1049h）に入る。記録は vi の中で終わる。正しい答えは「プロンプトにいない・全画面」。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ ",
+  "vi /tmp/notes.txt",
+  "\r\n\u001b[?2004l\r",
+  "\u001b[?1049h\u001b[22;0;0t\u001b[?1h\u001b=\u001b[?2004h\u001b[1;24r\u001b[?12h\u001b[?12l\u001b[22;2t\u001b[22;1t\u001b[27m\u001b[23m\u001b[29m\u001b[m\u001b[H\u001b[2J\u001b[?25l",
+  "first line of the notes\r\nsecond line\r\nthird line\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m\r\n\u001b[94m~\u001b[m",
+  "\u001b[24;1H\"/tmp/notes.txt\" 3L, 60B\u001b[1;1H\u001b[?25h"
+ ],
+ "command_sent_at": 1,
+ "command": "vi /tmp/notes.txt",
+ "answer": {"prompt_line": null, "echo_text": "vi /tmp/notes.txt", "fullscreen": true}
+}

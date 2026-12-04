@@ -1,0 +1,17 @@
+{
+ "name": "bash_wrap_long_command",
+ "shell": "bash",
+ "description": "80桁の窓で、プロンプトとコマンドの合計が80桁を超える。bash の行の入力の部品は、行の終わりで「空白＋CR」を送って折り返す。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ ",
+  "echo \"the quick brown fox jumps over the lazy dog and keeps runnin \rg through the field\"",
+  "\r\n\u001b[?2004l\r",
+  "the quick brown fox jumps over the lazy dog and keeps running through the field\r\n",
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007\u001b[01;32muser@web01\u001b[00m:\u001b[01;34m~\u001b[00m$ "
+ ],
+ "command_sent_at": 1,
+ "command": "echo \"the quick brown fox jumps over the lazy dog and keeps running through the field\"",
+ "answer": {"prompt_line": "user@web01:~$", "echo_text": "echo \"the quick brown fox jumps over the lazy dog and keeps running through the field\"", "fullscreen": false}
+}

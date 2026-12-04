@@ -1,0 +1,13 @@
+# 調査の流れの Cisco IOS・IOS-XE（機種 cisco-ios）向けの値（ADR-0021 決定1。REQ-48）。書いてよい項目は profiles/loader.py の一覧だけ（知らない項目は誤り）。
+# 流れが最初に1回読み、部品には引数で渡す（部品は profiles を読まない）。ほかの値は linux と同じ。
+
+batch_size = 3        # 次の一手で一度に出させる数 N（linux と同じ）
+max_rounds = 15       # 繰り返しの上限（周の数。linux と同じ）
+send_mode = "prompt"  # 1手を実行の送り方（linux と同じ）
+
+# 基本情報（決まった手順。LLM を使わず、順に1手ずつ送って調査メモの「機器の基本情報」に入れる）。どれも cisco-ios の一覧で読み取りに当たるもの（試験が確かめる）。
+# REQ-77：機器を見分ける情報だけにした（show ip interface brief・show clock は、依頼に要るときに次の一手が出す）。terminal length 0 は、--More-- を出さずに全部出させる（つなぎの間だけの設定）
+base_info = [
+  "terminal length 0",
+  "show version",
+]

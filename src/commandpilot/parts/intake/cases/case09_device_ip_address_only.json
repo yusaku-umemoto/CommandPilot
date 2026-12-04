@@ -1,0 +1,22 @@
+{
+  "input": {
+    "user_text": "web01 の IP アドレスを調べて",
+    "target_kind": "device",
+    "targets": [
+      "web01"
+    ]
+  },
+  "fake_response": {
+    "purpose": "web01 の IP アドレスを調べる。",
+    "conditions": [
+      "web01 に設定されている IP アドレスがわかっている。"
+    ],
+    "kind": "investigate"
+  },
+  "expect": {
+    "all": [
+      "IP アドレス",
+      "investigate"
+    ]
+  }
+}

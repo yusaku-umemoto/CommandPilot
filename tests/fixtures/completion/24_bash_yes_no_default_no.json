@@ -1,0 +1,56 @@
+{
+ "name": "bash_yes_no_default_no",
+ "category": "confirm",
+ "shell": "bash",
+ "description": "[y/N] の質問。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\u001b]0;user@web01: ~\u0007user@web01:~$ ",
+  "./deploy.sh ; printf '\\033]7701;commandpilot-end;f8091a2b;%d\\007' $?",
+  "\r\n",
+  "Deploy to 192.0.2.10? [y/N] "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.05,
+  0.1
+ ],
+ "final_wait": 1.5,
+ "command": "./deploy.sh",
+ "sent": "./deploy.sh ; printf '\\033]7701;commandpilot-end;f8091a2b;%d\\007' $?",
+ "marker_id": "f8091a2b",
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "bash",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "waiting",
+  "exit_code": null,
+  "decided_by": null,
+  "waiting": "confirm",
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

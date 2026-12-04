@@ -1,0 +1,58 @@
+{
+  "input": {
+    "purpose": "www.example.com で昨日の夕方に出た 502 Bad Gateway の原因を、nginx のログから調べる。",
+    "conditions": [
+      {"id": "C1", "text": "502 が返った時間帯が、アクセスログから特定できている。"},
+      {"id": "C2", "text": "502 の直前の upstream への接続の失敗が、エラーログに書かれているかがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [],
+      "facts": [
+        {
+          "id": "F1",
+          "text": "17:20:11 から 17:20:15 の間に、/api/ への要求に 502 が 3 回返った。",
+          "source": {"file": "nginx_access_20261114.log", "start_line": 1204, "end_line": 1208}
+        },
+        {
+          "id": "F2",
+          "text": "同じ時間帯に、upstream の 192.0.2.21:8080 への接続が拒否された（Connection refused）。",
+          "source": {"file": "nginx_error_20261114.log", "start_line": 88, "end_line": 91}
+        },
+        {
+          "id": "F3",
+          "text": "17:20:15 に、nginx は upstream のサーバーを一時的に使わない状態にした。",
+          "source": {"file": "nginx_error_20261114.log", "start_line": 92, "end_line": 92}
+        }
+      ],
+      "commands": [],
+      "hypotheses": [
+        {"id": "H1", "text": "upstream の 192.0.2.21:8080 のプロセスが止まっていて、接続が拒否された。", "fact_ids": ["F2", "F3"]}
+      ],
+      "omitted_commands": 0,
+      "omitted_fact_ids": [],
+      "last_fact_no": 3,
+      "last_hypothesis_no": 1
+    }
+  },
+  "fake_response": {
+    "conclusion": "502 は、nginx が upstream の 192.0.2.21:8080 に接続できなかった（接続を拒否された）ことで返っていた。時間帯は 17:20:11 から 17:20:15 の間である。",
+    "fact_numbers": [1, 2, 3],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [1], "value": "17:20:11〜17:20:15 に 502 が 3 回"},
+      {"number": 2, "satisfied": true, "fact_numbers": [2, 3], "value": "192.0.2.21:8080 への接続が拒否された"}
+    ],
+    "unknowns": [
+      "upstream のプロセスが止まった理由は、渡されたログにはない。"
+    ],
+    "next_steps": [
+      "192.0.2.21 の 8080 番で待ち受けるアプリケーションのログを、17:20 前後で確かめる（例：journalctl -u app --since \"17:15\" --until \"17:25\"。提案であり、実行はしない）。"
+    ]
+  },
+  "expect": {
+    "all": [
+      "F1",
+      "F3",
+      "192.0.2.21:8080"
+    ]
+  }
+}

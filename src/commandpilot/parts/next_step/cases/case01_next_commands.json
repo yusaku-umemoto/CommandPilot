@@ -1,0 +1,34 @@
+{
+  "input": {
+    "purpose": "web01 の nginx が 502 を返す原因を調べる。",
+    "conditions": [
+      {"id": "C1", "text": "nginx のエラーログから、502 の直前に何が起きたかが分かっている。"},
+      {"id": "C2", "text": "上流のサービス（アプリ）の状態が分かっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"},
+        {"key": "uname", "value": "Linux web01 6.1.0 x86_64"}
+      ],
+      "facts": [],
+      "commands": ["hostname", "uname -a"]
+    },
+    "max_commands": 3,
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": false,
+    "condition_numbers": [],
+    "commands": [
+      {"command": "tail -n 100 /var/log/nginx/error.log", "reason": "502 の直前のエラーを見る。"},
+      {"command": "systemctl status app --no-pager", "reason": "上流のアプリの状態を見る。"}
+    ],
+    "send_together": true
+  },
+  "expect": {
+    "all": [
+      "tail -n 100 /var/log/nginx/error.log",
+      "systemctl status app --no-pager"
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "input": {
+    "user_text": "web に入って nginx の状態を調べてください。",
+    "target_kind": "device",
+    "targets": [
+      "C1000"
+    ],
+    "hop_devices": [
+      {
+        "name": "web-01",
+        "platform": "Linux",
+        "host": "192.0.2.31"
+      },
+      {
+        "name": "web-02",
+        "platform": "Linux",
+        "host": "192.0.2.32"
+      }
+    ],
+    "hop_devices_omitted": 3
+  },
+  "fake_response": {
+    "purpose": "",
+    "conditions": [],
+    "kind": "investigate",
+    "target_device": "",
+    "questions": [
+      {
+        "text": "どの機器の nginx を調べますか？",
+        "choices": [
+          "web-01",
+          "web-02"
+        ],
+        "recommended": null
+      }
+    ]
+  },
+  "expect": {
+    "all": [
+      "どの機器の nginx を調べますか？",
+      "web-02"
+    ]
+  }
+}

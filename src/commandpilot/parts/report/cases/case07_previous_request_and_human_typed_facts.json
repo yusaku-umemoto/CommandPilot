@@ -1,0 +1,34 @@
+{
+  "input": {
+    "purpose": "web01 が使っている DNS サーバーを調べる。",
+    "conditions": [
+      {"id": "C1", "text": "web01 が参照している DNS サーバーのアドレスがわかっている。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"}
+      ],
+      "facts": [
+        {"id": "F1", "text": "eth0 に 192.0.2.10/24 が設定されている。", "source": {"command": "［前の依頼］ ip -brief addr"}},
+        {"id": "F2", "text": "DNS サーバーは 192.0.2.53 だった。", "source": {"command": "［人が打った］ resolvectl status"}}
+      ],
+      "commands": ["hostname"],
+      "last_fact_no": 2
+    }
+  },
+  "fake_response": {
+    "conclusion": "web01 の DNS サーバーは `192.0.2.53` です（人が打った resolvectl status の結果。前の依頼の事実は前の時点のものです）。",
+    "fact_numbers": [2],
+    "condition_results": [
+      {"number": 1, "satisfied": true, "fact_numbers": [2], "value": "192.0.2.53"}
+    ],
+    "unknowns": [],
+    "next_steps": []
+  },
+  "expect": {
+    "all": [
+      "F2",
+      "192.0.2.53"
+    ]
+  }
+}

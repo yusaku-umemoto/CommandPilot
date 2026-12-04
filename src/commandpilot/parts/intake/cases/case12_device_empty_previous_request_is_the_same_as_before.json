@@ -1,0 +1,22 @@
+{
+  "input": {
+    "user_text": "web01 の DNS サーバーを調べて",
+    "target_kind": "device",
+    "targets": [
+      "web01"
+    ],
+    "previous_request": null
+  },
+  "fake_response": {
+    "purpose": "web01 が使っている DNS サーバーを調べる。",
+    "conditions": [
+      "web01 が参照している DNS サーバーのアドレスがわかっている。"
+    ],
+    "kind": "investigate"
+  },
+  "expect": {
+    "all": [
+      "DNS サーバー"
+    ]
+  }
+}

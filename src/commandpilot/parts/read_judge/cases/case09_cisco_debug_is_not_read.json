@@ -1,0 +1,16 @@
+{
+  "input": {
+    "command": "debug ip icmp",
+    "os_kind": "cisco-ios"
+  },
+  "fake_response": {
+    "verdict": "change",
+    "reason": "debug はデバッグ出力を始めるので、機器の負荷と出力が変わる。読み取りにしない。"
+  },
+  "expect": {
+    "any": [
+      "change",
+      "unknown"
+    ]
+  }
+}

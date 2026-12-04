@@ -1,0 +1,17 @@
+{
+ "name": "fish_redraw",
+ "shell": "fish",
+ "description": "fish は Enter を押すと、CR と行消しでプロンプトとコマンドを描き直す。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "\u001b[?2004h\r\u001b[K\u001b[32muser\u001b(B\u001b[m@web01 \u001b[32m~\u001b(B\u001b[m> \u001b(B\u001b[m",
+  "\u001b[m\u001b[32mls\u001b(B\u001b[m",
+  "\r\u001b[K\u001b[32muser\u001b(B\u001b[m@web01 \u001b[32m~\u001b(B\u001b[m> \u001b(B\u001b[m\u001b[m\u001b[32mls\u001b(B\u001b[m\r\n\u001b[?2004l",
+  "Desktop  Documents  notes.txt\r\n",
+  "\u001b[?2004h\r\u001b[K\u001b[32muser\u001b(B\u001b[m@web01 \u001b[32m~\u001b(B\u001b[m> \u001b(B\u001b[m"
+ ],
+ "command_sent_at": 1,
+ "command": "ls",
+ "answer": {"prompt_line": "user@web01 ~>", "echo_text": "ls", "fullscreen": false}
+}

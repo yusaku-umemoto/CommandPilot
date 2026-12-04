@@ -1,0 +1,54 @@
+{
+ "name": "zsh_quote_continuation",
+ "category": "continuation",
+ "shell": "zsh",
+ "description": "zsh の quote>。",
+ "width": 80,
+ "height": 24,
+ "chunks": [
+  "user@web01:~% ",
+  "echo 'abc",
+  "\r\nquote> "
+ ],
+ "command_sent_at": 1,
+ "gaps": [
+  0,
+  0.05,
+  0.1
+ ],
+ "final_wait": 1.5,
+ "command": "echo 'abc",
+ "sent": "echo 'abc",
+ "marker_id": null,
+ "setup": {
+  "link": "ssh",
+  "use_marker": true,
+  "shell_kind": "zsh",
+  "planned_renames": [],
+  "extra_pagers": [],
+  "actor": "ai",
+  "auto_answer": null,
+  "page_limit": null,
+  "in_alt_screen": false
+ },
+ "expect": {
+  "kind": "waiting",
+  "exit_code": null,
+  "decided_by": null,
+  "waiting": "continuation",
+  "answers": [],
+  "state_base": "user@web01:~",
+  "pages": {
+   "pages": 0,
+   "spaces": 0,
+   "quits": 0,
+   "truncated": false
+  },
+  "output_contains": [],
+  "output_excludes": [],
+  "earlier": [],
+  "long_stall": false,
+  "reason": null,
+  "display_has_no_marker": true
+ }
+}

@@ -1,0 +1,38 @@
+{
+  "input": {
+    "purpose": "web01 に squid を入れられるかを確かめ、入れる手順を示す。",
+    "conditions": [
+      {"id": "C1", "text": "squid が今入っているかどうかがわかっている。"},
+      {"id": "C2", "text": "squid を入れられる見込みがあるか（入手できるか、試しの実行で入るか）がわかっている。"},
+      {"id": "C3", "text": "squid を入れるのに要る権限がわかっている。"},
+      {"id": "C4", "text": "squid を入れる手順（コマンド）を示せる。"}
+    ],
+    "memo": {
+      "device_info": [
+        {"key": "hostname", "value": "web01"},
+        {"key": "uname", "value": "Linux web01 6.1.0 x86_64"}
+      ],
+      "facts": [
+        {"id": "F1", "text": "squid は入っていない（dpkg -s squid が「not installed」と答えた）。", "source": {"command": "dpkg -s squid"}},
+        {"id": "F2", "text": "試しの実行（apt-get install -s squid）で、squid は入る見込み（変更は行われていない）。", "source": {"command": "apt-get install -s squid"}},
+        {"id": "F3", "text": "今のユーザーは sudo を使える（sudo -n -l で一覧が出た）。", "source": {"command": "sudo -n -l"}}
+      ],
+      "commands": ["dpkg -s squid", "apt-get install -s squid", "sudo -n -l"],
+      "last_fact_no": 3
+    },
+    "max_commands": 3,
+    "notice": ""
+  },
+  "fake_response": {
+    "sufficient": true,
+    "condition_numbers": [1, 2, 3, 4],
+    "commands": [],
+    "send_together": false
+  },
+  "expect": {
+    "all": [
+      "C1",
+      "C4"
+    ]
+  }
+}
