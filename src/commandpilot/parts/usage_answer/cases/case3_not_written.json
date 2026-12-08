@@ -1,0 +1,23 @@
+{
+  "input": {
+    "question": "ログを自動で圧縮して送る方法は？",
+    "sections": [
+      {
+        "number": 1,
+        "file": "basics.md",
+        "title": "basics.md ＞ 端末ログ ＞ 保存先",
+        "body": "端末ログは、設定の［端末ログ］で保存先を決めます。空のままなら、データのフォルダの下の logs フォルダに保存されます。"
+      }
+    ]
+  },
+  "fake_response": {
+    "kind": "not_written",
+    "answer": "",
+    "sections": []
+  },
+  "expect": {
+    "all": [
+      "not_written"
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "input": {
+    "request": "機器一覧に以下機器を追加してください。接続は ssh",
+    "form": "text",
+    "list_name": "memo.txt",
+    "list_text": "行 1: sw-c01 192.0.2.31",
+    "sheets": [],
+    "line_count": 1,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "rows",
+    "reading": {
+      "sheet": 0,
+      "header_row": 0,
+      "columns": [],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "none",
+        "fixed": "",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [
+      {
+        "name": "sw-c01",
+        "host": "192.0.2.31",
+        "kind": "ssh",
+        "platform": "",
+        "folder": ""
+      }
+    ],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "rows",
+      "sw-c01",
+      "192.0.2.31"
+    ]
+  }
+}

@@ -57,12 +57,12 @@ def test_the_app_name_and_place_are_the_ones_in_the_series_agreement():
 def test_the_version_for_the_tools_is_read_as_text_from_the_one_place():
     import commandpilot
 
-    assert rc.read_version() == commandpilot.__version__ == "0.1.0"
-    assert rc.asset_name(rc.read_version(), "mac") == "CommandPilot-0.1.0-macos-arm64.dmg"
-    assert rc.asset_name(rc.read_version(), "windows") == "CommandPilot-0.1.0-windows-x64.zip"
+    assert rc.read_version() == commandpilot.__version__ == "0.1.1"
+    assert rc.asset_name(rc.read_version(), "mac") == "CommandPilot-0.1.1-macos-arm64.dmg"
+    assert rc.asset_name(rc.read_version(), "windows") == "CommandPilot-0.1.1-windows-x64.zip"
     assert rc.asset_name("9.9.9", "mac") == "CommandPilot-9.9.9-macos-arm64.dmg"
     with pytest.raises(ValueError):
-        rc.asset_name("0.1.0", "linux")
+        rc.asset_name("0.1.1", "linux")
     assert (rc.platform_of("darwin"), rc.platform_of("win32")) == ("mac", "windows")
     with pytest.raises(RuntimeError):
         rc.platform_of("linux")
@@ -138,8 +138,8 @@ APP = "CommandPilot"
 PLIST = {
     "CFBundleIdentifier": rc.BUNDLE_IDENTIFIER,
     "NSMicrophoneUsageDescription": rc.MICROPHONE_USAGE_TEXT,
-    "CFBundleShortVersionString": "0.1.0",
-    "CFBundleVersion": "0.1.0",
+    "CFBundleShortVersionString": "0.1.1",
+    "CFBundleVersion": "0.1.1",
     "CFBundleExecutable": APP,
     "CFBundleIconFile": rc.APP_ICON_MAC,
 }
@@ -165,6 +165,7 @@ def mac_files() -> dict[str, bytes | str]:
     files.update({f"{base}/Frameworks/{name}": "bin" for name in NATIVE_MAC})
     files[f"{base}/Resources/{rc.APP_ICON_MAC}"] = icon_bytes(rc.APP_ICON_MAC)  # .app のアイコン（ピクセル風）
     files.update({f"{base}/Resources/{rc.ICON_PACKAGE_PATH}/{name}": icon_bytes(name) for name in rc.RUNNING_ICON_FILES})
+    files.update({f"{base}/Resources/{rc.GUIDE_PACKAGE_PATH}/{name}": "guide" for name in rc.GUIDE_FILES})  # REQ-99：使い方の説明
     return files
 
 
@@ -176,6 +177,7 @@ def windows_files() -> dict[str, bytes | str]:
     files.update({f"{APP}/_internal/{name}": "py" for name in COMMON})
     files.update({f"{APP}/_internal/{name}": "bin" for name in NATIVE_WINDOWS})
     files.update({f"{APP}/_internal/{rc.ICON_PACKAGE_PATH}/{name}": icon_bytes(name) for name in (*rc.RUNNING_ICON_FILES, rc.APP_ICON_WINDOWS)})
+    files.update({f"{APP}/_internal/{rc.GUIDE_PACKAGE_PATH}/{name}": "guide" for name in rc.GUIDE_FILES})  # REQ-99：使い方の説明
     return files
 
 
@@ -199,7 +201,7 @@ def run_check(tmp_path: Path, platform: str, files: dict[str, bytes | str]) -> l
     """配る物の中身の確かめ。Windows は ZIP、Mac は dmg の中（フォルダ）。呼ぶたびに新しい場所に作る。"""
     work = Path(tempfile.mkdtemp(dir=tmp_path))
     if platform == "windows":
-        return check_dist.check_zip(make_zip(work / rc.asset_name("0.1.0", platform), files), platform)
+        return check_dist.check_zip(make_zip(work / rc.asset_name("0.1.1", platform), files), platform)
     return check_dist.check_tree(make_tree(work / "tree", files), platform)
 
 
@@ -338,23 +340,23 @@ def test_the_license_list_must_name_pyte_and_paramiko_with_the_lgpl_text(tmp_pat
 def test_a_wrong_zip_name_or_a_broken_zip_is_refused(tmp_path: Path):
     wrong = make_zip(tmp_path / "CommandPilot-0.0.1-windows-x64.zip", windows_files())
     assert "ZIP の名前" in check_dist.check_zip(wrong, "windows")[0]
-    broken = tmp_path / rc.asset_name("0.1.0", "windows")
+    broken = tmp_path / rc.asset_name("0.1.1", "windows")
     broken.write_bytes(b"not a zip")
     assert "ZIP を開けません" in check_dist.check_zip(broken, "windows")[0]
 
 
 def test_a_mac_zip_is_refused_because_the_mac_distribution_is_a_dmg(tmp_path: Path):
-    zipped = make_zip(tmp_path / "CommandPilot-0.1.0-mac.zip", mac_files())
+    zipped = make_zip(tmp_path / "CommandPilot-0.1.1-mac.zip", mac_files())
     assert check_dist.check_zip(zipped, "mac") == [check_dist.MAC_IS_DMG]
 
 
 def test_the_check_main_returns_codes(tmp_path: Path, capsys):
-    good = make_zip(tmp_path / rc.asset_name("0.1.0", "windows"), windows_files())
+    good = make_zip(tmp_path / rc.asset_name("0.1.1", "windows"), windows_files())
     assert check_dist.main([str(good)]) == 0
     body = windows_files()
     body[f"{APP}/_internal/lab/x.py"] = "x"
     (tmp_path / "bad").mkdir()
-    bad = make_zip(tmp_path / "bad" / rc.asset_name("0.1.0", "windows"), body)
+    bad = make_zip(tmp_path / "bad" / rc.asset_name("0.1.1", "windows"), body)
     assert check_dist.main([str(bad), "windows"]) == 1
     assert "NG：" in capsys.readouterr().err
     assert check_dist.main([]) == 2
@@ -541,7 +543,7 @@ def test_the_readme_links_only_point_to_things_that_go_into_the_public_tree(page
 
 def test_the_readme_is_written_for_public_readers():
     common = ("0.x.y", "io.github.yusaku-umemoto.commandpilot", "SmartScreen", "WebView2", "/Applications", "App Translocation", "Apache License",
-              "CommandPilot-0.1.0-macos-arm64.dmg", "CommandPilot-0.1.0-windows-x64.zip", "packaging/README.md", "guide/images/investigation.webp")
+              "CommandPilot-0.1.1-macos-arm64.dmg", "CommandPilot-0.1.1-windows-x64.zip", "packaging/README.md", "guide/images/investigation.webp")
     for needed in (*common, "互換が壊れる変更では x を上げ", "右クリック", "「開く」", "プライバシーとセキュリティ", "LLM のプロファイルを登録する",
                    "何が承認なしで送られるか", "伏せ字", "調べるだけ", "(README.md)"):
         assert needed in README_JA, needed
@@ -564,7 +566,7 @@ def test_the_readme_lists_the_commands_sent_at_the_start_of_an_investigation(pla
 
 def test_the_packaging_readme_explains_both_oses_and_the_export():
     text = (ROOT / "packaging" / "README.md").read_text(encoding="utf-8")
-    for needed in ("python packaging/build.py", "pip install -r packaging/requirements-build.txt", "CommandPilot-0.1.0-macos-arm64.dmg", "CommandPilot-0.1.0-windows-x64.zip",
+    for needed in ("python packaging/build.py", "pip install -r packaging/requirements-build.txt", "CommandPilot-0.1.1-macos-arm64.dmg", "CommandPilot-0.1.1-windows-x64.zip",
                    "SmartScreen", "WebView2", "公証はしない", "自分で作った証明書で署名する", "python packaging/export_public.py", ".public-export/scan-words.txt",
                    "NSMicrophoneUsageDescription", "pyte", "paramiko", "git に入れない"):
         assert needed in text, needed

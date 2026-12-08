@@ -45,6 +45,7 @@ REASON_TEXTS: Final[dict[str, str]] = {
     reasons.ATTACHMENT_DESTINATION_CHANGED: "添付資料の送信先が、確認した内容から変わったため送信しませんでした。もう一度確認してください",
     reasons.ATTACHMENT_AUDIT_FAILED: "監査ログに書き込めないため、添付資料を送信しませんでした",
     reasons.IMAGES_NOT_SUPPORTED: "この LLM プロファイルの形式では、画像を送信できません",
+    reasons.DEVICE_LIST_NOT_CONFIRMED: "確認した一覧と送る一覧が違うため、送りませんでした",
     # 送ったが失敗
     reasons.CONNECTION_ERROR: "LLM に接続できませんでした（ネットワーク・タイムアウト）",
     reasons.API_ERROR: "LLM の API がエラーを返しました",

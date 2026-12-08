@@ -50,3 +50,7 @@ def test_the_screen_code_never_uses_html_strings_for_the_new_parts():
     for part in (block, source[start2:end2]):
         for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "style="):
             assert word not in part, word
+
+
+def test_the_reason_comes_first_the_host_name_stays_and_the_line_that_needs_the_approval_is_marked():
+    assert run_scenario("approval_req84")["layout"] is True

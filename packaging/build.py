@@ -62,6 +62,7 @@ def require_pyinstaller() -> None:
 
 def check_app_icons(icon_dir: Path | None = None) -> None:
     """配る物のアイコン（ピクセル風の Business 版。REQ-76）が、あり、SHA-256 が期待の値（release_common.ICON_SHA256）と同じかを確かめる。
+    動いている間に使うアイコン（REQ-95。release_common.RUNNING_ICON_SHA256）も同じに確かめる。
     無いとき・違うときは、直し方を添えて ``BuildError``（PyInstaller の前に置く。DesignSheet の Business 版のバイトをそのまま使う）。"""
     folder = rc.ICON_DIR if icon_dir is None else icon_dir
     for name, expected in rc.ICON_SHA256.items():
@@ -71,6 +72,15 @@ def check_app_icons(icon_dir: Path | None = None) -> None:
         if rc.sha256_hex(path.read_bytes()) != expected:
             raise BuildError(f"アイコンのファイルが、ピクセル風（DesignSheet の Business 版）と違います：{path}"
                              "（配る物のアイコンはいつもピクセル風です。DesignSheet の同じ名前のファイルをそのまま写してください）")
+    # REQ-95：動いている間に使うアイコン（Mac 用のキャラクター版を含む）も、期待のバイトと照らす
+    for name, expected in rc.RUNNING_ICON_SHA256.items():
+        path = folder / name
+        if not path.is_file():
+            raise BuildError(f"動いている間に使うアイコンのファイルがありません：{path}"
+                             "（Mac 用のキャラクター版は python packaging/mac_running_icon.py で作れます）")
+        if rc.sha256_hex(path.read_bytes()) != expected:
+            raise BuildError(f"動いている間に使うアイコンのファイルが、期待のバイトと違います：{path}"
+                             "（icons/README.md と release_common.py の RUNNING_ICON_SHA256 を、変えた意図があるなら一緒に直してください）")
 
 
 def _run(argv: list[str], *, capture: bool = False, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:

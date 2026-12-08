@@ -19,7 +19,16 @@ from commandpilot.safety.gate.port import (
     SendUnknownQuestion,
     TargetMismatchQuestion,
 )
-from commandpilot.safety.gate.texts import HANDOVER_DEFAULT, HANDOVER_TEXTS, SCENE_DEFAULT, SCENE_TEXTS, safe, unit_text
+from commandpilot.safety.gate.texts import (
+    HANDOVER_DEFAULT,
+    HANDOVER_TEXTS,
+    SCENE_DEFAULT,
+    SCENE_TEXTS,
+    category_plain,
+    decision_plain,
+    safe,
+    unit_text,
+)
 
 if TYPE_CHECKING:  # 型の注釈だけ（CLI の起動で分類・ゲート本体まで読み込まない）
     from commandpilot.safety.gate.result import GateResult
@@ -28,6 +37,8 @@ if TYPE_CHECKING:  # 型の注釈だけ（CLI の起動で分類・ゲート本�
 def render_approval(question: ApprovalQuestion) -> str:
     rows = [
         "承認が要ります" if question.reply_to is None else "承認が要ります（機器の確認の質問への答えです）",
+        "  OK が要る理由：",  # 理由を一番上に（決定者 2026-12-09。画面と同じ並び）
+        *[f"    - {text}" for text in question.need_reasons],
         f"  機器名：{safe(question.device)}",
         f"  ホスト名：{safe(question.hostname) if question.hostname else '（未登録）'}",
         f"  段階：{question.stage_label}　単位：{unit_text(question.unit_effective)}",
@@ -49,7 +60,10 @@ def render_approval(question: ApprovalQuestion) -> str:
     for number, line in enumerate(question.lines, start=1):
         head = f"{number}行目 " if many else ""
         marks = f"　印：{'・'.join(line.marks)}" if line.marks else ""
-        rows.append(f"    {head}{line.category_label}{marks}")
+        need = "　← 承認が要る行" if many and number in getattr(question, "need_lines", ()) else ""
+        rows.append(f"    {head}{category_plain(line.category_label)}{marks}{need}")
+        if decision_plain(getattr(line, "decision", "")):
+            rows.append(f"      判定のしかた：{decision_plain(line.decision)}")
         if line.opaque:
             rows.append("      中身の見えない実行：はい（LLM に聞かず「わからない」にしています）")
         if line.danger_words:
@@ -59,8 +73,6 @@ def render_approval(question: ApprovalQuestion) -> str:
         rows += [f"      - {safe(text)}" for text in line.reasons]
     if question.heavy_read:
         rows.append("  「重い」の印：参照系ですが、機器や回線に負荷がかかるおそれがあります")
-    rows.append("  OK が要る理由：")
-    rows += [f"    - {text}" for text in question.need_reasons]
     if question.must_off:
         rows.append(f"  必ず承認をオフにしている項目：{'・'.join(question.must_off)}")
     if question.ai_shell_note:

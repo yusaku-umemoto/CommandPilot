@@ -29,6 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from commandpilot.safety.audit.kinds import REQUESTED_BY
 from commandpilot.safety.protected import detect, values
 from commandpilot.safety.protected.guard import Effective
 from commandpilot.safety.protected.values import Key, Value
@@ -82,8 +83,9 @@ def _placements_under(pre: Effective, root: tuple[str, ...]) -> list[tuple[str, 
 
 
 def build_records(pre: Effective, change: EditChange, new_devices: DeviceList,
-                  source: str = SOURCE_SCREEN) -> tuple[AuditRecord, ...]:
-    """書く記録の並び。``pre`` は直す前の効く値（保存した値を含む）。"""
+                  source: str = SOURCE_SCREEN, requested_by: str | None = None) -> tuple[AuditRecord, ...]:
+    """書く記録の並び。``pre`` は直す前の効く値（保存した値を含む）。``requested_by``（REQ-97）は、AI から頼まれた登録・戻しの印（``ai``）。
+    あれば、置き場所の記録（device_placed）と保護された設定の変更の記録（protected_setting_changed）に、同じ名前の欄で入れる。無ければ欄を作らない。"""
     saved = pre.saved
     records: list[AuditRecord] = []
     old_of = {model.name_key(new): old for old, new in change.renamed}
@@ -138,6 +140,16 @@ def build_records(pre: Effective, change: EditChange, new_devices: DeviceList,
         for device_place, value, _ in _placements_under(pre, path):
             records.append(_changed(device_place, values.D_FOLDER, value, None))
 
+    # REQ-98：中身ごと消したフォルダを戻すとき、上の「フォルダを足す」が「引き継ぐ」に戻した後に、消す前に保存した値（監査ログで確かめ済みの値）へ戻す記録を書く
+    # （消す前と同じ値が効くようにするため。ファイルの値だけを戻して保存した値を戻さないと、手での書き換えと見なされて安全側の値で動く）
+    for item in change.folder_settings:
+        if not item.restored:
+            continue
+        place = values.folder_place(item.path)
+        for setting, value in item.saved:
+            if not values.is_neutral(setting, value):
+                records.append(_changed(place, setting, values.neutral_value(setting), value))
+
     # 機器の名前を変える：保存した置き場所を新しい名前へ引き継ぐ（移すときは、移す記録が前の値に使う）
     for old, new in change.renamed:
         if model.name_key(old) == model.name_key(new):
@@ -161,6 +173,16 @@ def build_records(pre: Effective, change: EditChange, new_devices: DeviceList,
         if device is not None:
             records.append(AuditRecord(KIND_PLACED, {"device": device.name, "folder": model.folder_text(device.folder),
                                                      "source": source}))
+
+    # REQ-98：戻した機器のうち、消す前の置き場所が確かめ待ちだったもの：足したときの「確かめ済み」の記録は書かず、消す前に保存した値へ戻す記録だけを書く
+    # （削除と戻しの2回押すだけで、確かめ待ちの機器が確かめ済みにならないようにする。記録が無かった機器は何も書かず、記録が無いまま戻る）
+    for name, previous_value in change.restored_devices:
+        if previous_value is None:
+            continue
+        place = values.device_place(name)
+        current_value = saved.get(place, values.D_FOLDER)
+        if current_value != previous_value:
+            records.append(_changed(place, values.D_FOLDER, current_value, previous_value))
 
     # 機器を移す
     for name, _, to in change.moved:
@@ -188,6 +210,9 @@ def build_records(pre: Effective, change: EditChange, new_devices: DeviceList,
             before_value, after_value = folder_prompt_value(before_prompts, part), folder_prompt_value(after_prompts, part)
             if before_value != after_value:
                 records.append(_changed(place, setting, before_value, after_value))
+    if requested_by is not None:  # REQ-97：AI から頼まれた登録・戻しの記録だけに、印の欄を付ける（ほかの記録には欄を作らない）。REQ-98：フォルダの移動の記録にも付ける
+        return tuple(
+            AuditRecord(r.kind, {**r.payload, REQUESTED_BY: requested_by}) if r.kind in (KIND_PLACED, KIND_CHANGED, KIND_FOLDER_MOVED) else r for r in records)
     return tuple(records)
 
 

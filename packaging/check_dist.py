@@ -1,11 +1,12 @@
 """配布物（Mac は dmg、Windows は ZIP）の中身を確かめる（REQ-68・REQ-89）。``python packaging/check_dist.py <dmg か ZIP> [mac|windows]``。
 
 - **入っていたら止める物**：実験室（``lab/``）・試験（``tests/``・conftest）・pytest・開発用の文書（AGENTS.md・CLAUDE.md・crewpilot.toml・docs/ など）
-- **入っていなければ止める物**：2つの実行ファイル、LICENSE・NOTICE・THIRD_PARTY_LICENSES.txt、pyte と paramiko の ``.py`` のファイル
+- **入っていなければ止める物**：2つの実行ファイル、LICENSE・NOTICE・THIRD_PARTY_LICENSES.txt、使い方の説明（``commandpilot/guide/ja/*.md``。REQ-99）、pyte と paramiko の ``.py`` のファイル
   （LGPL のライブラリを、まとめの圧縮に入れず別ファイルのまま入れる。ADR-0002 決定4）
 - Mac は、``Info.plist`` の bundle identifier・マイクの文・版・実行ファイルの名前・アイコンのファイルの名前も確かめる
 - アイコン（REQ-76）：配る物のアイコンはいつもピクセル風（Mac の ``Contents/Resources/CommandPilot_Business.icns``・Windows の
-  ``_internal/commandpilot/gui/icons/CommandPilot_Business.ico`` の SHA-256 が、DesignSheet で測った値と同じ）。動いている間に使うアイコンのファイルも入っていること
+  ``_internal/commandpilot/gui/icons/CommandPilot_Business.ico`` の SHA-256 が、DesignSheet で測った値と同じ）。動いている間に使うアイコンのファイル（REQ-95 から、Mac の ``.icns`` と Mac 用のキャラクター版を含む）も入っていて、
+  SHA-256 が ``release_common.RUNNING_ICON_SHA256`` と同じこと
 
 ``check_names`` は配る物の中の名前の並びだけを見る（偽の物で試せる）。中身（``Info.plist``・THIRD_PARTY_LICENSES.txt・アイコン）の確かめは
 ZIP と dmg で同じ（``check_contents``）。``check_zip`` は Windows の ZIP を開いて確かめ、``check_tree`` はフォルダ（つないだ dmg の中）を、
@@ -111,6 +112,9 @@ def check_names(names: list[str], platform: str, version: str | None = None) -> 
     for icon in rc.RUNNING_ICON_FILES:  # REQ-76：動いている間に使うアイコン（ピクセル風の既定とキャラクター版）
         if not any(n.endswith(f"/{rc.ICON_PACKAGE_PATH}/{icon}") for n in name_set):
             problems.append(f"動いている間に使うアイコンのファイルが入っていません：{rc.ICON_PACKAGE_PATH}/{icon}")
+    for guide in rc.GUIDE_FILES:  # REQ-99：使い方の説明（AI の欄の「使い方の質問」が読む）
+        if not any(n.endswith(f"/{rc.GUIDE_PACKAGE_PATH}/{guide}") for n in name_set):
+            problems.append(f"使い方の説明（guide）のファイルが入っていません：{rc.GUIDE_PACKAGE_PATH}/{guide}")
     for folder, is_native, what in REQUIRED_NATIVE:
         if not any(PurePosixPath(n).parent.name == folder and is_native(PurePosixPath(n).name) for n in name_set):
             problems.append(f"入っているはずの{what}が入っていません：{folder}/")
@@ -135,6 +139,17 @@ def check_icons(names: set[str], read, platform: str) -> list[str]:  # noqa: ANN
     if rc.sha256_hex(read(entry)) != rc.ICON_SHA256[wanted]:
         return [f"配る物のアイコンが、ピクセル風（DesignSheet の Business 版）と違います：{entry}"]
     return []
+
+
+def check_running_icons(names: set[str], read) -> list[str]:  # noqa: ANN001
+    """動いている間に使うアイコン（REQ-95）の SHA-256 が、期待の値（release_common.RUNNING_ICON_SHA256）と同じこと。
+    入っていないことは ``check_names`` が見るので、ここでは入っている物だけを照らす（Mac は Contents/Resources/ の下、Windows は _internal/ の下のどちらか）。"""
+    problems: list[str] = []
+    for name, expected in rc.RUNNING_ICON_SHA256.items():
+        for entry in sorted(n for n in names if n.endswith(f"/{rc.ICON_PACKAGE_PATH}/{name}")):
+            if rc.sha256_hex(read(entry)) != expected:
+                problems.append(f"動いている間に使うアイコンが、期待のバイトと違います：{entry}")
+    return problems
 
 
 def check_plist(data: bytes, version: str) -> list[str]:
@@ -181,6 +196,7 @@ def check_contents(names: list[str], read: Callable[[str], bytes], platform: str
     if license_name in name_set:
         problems += check_licenses_text(read(license_name).decode("utf-8", errors="replace"))
     problems += check_icons(name_set, read, platform)
+    problems += check_running_icons(name_set, read)
     if platform == "mac":
         plist_name = f"{rc.APP_NAME}.app/Contents/Info.plist"
         if plist_name in name_set:

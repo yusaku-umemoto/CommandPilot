@@ -1,0 +1,27 @@
+{
+  "input": {
+    "request": "さっきの登録を戻して",
+    "connected": false,
+    "current_tab": null,
+    "tabs": [],
+    "devices": [],
+    "devices_omitted": 0
+  },
+  "fake_response": {
+    "kind": "actions",
+    "actions": [
+      {
+        "op": "undo_registration",
+        "values": []
+      }
+    ],
+    "questions": [],
+    "investigate_text": "",
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "undo_registration"
+    ]
+  }
+}

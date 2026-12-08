@@ -117,7 +117,7 @@ def test_list_shows_an_unreadable_part_with_its_reason_and_exits_1(root: Path, p
 def test_the_product_lists_only_its_own_parts_not_the_fixture(root: Path):
     """製品の部品は、REQ-06（read_output）・REQ-08（intake・report）・REQ-38（next_step・read_judge）の5件。見本（echo_summary）は製品の一覧に出ない。"""
     code, out, _ = run_cli(["part", "list", "--json"], root, PartPlaces())
-    assert code == 0 and [p["name"] for p in read_json(out)["parts"]] == ["intake", "log_name_rule", "next_step", "read_judge", "read_output", "report"]
+    assert code == 0 and [p["name"] for p in read_json(out)["parts"]] == ["app_action", "device_list", "intake", "log_name_rule", "next_step", "read_judge", "read_output", "report", "usage_answer"]  # REQ-99 で usage_answer を足した。REQ-96 で app_action（アプリの操作）、REQ-97 で device_list（機器一覧の読み方）を足した
 
 
 # --- part run --dry-run ---

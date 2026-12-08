@@ -194,6 +194,8 @@ class ApprovalQuestion:
     # REQ-84：実際に送る文字の表示用のまとまり（``commands`` と同じ数。素のコマンドと同じなら「違う」にならず、足した終了マーカーは別に分かれる）。
     # ``send_texts`` は今のまま残す（CLI が使う）。承認の照合（札）の材料ではない
     send_views: tuple[SendView, ...] = ()
+    # 承認が要る行（1 から）。承認の画面で、その行に印を付ける（表示だけ。承認の照合の材料ではない）
+    need_lines: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,78 @@
+{
+  "input": {
+    "request": "拠点の列でフォルダを分けて登録して",
+    "form": "table",
+    "list_name": "devices.xlsx",
+    "list_text": "シート 1「機器」（列の数 4）\n行 1: 機器名 | ホスト | 拠点 | 状態\n行 2: sv0001 | 192.0.2.1 | 東京 | 稼働\n（行が多いので省略：480 行）\n列 3 の値の種類：東京・大阪\n列 4 の値の種類：稼働・廃止",
+    "sheets": [
+      {
+        "number": 1,
+        "name": "機器",
+        "column_count": 4,
+        "row_numbers": [
+          1,
+          2
+        ],
+        "rows_total": 482
+      }
+    ],
+    "line_count": 0,
+    "omitted_rows": 480,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "table",
+    "reading": {
+      "sheet": 1,
+      "header_row": 1,
+      "columns": [
+        {
+          "role": "name",
+          "column": 1
+        },
+        {
+          "role": "host",
+          "column": 2
+        }
+      ],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "ssh",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "columns",
+        "fixed": "",
+        "columns": [
+          3
+        ],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": [
+        {
+          "column": 4,
+          "value": "廃止",
+          "reason": "廃止の機器"
+        }
+      ]
+    },
+    "rows": [],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "table",
+      "廃止",
+      "廃止の機器"
+    ]
+  }
+}

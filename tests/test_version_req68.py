@@ -1,4 +1,4 @@
-"""REQ-68：版は 0.1.0。CLI の ``--version``・``pilot-call capabilities`` の ``version``・画面の起動情報の ``version`` が、同じ1か所の値を使う。
+"""REQ-68：版は1か所（今は 0.1.1）。CLI の ``--version``・``pilot-call capabilities`` の ``version``・画面の起動情報の ``version`` が、同じ1か所の値を使う。
 
 1か所は ``src/commandpilot/__init__.py`` の ``__version__``。``pyproject.toml`` の値とは ``tests/test_project.py`` でも合わせている。
 配る形を作る道具（packaging/）も同じ値を、文として読む。値はすべて架空。
@@ -18,7 +18,7 @@ from commandpilot.settings.paths import ENV_DATA
 from tests.gui.helpers import Rig
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 
 def run(argv: list[str], data: Path):
@@ -62,4 +62,4 @@ def test_the_title_of_the_window_does_not_carry_a_version():
 
     assert title.APP_TITLE == "CommandPilot"
     html = (ROOT / "src" / "commandpilot" / "gui" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "0.0.1" not in html and "0.1.0" not in html
+    assert "0.0.1" not in html and VERSION not in html

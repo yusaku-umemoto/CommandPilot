@@ -1,0 +1,547 @@
+{
+  "$defs": {
+    "AiQuestion": {
+      "additionalProperties": false,
+      "description": "問い1つ。AI が返す形と、コードが整えた後の形で同じ。recommended は選択肢の番号（1から）か None（整えた後は範囲の中だけ）。",
+      "properties": {
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Choices",
+          "type": "array"
+        },
+        "recommended": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Recommended"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "choices",
+        "recommended"
+      ],
+      "title": "AiQuestion",
+      "type": "object"
+    },
+    "AppAction": {
+      "additionalProperties": false,
+      "description": "AI が返す操作1つ。op は ``OPS`` の名前。値の欄はこの操作が持てるものだけに値を入れ、ほかは null にする。\nAPI に渡す型は、欄が全部そろった形になる（既定値は外れる）ので、使わない欄は null で返す。知らない欄・型の違う値は受けない。",
+      "properties": {
+        "backspace": {
+          "anyOf": [
+            {
+              "enum": [
+                "DEL",
+                "BS"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Backspace"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Body"
+        },
+        "color_scheme": {
+          "anyOf": [
+            {
+              "enum": [
+                "dark",
+                "light"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Color Scheme"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Command"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "one",
+                "many"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Count"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Credential"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "devices": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Devices"
+        },
+        "directory": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Directory"
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "enum": [
+                "utf-8",
+                "shift_jis",
+                "euc-jp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Encoding"
+        },
+        "enter": {
+          "anyOf": [
+            {
+              "enum": [
+                "CR",
+                "LF",
+                "CRLF"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Enter"
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Folder"
+        },
+        "folder_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Folder Name"
+        },
+        "font_family": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Font Family"
+        },
+        "font_size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Font Size"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Host"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "ssh",
+                "telnet",
+                "serial"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Kind"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "prompt",
+                "wait",
+                "continuous"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Mode"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name"
+        },
+        "name_format": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name Format"
+        },
+        "new_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "New Name"
+        },
+        "op": {
+          "enum": [
+            "switch_tab",
+            "filter_devices",
+            "log_pause",
+            "log_resume",
+            "log_switch",
+            "log_show",
+            "log_open_folder",
+            "connect",
+            "reconnect",
+            "open_again",
+            "register_devices",
+            "undo_registration",
+            "edit_device",
+            "duplicate_device",
+            "move_devices",
+            "delete_devices",
+            "add_folder",
+            "rename_folder",
+            "move_folder",
+            "delete_folder",
+            "add_command",
+            "edit_command",
+            "set_display",
+            "set_connect_defaults",
+            "set_log_defaults",
+            "open_screen",
+            "usage_question"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "enum": [
+                "linux",
+                "cisco-ios"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Platform"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Port"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Query"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "enum": [
+                "credentials",
+                "api_key",
+                "approval_mode",
+                "folder_settings",
+                "default_profile",
+                "llm_profiles",
+                "host_keys",
+                "storage",
+                "update",
+                "disconnect",
+                "legacy_ssh",
+                "commands",
+                "display_keys",
+                "connect_settings",
+                "log_settings"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Screen"
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tab"
+        },
+        "to_folder": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "To Folder"
+        },
+        "to_folder_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "To Folder Name"
+        },
+        "username": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Username"
+        },
+        "wait_seconds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Wait Seconds"
+        }
+      },
+      "required": [
+        "op",
+        "tab",
+        "query",
+        "name",
+        "directory",
+        "devices",
+        "count",
+        "new_name",
+        "host",
+        "port",
+        "kind",
+        "platform",
+        "username",
+        "credential",
+        "folder",
+        "folder_name",
+        "to_folder",
+        "to_folder_name",
+        "command",
+        "description",
+        "body",
+        "mode",
+        "wait_seconds",
+        "font_family",
+        "font_size",
+        "color_scheme",
+        "encoding",
+        "enter",
+        "backspace",
+        "name_format",
+        "screen"
+      ],
+      "title": "AppAction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "LLM の答えの型。種類ごとに、返してよい欄が決まっている（外れたら型の不一致。関所が1回だけ直させる）。",
+  "properties": {
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/AppAction"
+      },
+      "title": "Actions",
+      "type": "array"
+    },
+    "investigate_text": {
+      "title": "Investigate Text",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "actions",
+        "ask",
+        "investigate",
+        "cannot"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "questions": {
+      "items": {
+        "$ref": "#/$defs/AiQuestion"
+      },
+      "title": "Questions",
+      "type": "array"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "actions",
+    "questions",
+    "investigate_text",
+    "reason"
+  ],
+  "title": "AppActionReply",
+  "type": "object"
+}

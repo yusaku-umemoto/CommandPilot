@@ -385,3 +385,24 @@ def test_a_continue_question_must_have_one_of_the_four_kinds():
 def test_the_three_humans_follow_the_human_port_shape():
     for human in (NoHuman(), TtyHuman(io.StringIO(), io.StringIO()), FakeHuman()):
         assert callable(human.ask_continue) and callable(human.ask_limit)
+
+
+def test_the_approval_says_the_reason_first_in_plain_words_and_marks_the_line_that_needs_it():
+    """決定者 2026-12-09：理由を一番上に・判定はやさしい言葉（「読むだけ（参照系）」）・承認が要る行に印。分類そのものは変えない。"""
+    read = port.LineView("ls", "read", "参照系", (), (), decision="pattern", decision_label="パターン")
+    unknown = port.LineView("testparm -sv", "unknown", "分類不明", (), (), decision="unmatched", decision_label="該当なし")
+    text = render_gate.render_approval(question(commands=("ls", "testparm -sv"), send_texts=("ls", "testparm -sv"), lines=(read, unknown),
+                                                need_reasons=("2行目：分類不明のため",), need_lines=(2,)))
+    rows = text.splitlines()
+    assert rows[1].strip() == "OK が要る理由：" and rows[2].strip() == "- 2行目：分類不明のため"
+    assert "1行目 読むだけ（参照系）" in text and "判定のしかた：分類ルールの型に当たりました" in text
+    assert "2行目 分類不明　← 承認が要る行" in text and "判定のしかた：どの分類ルールにも当たりませんでした" in text
+    assert "1行目 読むだけ（参照系）　←" not in text and "パターン" not in text
+
+
+def test_the_gate_tells_which_lines_need_the_approval():
+    from commandpilot.safety.gate import approval
+    from commandpilot.safety.classify.types import Category, Classification
+
+    need = approval.decide(approval.ApprovalStage.SEMI_AUTO, [Classification("ls", Category.READ, frozenset(), ()), Classification("testparm", Category.UNKNOWN, frozenset(), ())], {})
+    assert [reason.line for reason in need.reasons] == [2]

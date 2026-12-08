@@ -1,0 +1,81 @@
+{
+  "input": {
+    "request": "登録して",
+    "form": "table",
+    "list_name": "devices.xlsx",
+    "list_text": "シート 1「機器」（列の数 3）\n行 1: 機器名 | ホスト | 状態\n行 2: n-a01 | 192.0.2.221 | 稼働\n行 3: n-a02 | 192.0.2.222 | 廃止\n行 4: 合計 |  | 2",
+    "sheets": [
+      {
+        "number": 1,
+        "name": "機器",
+        "column_count": 3,
+        "row_numbers": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "rows_total": 4
+      }
+    ],
+    "line_count": 0,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "table",
+    "reading": {
+      "sheet": 1,
+      "header_row": 1,
+      "columns": [
+        {
+          "role": "name",
+          "column": 1
+        },
+        {
+          "role": "host",
+          "column": 2
+        }
+      ],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "ssh",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "fixed",
+        "fixed": "東京",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [
+        {
+          "row": 3,
+          "reason": "廃止の機器"
+        },
+        {
+          "row": 4,
+          "reason": "合計の行"
+        }
+      ],
+      "skip_values": []
+    },
+    "rows": [],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "table",
+      "廃止の機器",
+      "合計の行"
+    ]
+  }
+}

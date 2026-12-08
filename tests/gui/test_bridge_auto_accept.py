@@ -108,7 +108,7 @@ def test_the_global_setting_on_connects_through_a_changed_key_and_leaves_an_audi
     assert result["ok"] is True
     assert result["title"] == f"127.0.0.1 - SSH [ホストキー自動受け入れ：オン] [ホストキーを自動で受け入れ済み]"
     assert result["marks"] == ["ホストキー自動受け入れ：オン", "ホストキーを自動で受け入れ済み"] and result["lowered"] == "ホストキー自動受け入れ：オン　ホストキーを自動で受け入れ済み"
-    assert len(result["auto_accepted"]) == 1 and "1/1段目" in result["auto_accepted"][0]
+    assert len(result["auto_accepted"]) == 1 and "段目" not in result["auto_accepted"][0] and "127.0.0.1:" in result["auto_accepted"][0]
     # 記録は新しい鍵に差し替わった
     record = load_known_hosts(r.known_hosts).get(f"127.0.0.1:{host.port}")
     assert record is not None and record.fingerprint == new.fingerprint and record.fingerprint != old.fingerprint
@@ -117,7 +117,7 @@ def test_the_global_setting_on_connects_through_a_changed_key_and_leaves_an_audi
     assert line["actor"]["entrance"] == "gui"
     assert line["payload"] == {"target": f"127.0.0.1:{host.port}", "key_type": new.key_type, "fingerprint": new.fingerprint,
                                "old_key_type": old.key_type, "old_fingerprint": old.fingerprint, "device": None,
-                               "stage": f"1/1段目（127.0.0.1:{host.port}・127.0.0.1:{host.port}）", "in_device_list": False}
+                               "stage": f"127.0.0.1:{host.port}", "in_device_list": False}
     assert [e["kind"] for e in map(json.loads, r.audit_file.read_text("utf-8").splitlines())][-1] == "host_key_auto_accepted"
     assert verify_audit_log(r.audit_file).status == "ok" and PASSWORD not in r.audit_file.read_text("utf-8")
     notices = [n for n in r.screen.of("notice") if n["code"] == "host_key_auto_accepted"]

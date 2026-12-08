@@ -45,7 +45,7 @@ def test_not_swapping_the_manual_button_for_the_resume_button_is_noticed(tmp_pat
 
 
 def test_not_stacking_the_previous_request_on_a_follow_up_is_noticed(tmp_path: Path):
-    assert_scenario_check_fails(NAME, tmp_path, "if (ai.userText !== '' && ai.outcome !== null) {", "if (false) {")
+    assert_scenario_check_fails(NAME, tmp_path, "    if (ai.outcome !== null) {   // 続けての質問（REQ-86）：前の依頼（吹き出し・進み具合・答え）を、会話の上に積む", "    if (false) {")  # REQ-96 で、積む処理を stackPreviousTurn に集めた
 
 
 def test_not_updating_the_marks_when_python_says_the_stage_changed_is_noticed(tmp_path: Path):

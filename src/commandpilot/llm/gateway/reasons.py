@@ -33,6 +33,7 @@ BAD_REQUEST = "bad_request"  # 普通の文の依頼の形が違う（messages �
 ATTACHMENT_DESTINATION_CHANGED = "attachment_destination_changed"  # 資料の送り先が、確認の画面で見せたものと変わった（REQ-72）
 ATTACHMENT_AUDIT_FAILED = "attachment_audit_failed"  # 資料を送ることの監査ログを書けなかった（REQ-72）
 IMAGES_NOT_SUPPORTED = "images_not_supported"  # 画像を渡されたが、この形式（CLI・custom-http-json）は画像を送れない（REQ-72）
+DEVICE_LIST_NOT_CONFIRMED = "device_list_not_confirmed"  # 一括登録の一覧が、確認の画面で見せた文と違う（か、一覧の区切りの形が決まりに合わない）（REQ-101）
 
 # --- 送ったが失敗 ---
 CONNECTION_ERROR = "connection_error"  # つながらない・時間切れ
@@ -70,6 +71,7 @@ NOT_SENT_REASONS = frozenset(
         IMAGES_NOT_SUPPORTED,
         ATTACHMENT_DESTINATION_CHANGED,
         ATTACHMENT_AUDIT_FAILED,
+        DEVICE_LIST_NOT_CONFIRMED,
     }
 )
 FAILED_REASONS = frozenset({CONNECTION_ERROR, API_ERROR, BAD_RESPONSE, EMPTY_ANSWER, SCHEMA_MISMATCH, TRUNCATED, CLI_LOGIN})

@@ -62,7 +62,7 @@
 
   const tabs = [];             // 開いているタブ
   let current = null;          // 今のタブ
-  const tabByGen = new Map();  // セッションの ID（gen）→ タブ
+  const tabByGen = new Map();  // セッションの ID（gen）→ タブ。接続していないタブの AI の欄の番号（REQ-96。Python が接続の通し番号と同じ数え方で振るので重ならない。その依頼が終わるまで）も入れる
   const early = new Map();     // まだタブに結びつかない gen の知らせ（接続の結果より先に届いたもの）
   const deadGens = new Set();  // 閉じた・つなぎ直して古くなった接続の gen（遅れて届く知らせは捨てる）
   let connecting = 0;          // 接続の呼び出し中のタブの数
@@ -161,7 +161,7 @@
   // 古い番号の知らせは、ほかのもの（端末の出力・題・問い）を今までどおり全部捨てる。新しい接続の状態には、何も書かない
   const aiTails = new Map();
   const AI_TAIL_TEXT = '切断前の調査を終わらせています';
-  const AI_TAIL_TYPES = ['ai_started', 'ai_progress', 'ai_ask_close', 'ai_notice', 'ai_finished'];
+  const AI_TAIL_TYPES = ['ai_started', 'ai_progress', 'ai_ask_close', 'ai_notice', 'ai_finished', 'ai_app_line', 'ai_app_finished'];   // アプリの操作の依頼（REQ-96）の1行と終わりも、切る前の依頼のものは受け取る
   const aiWorking = tab => tab.ai.running || tab.ai.busy;
 
   // このタブの確認の画面だけを閉じ、待ちの印を戻す。別のタブの確認の画面には触れない。詳しいレポートは読むだけなので、タブを閉じるとき（closeTab）だけ閉じる
@@ -198,7 +198,7 @@
     closeTabAsks(tab);
     if (!aiWorking(tab)) return;
     Object.assign(tab.ai, { ask: null, wait: null, handover: null, humanTurn: false, resuming: false });
-    aiSay(tab, '接続が切れたため、調査を終わらせています', false);
+    if (tab.ai.appRunning !== true) aiSay(tab, '接続が切れたため、調査を終わらせています', false);   // アプリの操作の依頼（REQ-96）は、この文を出さない
   };
 
   // 古い番号を外す（遅れて届く古い知らせが、次の接続に混ざらないように）。AI の作業が終わっていなければ、終わりの知らせだけは受け取れるようにする
@@ -216,7 +216,7 @@
       return;
     }
     receiveAi(tab, event, ai);
-    if (event.type !== 'ai_finished') return;
+    if (event.type !== 'ai_finished' && event.type !== 'ai_app_finished') return;
     aiTails.delete(event.gen);
     if (tab.ai === ai) return;   // まだつなぎ直していない：報告は、このタブの AI の欄にそのまま出ている
     // つなぎ直した後：新しい会話には混ぜずに、終わったことと、報告の開き方だけを知らせる
@@ -973,6 +973,8 @@
       aiTurn: false,           // AI の番の間だけ true（端末の枠に「AI が打っています」を出す。Python の題の知らせの ai_turn から。REQ-45）
       ai: newAiState(),        // このタブの AI の欄の中身（REQ-45）
       aiRequest: null,         // AI が開いたタブの、頼みの番号（接続の呼び出しに付ける。つながった・失敗したら外す。REQ-67）
+      appRequest: null,        // AI の欄から頼まれた接続（REQ-96）の頼みの印（接続の呼び出しに app_request として付ける。結果が出たら外す。接続の設定には渡らない）
+      appPane: null,           // 接続していないタブの AI の欄の番号（REQ-96。ai_app_options が振る。タブを閉じたら・つないで依頼が終わったら捨てる）
       borrowed: false,         // AI が使用中のタブ（帯を出し、このタブでは AI 調査を始められない。REQ-67）
       borrowedFrom: '',        // 使用中のとき、元のタブの機器名
       queue: Promise.resolve(),
@@ -1067,10 +1069,20 @@
     api().ai_tab_cancel(id).catch(() => {});
   };
 
+  // 接続していないタブの AI の欄の番号を捨てる（REQ-96。Python は、動いていれば取り消す）
+  const forgetAppPane = tab => {
+    if (tab.appPane === null) return;
+    const pane = tab.appPane;
+    tab.appPane = null;
+    tabByGen.delete(pane);
+    api().ai_app_forget(pane).catch(() => {});
+  };
+
   const closeTab = async tab => {
     if (tab.closed) return;
     tab.closed = true;
     cancelAiRequest(tab);
+    forgetAppPane(tab);
     if (tab.keyConfirm !== null) {
       const passcode = tab.keyConfirm.passcode;
       tab.keyConfirm = null;
@@ -1239,6 +1251,10 @@
     fit(tab);
     const params = { ...request, columns: tab.terminal.cols, rows: tab.terminal.rows, tab: tab.token };
     if (tab.aiRequest !== null) params.ai_request = tab.aiRequest;   // AI が開いたタブ：TCP の待ちは5秒になり、結果が AI の作業に答えられる（REQ-67）
+    if (tab.appRequest !== null) {   // AI の欄から頼まれた接続（REQ-96）：頼みの印を付ける。Python が結果（開けた・ホストキーの確認待ち・失敗）をその依頼に答える。印は1回だけ使う
+      params.app_request = tab.appRequest;
+      tab.appRequest = null;
+    }
     if (request.kind === 'ssh') {
       if (accept || replace) params.password = tab.heldPassword;   // 確認の間だけタブが持っていたもの
       else if (fromField) params.password = $('password').value;
@@ -1293,7 +1309,11 @@
       if (aiReportView !== null && aiReportView.tab === tab && aiReportView.view.latest === true) {
         aiReportView.view = { ...aiCurrentView(tab.ai), latest: false };   // 前の接続の報告を開いたまま：見ている中身を、新しい接続の（空の）状態に替えない
       }
-      tab.ai = { ...newAiState(), draft: tab.ai.draft, profileId: tab.ai.profileId, platform: tab.ai.platform };   // 新しい接続は、AI の欄も新しく始める（依頼の下書きと、直接つないだシリアルの機種の選択は、既定として残す。REQ-80）
+      // この欄から頼んだ接続で、空のタブに1台つないだとき（REQ-96）は、会話を消さずに引き継ぐ（依頼はまだ続いている）。それ以外は、AI の欄も新しく始める
+      if (tab.ai.appRunning !== true) {
+        forgetAppPane(tab);   // 接続していないタブの欄の番号は、つないだら要らない（この接続からは、接続の通し番号で呼ぶ。REQ-96）
+        tab.ai = { ...newAiState(), draft: tab.ai.draft, profileId: tab.ai.profileId, platform: tab.ai.platform };   // 新しい接続は、AI の欄も新しく始める（依頼の下書きと、直接つないだシリアルの機種の選択は、既定として残す。REQ-80）
+      }
       tab.aiTurn = false;
       if ([...aiTails.values()].some(tail => tail.tab === tab)) aiSay(tab, AI_TAIL_TEXT, false);
       render();
@@ -1557,6 +1577,8 @@
   const deviceMenu = $('device-menu');   // 機器の右クリック
   const treeMenu = $('tree-menu');       // 機器一覧の何も無い所の右クリック
   let folderMenuPath = null;   // フォルダのメニューを開いたフォルダのパス
+  const devicesAddButton = $('devices-add');   // 機器一覧の見出しの［＋］（REQ-95）：空いた所の右クリックと同じメニュー（treeMenu）を、ボタンのすぐ下に開く
+  let menuOpener = null;   // メニューを開いたボタン（Esc で閉じたとき、フォーカスを戻す先。右クリックで開いたメニューは null）
 
   const hideMenus = () => {
     tabMenu.hidden = true;
@@ -1564,11 +1586,14 @@
     logMenu.hidden = true;
     deviceMenu.hidden = true;
     treeMenu.hidden = true;
+    menuOpener = null;
+    devicesAddButton.setAttribute('aria-expanded', 'false');
   };
 
   // above が真なら、(x, y) の上に出す（状態の行の印のように、窓の下にあるものから開くメニュー）
-  const showMenu = (menu, x, y, above = false) => {
+  const showMenu = (menu, x, y, above = false, opener = null) => {
     hideMenus();
+    menuOpener = opener;
     menu.hidden = false;
     const left = Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth));
     const top = Math.max(0, Math.min(above ? y - menu.offsetHeight : y, window.innerHeight - menu.offsetHeight));
@@ -1597,14 +1622,33 @@
 
   for (const menu of [tabMenu, folderMenu, logMenu, deviceMenu, treeMenu]) menu.addEventListener('click', hideMenus);   // 項目の処理のあとで閉じる
   document.addEventListener('pointerdown', event => {
-    if (!(event.target instanceof Element) || event.target.closest('.cp-menu') === null) hideMenus();
+    if (!(event.target instanceof Element) || (event.target.closest('.cp-menu') === null && event.target.closest('#devices-add') === null)) hideMenus();   // ［＋］を押して閉じるときは、押した（click）側で閉じる
   }, true);
   document.addEventListener('contextmenu', event => {
     if (!(event.target instanceof Element) || event.target.closest('.cp-menu') === null) hideMenus();
   }, true);   // 別の所を右クリックしたら、開いているメニューは閉じる（タブ・フォルダの右クリックは、そのあと開き直す）
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') hideMenus();
+    if (event.key !== 'Escape') return;
+    const opener = menuOpener;
+    const wasOpen = Array.from(document.querySelectorAll('.cp-menu')).some(menu => !menu.hidden);
+    hideMenus();
+    if (opener !== null && wasOpen) opener.focus();   // ［＋］から開いたメニューを Esc で閉じたら、［＋］へフォーカスを戻す（REQ-95）
   });
+  // メニューの中は ↑↓・Home・End で項目を移れる（REQ-95。全部のメニューに効く。最後の次は最初へ、最初の前は最後へ）
+  for (const menu of [tabMenu, folderMenu, logMenu, deviceMenu, treeMenu]) {
+    menu.addEventListener('keydown', event => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const items = Array.from(menu.querySelectorAll('.cp-menu-item')).filter(item => !item.disabled && !item.hidden);
+      if (items.length === 0) return;
+      event.preventDefault();
+      const index = items.indexOf(event.target);
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? items.length - 1
+          : event.key === 'ArrowDown' ? (index + 1) % items.length
+            : (index <= 0 ? items.length - 1 : index - 1);
+      items[next].focus();
+    });
+  }
   window.addEventListener('blur', hideMenus);
   // 機器一覧の［?］のツールチップ（REQ-85 件13）：マウスを載せたとき・キーボードで［?］に移ったときに出る（CSS）。Esc で消し、マウスが離れる・フォーカスが外れると、次に出せる状態へ戻す
   const helpBox = document.querySelector('.cp-help');
@@ -2230,21 +2274,22 @@
   };
   let devicesWanted = true;    // 利用者が機器一覧を開いているか（自動でたたんでいる間も true のまま）
   let devicesForced = false;   // 狭いときに、利用者が開け直した
+  let wideMode = false;        // 端末を広く表示している間（REQ-95）。上の帯と機器一覧を隠す。設定には保存しない（起動したときはいつもふつうの表示）
   let paneDefault = 256;       // 既定の幅（CSS の 16em。描いた実際の幅で覚え直す）
   const layoutNow = (devices, ai) => {
     const width = id => (aiOpen || id !== 'ai-splitter' ? $(id).offsetWidth || 0 : 0);
     const total = $('workspace').clientWidth - width('devices-splitter') - width('ai-splitter') - (aiOpen ? 0 : aiEdge.offsetWidth || 0);
-    return paneLayout({ total, devices: devices || paneDefault, ai, devicesOpen: devicesWanted, aiOpened: aiOpen, forced: devicesForced, devicesMin: paneLimits.min });
+    return paneLayout({ total, devices: devices || paneDefault, ai, devicesOpen: devicesWanted && !wideMode, aiOpened: aiOpen, forced: devicesForced, devicesMin: paneLimits.min });
   };
   const applyPanes = () => {
     if ($('workspace').clientWidth <= 0) return;   // まだ描かれていない
     if (devicesPane.style.width === '' && !devicesPane.hidden) paneDefault = Math.round(devicesPane.getBoundingClientRect().width) || paneDefault;
     const layout = layoutNow(paneWidth, aiWidth);
-    if (!layout.tight) devicesForced = false;   // 広くなったら、次に狭くなったときはまた自動でたたむ
+    if (!layout.tight && !wideMode) devicesForced = false;   // 広くなったら、次に狭くなったときはまた自動でたたむ（広く表示している間は、利用者の開け直しを忘れない。戻したあとも、窓の幅による自動のたたみ方を変えないため）
     const opened = layout.showDevices && devicesPane.hidden;
     devicesPane.hidden = !layout.showDevices;
     splitter.hidden = !layout.showDevices;
-    $('devices-open').hidden = layout.showDevices;   // 閉じている間だけ、タブの列に「機器一覧を開く」を出す
+    $('devices-open').hidden = layout.showDevices || wideMode;   // 閉じている間だけ、タブの列に「機器一覧を開く」を出す（広く表示している間は出さない）
     $('devices-toggle').setAttribute('aria-expanded', layout.showDevices ? 'true' : 'false');
     if (layout.showDevices) {
       devicesPane.style.width = paneWidth === 0 && layout.devicesWidth === paneDefault ? '' : `${layout.devicesWidth}px`;
@@ -2265,6 +2310,24 @@
     applyPanes();
   };
   window.addEventListener('resize', () => applyPanes());
+
+  // ---- 端末を広く表示（REQ-95）：上の帯（直接接続の欄・ログフォルダ・認証情報・設定・AI のボタン）と機器一覧を隠す。ウィンドウの大きさは変えない。
+  // 残すのは、タブの列・承認・警告・通知の帯・AI の欄（右端の「AI」のつまみと承認待ちの印を含む）。機器一覧を隠すのは applyPanes の1か所（開け閉め・幅・利用者の開け直しは書き換えない）なので、
+  // 戻せば、機器一覧の開け閉め・幅・選んでいる機器は前のとおり。Esc では戻さない（端末へ送るキーのため。キーの処理は足さない）。端末の行と桁は、今の仕組み（fit）で合わせ直す。
+  const wideToggle = $('wide-toggle');
+  const topBar = document.querySelector('header.cp-top');   // 上の帯
+  const setWide = on => {
+    wideMode = on;
+    topBar.hidden = on;
+    wideToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const label = on ? '元に戻す' : '端末を広く表示';
+    wideToggle.setAttribute('title', label);
+    applyPanes();
+    requestAnimationFrame(() => {   // 上の帯の高さが変わる（幅は applyPanes が合わせる）。まだ描かれていないとき（applyPanes が何もしないとき）も、端末の大きさを合わせ直す
+      if (current !== null) fit(current);
+    });
+  };
+  wideToggle.addEventListener('click', () => setWide(!wideMode));
 
   const savePaneWidth = async width => {
     const result = await callApi(() => api().comfort_extra_save({ devices_pane_width: width }), '機器一覧の表示幅を保存できませんでした');
@@ -2772,7 +2835,10 @@
       : `${folderMoves.length > 0 ? 'フォルダを移動します。移動先のフォルダから継承する値に変わることがあります。' : moves.length > 0 ? '機器を移動します。移動先のフォルダで適用される値に変わります。' : '自動ログインのプロンプトのパターンを追加・変更します。'}内容を確認し、問題なければ［${applyText}］を押してください。`;
     $('protect-folders').replaceChildren(...folderMoves.map(item => folderMoveBox(item, result.move_note || '')));
     $('protect-items').replaceChildren(...(result.items || []).map(
-      item => lineOf('cp-protect-item', `${item.label}：${item.before_text} → ${item.after_text}`)));
+      item => lineOf('cp-protect-item', `${item.label}：${item.before_text} → ${item.after_text}`)),
+    // REQ-98：AI から頼まれた、フォルダを中身ごと消す・その戻しで、消える・戻るフォルダの保護された設定（同じ行の形。注意の文を足す）
+    ...(Array.isArray(result.folder_settings) ? result.folder_settings : []).map(
+      item => lineOf('cp-protect-item', `${item.label}：${item.before_text} → ${item.after_text}${typeof item.note === 'string' ? item.note : ''}`)));
     $('protect-moves').replaceChildren(...moves.map(moveBox));
     $('protect-prompts').replaceChildren(...prompts.map(item => promptBox(item, result.prompt_warning || '')));
     $('protect-lowerings').replaceChildren(...result.lowerings.map(lowering));
@@ -3346,7 +3412,7 @@
       return { ok: false, message: result.message };
     }
     fillExtra(result.comfort_extra, 'log');
-    logSay('保存しました。次回の接続から適用されます（現在の接続のログには影響しません）');
+    logSay('保存しました。次回の接続から適用されます（現在の接続のログには影響しません・ログファイルを切り替えたときは、新しいファイルから適用されます）');
     return { ok: true };
   };
   registerSaver({ key: 'log', tab: 'log', snapshot: logSnapshot, save: saveLog });
@@ -5694,6 +5760,24 @@
     }
   });
 
+  // ひな形を保存（REQ-95）：保存先を選ぶ窓は Python が開き、書くのも Python（画面からパスは渡さない）。同じ名前のファイルを置き換えるかは、その窓が確かめる。
+  // 保存できたら保存先を知らせ、そのパスを「取り込むファイル」の欄にも入れる。選ばずに閉じたら何もしない
+  $('import-template').addEventListener('click', async () => {
+    if (importNow === null) return;
+    const now = importNow;
+    const result = await callApi(() => api().devices_template_save());
+    if (importNow !== now) return;   // 待っている間に閉じた・開き直した
+    if (!result.ok) {
+      importSay(result.message, true);   // 窓が開けない・同じ名前がある・書けない：理由を出す
+      return;
+    }
+    if (result.path) {
+      $('import-file').value = result.path;
+      dropImportPreview();   // 欄の中身が変わったので、前の確認は使えない
+      importSay(`ひな形を保存しました（今の機器 ${result.devices} 台入り）: ${result.path}。機器を書き足してから［確認する］を押してください`);
+    }
+  });
+
   $('import-apply').addEventListener('click', async event => {
     if (event.isTrusted !== true) return;   // JavaScript から作ったクリックでは取り込まない（取り込むのは、人が実際に取り込みを押したときだけ）
     const now = importNow;
@@ -6055,6 +6139,22 @@
   $('device-menu-add').addEventListener('click', () => openDeviceDialog('', deviceMenuFolder === null ? undefined : deviceMenuFolder));
   $('tree-menu-add-device').addEventListener('click', () => openDeviceDialog('', undefined));
   $('tree-menu-add-folder').addEventListener('click', () => addFolderIn(''));
+  $('tree-menu-import').addEventListener('click', () => openImport(''));   // 取り込む先の初めの値は空（REQ-95）
+  // 機器一覧の見出しの［＋］（REQ-95）：空いた所の右クリックと同じメニューを、ボタンのすぐ下に開く（もう一度押すと閉じる。↓キーでも開ける）
+  const openAddMenu = () => {
+    const rect = devicesAddButton.getBoundingClientRect();
+    showMenu(treeMenu, rect.left, rect.bottom, false, devicesAddButton);
+    devicesAddButton.setAttribute('aria-expanded', 'true');
+  };
+  devicesAddButton.addEventListener('click', () => {
+    if (!treeMenu.hidden && menuOpener === devicesAddButton) hideMenus();
+    else openAddMenu();
+  });
+  devicesAddButton.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    openAddMenu();
+  });
   deviceTree.addEventListener('contextmenu', event => {   // 機器一覧の何も無い所の右クリック：機器を追加・フォルダを追加
     if (event.target instanceof Element && event.target.closest('.cp-device, .cp-folder-row') !== null) return;
     event.preventDefault();
@@ -6496,8 +6596,14 @@
     // REQ-86（ADR-0042）：チャットの形。conversationId は会話の id（Python が付ける。続けて質問すると同じ id で新しい作業になる）、turns は前の依頼（吹き出し・答えの数行・詳しいレポートの元。
     // メモリの中だけ）、userText は今の依頼の文、answerLines は今の答えの数行（3行まで）、statusDetail は状況の行から外した値（詳しいレポートの先頭に出す）、
     // callsLine は状況の行の「呼び出し N 回（今月 M／上限）」、usageLine は作業の前のその文、notes は会話の欄の知らせ、humanTurn は人の番か（［AI に戻す］を出す）
-    conversationId: '', turns: [], userText: '', answerLines: [], statusDetail: null, callsLine: '', usageLine: '', notes: [], humanTurn: false,
-    previous: null, previousOpen: false, previousBusy: false, previousAgain: false, unfinishedTurn: null, optionsOpen: false, resuming: false, stageBusy: false
+    conversationId: '', turns: [], userText: '', sentText: '', answerLines: [], statusDetail: null, callsLine: '', usageLine: '', notes: [], humanTurn: false,
+    previous: null, previousOpen: false, previousBusy: false, previousAgain: false, unfinishedTurn: null, optionsOpen: false, resuming: false, stageBusy: false,
+    // REQ-96（ADR-0046）：AI にアプリの操作を頼む。appLines は今の依頼で行った操作の1行ずつ（{ text, level }。文字は textContent だけで出す）、appRunning はアプリの操作の依頼が動いている間、
+    // appDone は終わった（次の依頼のとき、前の依頼として会話の上に積む）、runGen は動いている依頼の欄の番号（接続していないタブでは欄の番号。中止・答えの宛先）、
+    // appDestinations は接続していないタブで選べるプロファイルごとの送り先の接続先（送る前から欄に見せる）
+    appLines: [], appRunning: false, appDone: false, runGen: 0, appDestinations: {},
+    // REQ-97（ADR-0047）：機器の一覧を渡して一括登録する。appRegistered は、この依頼で登録したことの知らせ（台数・フォルダ・［元に戻す］。押したかどうかは知らせごとに持つ）
+    appRegistered: []
   });
 
   // 承認単位の表示。「計画ごと」を設定していても、いまはステップごとに承認を求める（approval.py の注記と同じ内容）
@@ -6529,9 +6635,19 @@
   const aiPlatformArgs = tab => (isDirectSerial(tab) && aiPlatformOf(tab.ai) !== '' ? [aiPlatformOf(tab.ai)] : []);
 
   // 切断・接続前・その場で打った接続のタブでは、依頼の欄を使えない（理由を出す）。接続欄から直接つないだシリアルは使える（「シリアル」フォルダの決まりで。REQ-80）
+  // 接続していないタブでも、AI の欄を使える（REQ-96。ADR-0046 決定5）：頼めるのはアプリの操作だけ（接続・ログ・タブの切り替え・機器一覧の絞り込み）。調査は接続してから。
+  // 接続していないタブの欄は、Python が振った「欄の番号」（tab.appPane）で呼ぶ（aiAppOnly）
+  const aiAppOnly = tab => !tab.connected && !tab.closed;
+  // 資料の添付の口（ai_attach_file・ai_attach_remove）に渡す番号（REQ-97）：接続していないタブは欄の番号、つないでいるタブは接続の通し番号
+  const attachGen = tab => (aiAppOnly(tab) && tab.appPane !== null ? tab.appPane : tab.gen);
+  const AI_APP_PLACEHOLDER = '「コアスイッチに接続して」のように頼めます。機器の調査は、接続してから頼めます';
+  const AI_PLACEHOLDER = '調べたいことを入力';
+  // 接続していないタブの、資料の案内（REQ-97）。接続中のタブの案内（HTML の文）は、起動のときに覚えておき、タブを切り替えたら戻す
+  const AI_APP_ATTACH_HINT = '機器の一覧（Excel・CSV・テキストなど）は、依頼の欄へのドラッグ、またはコピー＆ペーストで渡せます。「この一覧の機器を登録して」のように頼めます。';
+  const aiAttachHintDefault = $('ai-attach-hint').textContent;
   const aiLocalProblem = tab => {
     if (tab.borrowed) return 'このタブは、別の AI の作業が使用中です。その作業が終わってから AI アシスタントを開始してください';
-    if (!tab.connected) return '機器に接続すると AI を使えます';
+    if (!tab.connected) return '';
     if (tab.request === null || typeof tab.request.device_name !== 'string' || tab.request.device_name === '') {
       if (isDirectSerial(tab)) return '';
       return 'AI は、機器一覧から接続した機器で使用できます。この機器を機器一覧に追加してから、ダブルクリックで接続してください';
@@ -6574,7 +6690,50 @@
   const refreshOpenAi = () => {
     if (aiOpen && current !== null) refreshAiOptions(current);
   };
+  // 接続していないタブ：選べるプロファイル（全部。初めは「今使う設定」）と、送り先の名前・接続先（送る前から欄に見せる）。何も送らない。初めて呼ぶと、欄の番号が振られる
+  const refreshAppOptions = async (tab, retried = false) => {
+    const asked = tab.appPane === null ? 0 : tab.appPane;
+    let result;
+    try {
+      result = await api().ai_app_options(asked);
+    } catch (error) {
+      return;
+    }
+    if (tab.closed || tab.connected) {
+      if (result && result.ok && tab.appPane === null) api().ai_app_forget(result.pane).catch(() => {});   // 答えを待つ間に閉じた・つないだ：振られた番号は使わない
+      return;
+    }
+    // 2026-12-08：AI が頼んだ接続が失敗した後、欄の番号を捨てた（依頼の終わり）のと行き違いに、古い番号での答え（このタブは開いていません）が届き、AI の欄が使えなくなっていた。
+    // 待つ間に番号が変わった・古い番号を断られたときは、その答えを使わず、新しい番号を振ってもらう（1回だけ）
+    if (asked !== 0 && (tab.appPane !== asked || (!result.ok && result.code === 'no_tab'))) {
+      if (tab.appPane === asked) {
+        tabByGen.delete(asked);
+        tab.appPane = null;
+      }
+      if (!retried && tab.appPane === null) refreshAppOptions(tab, true);
+      return;
+    }
+    if (result.ok) {
+      tab.appPane = result.pane;
+      tabByGen.set(result.pane, tab);
+      tab.ai.unavailable = '';
+      tab.ai.noPermission = null;
+      tab.ai.choices = result.choices.map(choice => ({ id: choice.id, name: choice.name, usage_line: '' }));
+      tab.ai.appDestinations = Object.fromEntries(result.choices.map(choice => [choice.id, choice.destination || '']));
+      tab.ai.destination = result.destination || '';
+      if (!tab.ai.choices.some(choice => choice.id === tab.ai.profileId)) tab.ai.profileId = result.default_id;   // 初めは「今使う設定」。選び直したら、そのタブの間はそれを使う
+    } else {
+      tab.ai.unavailable = result.message || '';
+      tab.ai.choices = [];
+    }
+    if (tab === current) renderAi();
+  };
+
   const refreshAiOptions = async tab => {
+    if (aiAppOnly(tab) && aiLocalProblem(tab) === '') {
+      refreshAppOptions(tab);
+      return;
+    }
     if (aiLocalProblem(tab) !== '') return;
     const gen = tab.gen;
     let result;
@@ -6790,7 +6949,7 @@
     const parts = [ATTACH_KIND_LABELS[item.kind] || item.kind, attachSizeText(item.bytes), `${item.sections} 区切り`];
     if (item.images > 0) parts.push(`画像 ${item.images} 枚`);
     head.append(aiEl('span', 'cp-ai-attach-meta', parts.join('・')));
-    if (item.kind === 'pdf' || item.kind === 'xlsx' || ATTACH_LINE_KINDS.includes(item.kind)) {
+    if (!aiAppOnly(tab) && (item.kind === 'pdf' || item.kind === 'xlsx' || ATTACH_LINE_KINDS.includes(item.kind))) {   // 接続していないタブ（REQ-97）は、範囲の指定を出さない（読み方は AI が決め、人は表で確かめる）
       const range = aiEl('button', 'pilot-button pilot-button--secondary', '範囲…');
       range.type = 'button';
       range.disabled = locked;
@@ -6804,7 +6963,7 @@
     remove.type = 'button';
     remove.disabled = locked;
     remove.addEventListener('click', async () => {
-      const result = await attachCall(tab, () => api().ai_attach_remove(tab.gen, item.id));
+      const result = await attachCall(tab, () => api().ai_attach_remove(attachGen(tab), item.id));
       attachSayResults(tab, result);
       if (tab === current) renderAi();
     });
@@ -6892,6 +7051,15 @@
       aiSay(tab, 'AI の作業が動いている間、または資料を読んでいる間は、資料を足せません', true);
       return;
     }
+    if (aiAppOnly(tab) && tab.appPane === null) {   // 接続していないタブ（REQ-97）：欄の番号がまだ無ければ振ってもらう（資料はその番号で預ける）
+      tab.attachDropping = true;
+      await refreshAppOptions(tab);
+      tab.attachDropping = false;
+      if (tab.closed || tab.connected || tab.appPane === null) {
+        aiSay(tab, tab.ai.unavailable || '資料を足せません', true);
+        return;
+      }
+    }
     tab.attachDropping = true;
     aiSay(tab, '', false);
     const failed = [];
@@ -6909,7 +7077,7 @@
           failed.push(`${checked.name}：ファイルを読めませんでした`);
           continue;
         }
-        const result = await attachCall(tab, () => api().ai_attach_file(tab.gen, checked.name, data));   // 名前と中身だけ。パスは無い
+        const result = await attachCall(tab, () => api().ai_attach_file(attachGen(tab), checked.name, data));   // 名前と中身だけ。パスは無い
         if (Array.isArray(result.results)) {
           for (const row of result.results) if (row.ok !== true) failed.push(`${row.name}：${row.text}`);
         } else if (result.ok === false) {
@@ -6983,7 +7151,7 @@
     const left = attachLeft(state);
     const waiting = left > 0 || state.busy === true || state.data === null;
     $('ai-attach-send').disabled = waiting || state.sending === true;
-    $('ai-attach-wait').textContent = state.busy === true ? '更新しています…' : left > 0 && state.data !== null ? `あと ${(Math.ceil(left / 100) / 10).toFixed(1)} 秒で操作できます` : '';
+    $('ai-attach-wait').textContent = state.busy === true ? '更新しています…' : '';   // REQ-106：押せない 1 秒の残りの秒は出さない（ボタンを薄くするだけ）
     if (!waiting && attachTimer !== null) {
       clearInterval(attachTimer);
       attachTimer = null;
@@ -7060,6 +7228,20 @@
     }
     if (attachConfirm !== state) return;   // 途中でキャンセルされた
     state.busy = false;
+    if (result.ok === true && result.decide_first === true) {
+      // 資料つきの依頼が、機器の一覧の登録の頼みかもしれないとき（REQ-97）：先に AI が、アプリの操作か調査かを決める。確認の窓は作らず（開いていたら閉じ）、札なしで始める。
+      // 調査と決まったときは Python が「確認が要る」と断り（reopen_confirm）、startAi が確認の窓を開き直す。開き直した確認でまた「先に決める」と返ってきても、繰り返さない
+      if (state.reopened !== true) {
+        closeAttachConfirm();
+        startAi(tab, null);
+        return;
+      }
+      state.data = null;
+      $('ai-attach-message').textContent = 'プレビューを作れませんでした';
+      $('ai-attach-message').className = 'cp-prompt-line cp-cred-message-error';
+      attachTick();
+      return;
+    }
     if (!result.ok && result.code === 'carry_unusable') {
       // 前の資料だけで、しかも使えない：理由を欄に出し、使う印を外して、確認の画面は開かない
       applyMaterials(tab, result);
@@ -7097,18 +7279,23 @@
     if (attachDialog.open) attachDialog.close();
   };
 
-  const openAttachConfirm = tab => {
+  // reopened：「先に決める」の後で、調査と決まって開き直した確認の窓（REQ-97。もう一度「先に決める」を受けて繰り返さない）。note：開き直した理由（Python の文）
+  const openAttachConfirm = (tab, reopened = false, note = '') => {
     const ai = tab.ai;
     if (ai.running || ai.busy || !aiHasMaterials(ai)) return;
     if (ai.draft.trim() === '') {
       aiSay(tab, '依頼内容を入力してください', true);
       return;
     }
-    attachConfirm = { tab, token: '', shownAt: null, busy: true, data: null, sending: false };
+    if (aiAppOnly(tab)) {   // 接続していないタブ（REQ-97）：資料を添えていても、確認の窓は開かない（アプリの操作の依頼。資料を LLM に送る前の確認は、AI が出す問い register_send で行う）
+      startAppAi(tab);
+      return;
+    }
+    attachConfirm = { tab, token: '', shownAt: null, busy: true, data: null, sending: false, reopened };
     $('ai-attach-message').textContent = '';
     $('ai-attach-send').disabled = true;
     if (!attachDialog.open) attachDialog.showModal();
-    loadAttachPreview(attachConfirm, null, false);   // 選択の既定は Python が決める（送り先が全部「機密情報を送付可能な LLM」なら原文、そうでなければ伏せる。画像は送らない）
+    loadAttachPreview(attachConfirm, null, false, note);   // 選択の既定は Python が決める（送り先が全部「機密情報を送付可能な LLM」なら原文、そうでなければ伏せる。画像は送らない）
   };
 
   const cancelAttachConfirm = async () => {
@@ -7204,14 +7391,19 @@
     return items;
   };
 
-  const renderAiState = (ai, problem) => {
+  const renderAiState = (ai, problem, appOnly = false) => {
     $('ai-state').hidden = problem !== '';
     $('ai-status-calls').textContent = aiCallsLine(ai);
+    $('ai-status-calls').hidden = appOnly;   // 接続していないタブは、使用量を数えて出さない（送り先だけを見せる）
     const choose = ai.choices.length >= 2;   // プロファイルが複数あるときは、状況の行の中の選択で選ぶ（作業中は押せない）。1つなら名前だけ
     const chosen = aiChosenChoice(ai);
     const name = ai.running ? ai.profileName : (chosen !== undefined ? chosen.name : ai.profileName);
     $('ai-status-profile').textContent = name === '' ? '' : `LLM プロファイル：${name}`;
     $('ai-status-profile').hidden = choose || name === '';
+    // 接続していないタブ（REQ-96）：選んだプロファイルの送り先（名前と接続先）を、送る前から欄に見せる（ここへ送られる、と分かるように）
+    const destination = appOnly && chosen !== undefined ? (ai.appDestinations[chosen.id] || '') : '';
+    $('ai-status-dest').hidden = destination === '';
+    $('ai-status-dest').textContent = destination === '' ? '' : `送り先：${chosen.name}（${destination}）`;
     $('ai-notes').replaceChildren(...aiNoteItems(ai).map(([cls, text]) => aiEl('p', cls, text)));
   };
 
@@ -7510,8 +7702,131 @@
   let turnsShown = null;   // { ai, version }：同じ中身なら作り直さない（畳んだ進捗の開け閉め・スクロールの位置を保つ）
   const aiAnswerNodes = (lines, buttons) => {
     const nodes = lines.map((text, index) => aiEl('p', index === 0 ? 'cp-ai-answer-line cp-ai-answer-line--first' : 'cp-ai-answer-line', text));
-    nodes.push(buttons);
+    if (buttons !== null) nodes.push(buttons);   // アプリの操作の依頼（REQ-96）には、詳しいレポートが無い
     return nodes;
+  };
+  // 今のアプリの操作の依頼：行った操作の1行ずつ（文字は textContent だけ。機器名・フォルダ名を HTML にしない。REQ-96）。終わったら、次の依頼のとき前の依頼として積む
+  const renderAiApp = tab => {
+    const ai = tab.ai;
+    const box = $('ai-app-lines');
+    box.hidden = ai.appLines.length === 0 && ai.appRegistered.length === 0;
+    box.replaceChildren(...ai.appLines.map(line => aiEl('p', `cp-ai-app-line cp-ai-app-line--${line.level}`, line.text)), ...ai.appRegistered.map(entry => registeredCard(tab, entry)));
+  };
+
+  // 登録したことの知らせ（REQ-97。ai_app_registered）：台数・作ったフォルダ・LLM の注意書き・［元に戻す］。文字は textContent だけ。
+  // ［元に戻す］は、人が実際に押したときだけ ai_app_undo（その知らせの番号）を呼ぶ。押したら、結果を待つ間も、依頼が終わった後も、次の依頼が始まった後も、二度とは押せない（押したかどうかは知らせごとに持つ）。
+  // 戻せない理由（{ ok: false, message }）は、その知らせの下に出す。確認（undo_confirm）が要るときは、Python が問いを出す（ここでは何もしない）。
+  // 部品は知らせごとに1つだけ作って使い回す（今の依頼から、前の依頼の吹き出しへ移っても、同じ部品）
+  // 戻せるのは直前の変更1つだけ（Python が覚えるのも1つ）。新しい変更の知らせが来たら、前の知らせの［元に戻す］は押せなくする
+  // （公開前のレビューで見つけた：古い知らせのボタンを押すと、押した変更ではなく最新の変更を戻すカードが出ていた）。全部のタブで1つ
+  const undoEntries = [];
+  const SUPERSEDED_NOTE = 'このあと新しい変更をしたため、この変更は［元に戻す］では戻せません';
+  const rememberUndo = entry => {
+    if (entry.undo_available) {
+      for (const old of undoEntries.splice(0)) {
+        if (old.used === true) continue;
+        old.used = true;
+        old.superseded = true;
+        if (old.node !== undefined) {
+          const button = old.node.querySelector('.cp-ai-registered-undo');
+          if (button !== null) button.disabled = true;
+          old.node.append(aiEl('p', 'cp-ai-registered-undo-note', SUPERSEDED_NOTE));
+        }
+      }
+      undoEntries.push(entry);
+    }
+    return entry;
+  };
+
+  const registeredCard = (tab, entry) => {
+    if (entry.node !== undefined) return entry.node;
+    const box = aiEl('div', 'cp-ai-registered');
+    // REQ-98：機器一覧の変更（ai_app_changed）も同じ部品で出す（text は行った変更の1行、lines は変わった所の行、live_note は接続中のセッションの注意）
+    box.append(aiEl('p', 'cp-ai-registered-count', entry.text !== '' ? entry.text : `${entry.count} 台を登録しました`));
+    for (const line of entry.lines) box.append(aiEl('p', 'cp-ai-registered-line', line));
+    if (entry.live_note !== '') box.append(aiEl('p', 'cp-ai-registered-note', entry.live_note));
+    if (entry.folders.length > 0) box.append(aiEl('p', 'cp-ai-registered-folders', `作ったフォルダ：${entry.folders.join('・')}`));
+    if (entry.llm_note !== '') box.append(aiEl('p', 'cp-ai-registered-note', entry.llm_note));
+    const message = aiEl('p', 'cp-ai-registered-message cp-cred-message-error', '');
+    message.hidden = true;
+    if (entry.undo_available) {
+      const undo = aiEl('button', 'pilot-button pilot-button--secondary cp-ai-registered-undo', entry.undo_label);
+      undo.type = 'button';
+      undo.disabled = entry.used === true;
+      undo.addEventListener('click', async event => {
+        if (event.isTrusted !== true || entry.used === true) return;   // 人が実際に押したときだけ。二度押しは受けない
+        entry.used = true;
+        undo.disabled = true;
+        let result;
+        try {
+          // 欄の番号は、依頼が終わると捨てられる（つないだタブは接続の通し番号、そうでなければ新しい欄の番号で呼ぶ。戻す物を見せるカードを、今のタブの欄に出すため）
+          let gen = entry.gen;
+          if (!tab.closed) {
+            if (tab.connected) gen = tab.gen;
+            else {
+              if (tab.appPane === null) await refreshAppOptions(tab);
+              if (tab.appPane !== null) gen = tab.appPane;
+            }
+          }
+          result = await api().ai_app_undo(gen);
+        } catch (error) {
+          result = { ok: false, message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
+        }
+        if (result !== null && typeof result === 'object' && result.ok === false) {
+          message.textContent = typeof result.message === 'string' && result.message !== '' ? result.message : '元に戻せませんでした';
+          message.hidden = false;
+        }
+      });
+      box.append(undo);
+      if (entry.undo_note !== '') box.append(aiEl('p', 'cp-ai-registered-undo-note', entry.undo_note));
+    } else if (entry.undo_note !== '') {
+      box.append(aiEl('p', 'cp-ai-registered-undo-note', entry.undo_note));
+    }
+    if (entry.superseded === true) box.append(aiEl('p', 'cp-ai-registered-undo-note', SUPERSEDED_NOTE));   // 描く前に新しい変更が来ていた
+    box.append(message);
+    entry.node = box;
+    return box;
+  };
+
+  const registeredEntry = event => ({
+    gen: event.gen,
+    count: Number.isFinite(Number(event.count)) ? Number(event.count) : 0,
+    folders: Array.isArray(event.folders) ? event.folders.map(item => (typeof item === 'string' ? item : String(item === null || item === undefined ? '' : item.path !== undefined ? item.path : item.name))) : [],
+    llm_note: typeof event.llm_note === 'string' ? event.llm_note : '',
+    text: typeof event.text === 'string' ? event.text : '',
+    lines: Array.isArray(event.lines) ? event.lines.map(item => String(item)) : [],
+    live_note: typeof event.live_note === 'string' ? event.live_note : '',
+    undo_available: event.undo_available === true,
+    undo_label: typeof event.undo_label === 'string' && event.undo_label !== '' ? event.undo_label : '元に戻す',
+    undo_note: typeof event.undo_note === 'string' ? event.undo_note : '',
+    used: false
+  });
+  // 使い方の質問の答え（REQ-99。ai_app_answer）：本文は改行を残して textContent だけで入れる（HTML にしない。答えの中の文は信用しないデータ）。もとにした節の題を添える。
+  // 部品は知らせごとに1つだけ作って使い回す（registeredCard は entry.node があればそれを返す）
+  const answerEntry = event => {
+    const box = aiEl('div', 'cp-ai-registered cp-ai-answer');
+    box.append(aiEl('p', `cp-ai-answer-text${event.kind === 'not_written' ? ' cp-ai-answer-text--not-written' : ''}`, typeof event.text === 'string' ? event.text : ''));
+    const sources = Array.isArray(event.sources) ? event.sources.map(item => String(item)).filter(item => item !== '') : [];
+    if (sources.length > 0) box.append(aiEl('p', 'cp-ai-registered-note cp-ai-answer-sources', `もとにした説明：${sources.join('、')}`));
+    return { gen: event.gen, count: 0, folders: [], llm_note: '', text: '', lines: [], live_note: '', undo_available: false, undo_label: '', undo_note: '', used: false, node: box };
+  };
+  // 前の依頼を会話の上に積む（調査の依頼も、アプリの操作の依頼も。次の依頼が始まるとき）
+  const stackPreviousTurn = ai => {
+    if (ai.userText === '') return;
+    if (ai.outcome !== null) {   // 続けての質問（REQ-86）：前の依頼（吹き出し・進み具合・答え）を、会話の上に積む
+      ai.turns.push({
+        task_id: ai.taskId, ask: ai.userText, answer_lines: ai.answerLines.length > 0 ? ai.answerLines : aiAnswerFallback(ai.outcome), outcome: ai.outcome, steps: ai.steps,
+        status_detail: ai.statusDetail, state: ai.state, report_text: ai.reportText, notes: aiNoteItems(ai), progressOpen: false, latest: false, has_report: true
+      });
+    } else if (ai.appDone === true) {
+      ai.turns.push({
+        task_id: ai.taskId, ask: ai.userText, answer_lines: ai.appLines.map(line => line.text), app: true, outcome: null, steps: [], status_detail: null, state: null,
+        report_text: '', notes: [], progressOpen: false, latest: false, has_report: false, registered: ai.appRegistered
+      });
+    }
+    ai.appLines = [];
+    ai.appDone = false;
+    ai.appRegistered = [];   // 登録の知らせ（REQ-97）は前の依頼へ移った（同じ部品・同じ「押した」の印のまま）
   };
   const aiTurnNode = (tab, turn) => {
     const root = aiEl('div', 'cp-ai-turn');
@@ -7542,7 +7857,8 @@
     copy.addEventListener('click', () => copyTurnReport(tab, turn, copy));
     buttons.append(open, copy);
     const answer = aiEl('section', 'pilot-bubble pilot-bubble--ai cp-ai-bubble cp-ai-answer');
-    answer.append(...aiAnswerNodes(turn.answer_lines, buttons));
+    answer.append(...aiAnswerNodes(turn.answer_lines, turn.app === true ? null : buttons));
+    if (turn.app === true && Array.isArray(turn.registered)) answer.append(...turn.registered.map(entry => registeredCard(tab, entry)));   // 前の依頼で登録したこと（［元に戻す］は、押したかどうかをそのまま引き継ぐ。REQ-97）
     root.append(answer);
     return root;
   };
@@ -7575,7 +7891,8 @@
   let aiDelayLive = null;   // いま見えている窓のボタンと残りの表示（0.1秒ごとに、この部品を直接書き換える。欄は作り直さない）
 
   const aiDelayLeft = ask => (typeof ask.shownAt === 'number' ? Math.max(0, AI_ANSWER_DELAY_MS - (aiNow() - ask.shownAt)) : AI_ANSWER_DELAY_MS);
-  const aiDelayText = left => `あと ${(Math.ceil(left / 100) / 10).toFixed(1)} 秒で操作できます`;
+  // REQ-106：押せない 1 秒の間も、残りの秒の文は出さない（ボタンを薄くするだけ。決定者 2026-12-08）。空の文の欄は CSS で隠れる
+  const aiDelayText = () => '';
 
   const stopAiDelayTimer = () => {
     if (aiDelayTimer !== null) clearInterval(aiDelayTimer);
@@ -7590,30 +7907,37 @@
       return;
     }
     const left = aiDelayLeft(live.ask);
-    if (left > 0) {
-      live.note.textContent = aiDelayText(left);
-      return;
-    }
-    live.note.hidden = true;
+    if (left > 0) return;
+    if (live.note !== null && live.note !== undefined) live.note.hidden = true;
     if (typeof live.refresh === 'function') live.refresh();   // AI の質問のカード：選んだ状態に合わせて、ボタンと欄を使えるようにする（REQ-73）
     else for (const button of live.buttons) button.disabled = live.ask.stale === true || live.ask.sending === true;
     stopAiDelayTimer();
+  };
+
+  // 答えに付ける照合値：承認の問いは binding_hash。LLM に送る内容の確認（register_send。REQ-97）は、［送る］のときだけ binding（見せた内容の照合値。［やめる］には付けない）。
+  // そのほかの問い（AI の質問・接続の一覧・読んだ表・元に戻す確認）には付けない
+  const aiAnswerBinding = (ask, value) => {
+    if (ask.kind === 'approval') return ask.binding_hash;
+    if (ask.kind === 'register_send' && value === ask.send_value && typeof ask.binding === 'string') return ask.binding;
+    return null;
   };
 
   const answerAi = async (tab, ask, value) => {
     if (tab.ai.ask !== ask || ask.stale === true || ask.sending === true) return;   // 出し直された・取り消された・もう答えた問いには答えない
     if (aiDelayLeft(ask) > 0) return;   // 出てから 1 秒は答えない（押せない形にした見た目だけに頼らない）
     const gen = tab.gen;
+    const askGen = typeof ask.gen === 'number' ? ask.gen : tab.gen;   // 問いの知らせに付いてきた番号（接続していないタブでは欄の番号。REQ-96）
+    const aiAppOnlyAsk = askGen !== tab.gen;
     ask.sending = true;
     renderAi();
     let result;
     try {
-      result = await api().ai_answer(tab.gen, ask.id, value, ask.kind === 'approval' ? ask.binding_hash : null);
+      result = await api().ai_answer(askGen, ask.id, value, aiAnswerBinding(ask, value));
     } catch (error) {
       result = { ok: false, code: 'error', message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
     }
     ask.sending = false;
-    if (!tab.connected || tab.gen !== gen) return;   // 答えを待つ間に切れた：問いはもう片付けてある
+    if (!aiAppOnlyAsk && (!tab.connected || tab.gen !== gen)) return;   // 答えを待つ間に切れた：問いはもう片付けてある（接続していないタブの欄の番号で聞いた問いは、つないだ後も同じ欄の番号で答える。REQ-96）
     if (result.ok) {
       if (tab.ai.ask === ask) tab.ai.ask = null;
       aiSay(tab, '', false);
@@ -7719,9 +8043,10 @@
   // 「パターン」ボタン：押すと、分類ルールの窓を、その行を開いた状態で出す（画面から渡すのは機種と識別子だけ）。人が実際に押したときだけ受ける。
   // 待っている承認はそのまま残る（窓を開くだけで、問いには何もしない）
   const patternButton = (a, tab, pattern, single) => {
-    const button = aiEl('button', 'pilot-button pilot-button--secondary cp-ai-pattern', single ? 'パターン' : `パターン：${pattern.name}`);
+    // 決定者 2026-12-09：「パターン」では分からないので「根拠を見る」（分類ルールの窓で、当たった型を開く）
+    const button = aiEl('button', 'pilot-button pilot-button--secondary cp-ai-pattern', single ? '根拠を見る' : `根拠を見る：${pattern.name}`);
     button.type = 'button';
-    button.title = `分類を決めた一覧の項目「${pattern.name}」を開く`;
+    button.title = `この判定のもとになった分類ルールの型「${pattern.name}」を開く`;
     button.disabled = a.sending === true;
     button.addEventListener('click', event => {
       if (event.isTrusted !== true) return;
@@ -7730,23 +8055,21 @@
     return button;
   };
 
+  // 各コマンドの横のラベル：判定をやさしい言葉で（「読むだけ（参照系）」）。決めたもの（型・LLM・許可リストなど）は指したときの説明と「詳細」に出し、
+  // 型に当たった行だけ［根拠を見る］を付ける（決定者 2026-12-09：「参照系・パターン」では分からない）
   const labelNodes = (line, a, tab) => {
-    const nodes = [aiEl('span', 'cp-ai-label', line.label)];
+    const label = aiEl('span', 'cp-ai-label', line.plain || line.label);
+    if (line.decision_text) label.title = line.decision_text;
+    const nodes = [label];
     const patterns = Array.isArray(line.patterns) ? line.patterns : [];
-    if (line.decision_label) {
-      nodes.push(aiEl('span', 'cp-ai-label-sep', '・'));
-      if (line.decision === 'pattern' && patterns.length > 0) patterns.forEach(pattern => nodes.push(patternButton(a, tab, pattern, patterns.length === 1)));
-      else nodes.push(aiEl('span', 'cp-ai-label', line.decision_label));
-    }
+    if (line.decision === 'pattern' && patterns.length > 0) patterns.forEach(pattern => nodes.push(patternButton(a, tab, pattern, patterns.length === 1)));
     if (line.marks.length > 0) nodes.push(aiEl('span', 'cp-ai-label-marks', `フラグ：${line.marks.join('・')}`));
     return nodes;
   };
 
   const detailsBox = (view, line) => {
     const box = aiEl('details', 'cp-ai-details');
-    const heads = ['詳細'];
-    if (view.added) heads.push(`送信時に付け足すもの：${view.added_note ? '終了マーカー' : '付け足し'}`);
-    box.append(aiEl('summary', '', heads.length > 1 ? `${heads[0]}（${heads[1]}）` : heads[0]));
+    box.append(aiEl('summary', '', '詳細'));   // 見出しは「詳細」だけ（付け足す文字の説明は中に出す。決定者 2026-12-09）
     if (view.added) {
       box.append(aiEl('p', '', `送信時にコードが付け足す文字：${view.added_note || '付け足し'}`));
       box.append(aiEl('pre', 'cp-ai-send-text cp-ai-send-added', view.added));
@@ -7755,6 +8078,7 @@
     box.append(aiEl('pre', 'cp-ai-send-text', view.full));
     if (line !== null) {
       box.append(aiEl('p', '', '分類と理由：'));
+      if (line.decision_text) box.append(aiEl('p', '', `判定のしかた：${line.decision_text}`));
       if (line.opaque) box.append(aiEl('p', '', '内容を判定できない実行：該当（LLM に問い合わせず「分類不明」としました）'));
       if (line.danger_words.length > 0) box.append(aiEl('p', '', `後半に危険なコマンド名を含む：${line.danger_words.join('・')}（LLM に問い合わせず「分類不明」としました）`));
       if (line.llm_judgment) box.append(aiEl('p', '', `LLM の判定：${line.llm_judgment}`));
@@ -7772,10 +8096,13 @@
       const view = given !== undefined ? given
         : { command, sent_command: command, differs: false, segments: [], added: '', added_note: '', full: a.send_texts[index] !== undefined ? a.send_texts[index] : command };
       const line = a.lines[index] !== undefined ? a.lines[index] : null;
-      const row = aiEl('div', 'cp-ai-cmd-row');
+      // 複数行のとき、承認が要る行に印を付ける（理由は一番上に出す。決定者 2026-12-09）
+      const needed = a.commands.length > 1 && Array.isArray(a.need_lines) && a.need_lines.includes(index + 1);
+      const row = aiEl('div', needed ? 'cp-ai-cmd-row cp-ai-cmd-row--need' : 'cp-ai-cmd-row');
       if (a.commands.length > 1) row.append(aiEl('span', 'cp-ai-cmd-number', `${index + 1}行目`));
       row.append(aiEl('pre', 'cp-ai-cmd-text', view.command));
       if (line !== null) row.append(...labelNodes(line, a, tab));
+      if (needed) row.append(aiEl('span', 'cp-ai-cmd-need', '← 承認が要るのはこの行'));
       nodes.push(row);
       if (view.differs) {
         nodes.push(aiEl('p', 'cp-ai-send-differs', '送信する文字列（コマンドと違います。印の付いた所が、変わった所・消えた所です）：'));
@@ -7789,10 +8116,14 @@
   const askBody = (a, tab) => {
     const nodes = [aiEl('h3', '', a.title)];
     if (a.kind === 'approval') {
-      nodes.push(askRow('機器名：', a.device));
-      nodes.push(askRow('ホスト名：', a.hostname || '（未登録）'));
-      nodes.push(askRow('承認モード：', a.stage_label));
-      nodes.push(askRow('承認単位：', a.unit));   // 計画ごとのときの「現在はステップごとに承認」は、次の「注記」の行に出る
+      // 承認が要る理由を一番上に（決定者 2026-12-09：一番下まで読まないと分からなかった）
+      const need = aiEl('div', 'cp-ai-need');
+      need.append(aiEl('p', 'cp-ai-need-title', '承認が必要な理由：'));
+      for (const text of a.need_reasons) need.append(aiEl('p', 'cp-ai-need-line', `- ${text}`));
+      nodes.push(need);
+      // 機器名・ホスト名・承認モードと単位は、短く1行ずつ（ADR-0015 決定5：ホスト名は未登録でも出す）
+      nodes.push(askRow('機器：', `${a.device}（ホスト名：${a.hostname || '未登録'}）`));
+      nodes.push(askRow('承認モード：', `${a.stage_label}（${a.unit}）`));   // 計画ごとのときの「現在はステップごとに承認」は、次の「注記」の行に出る
       if (a.unit_note) nodes.push(askRow('注記：', a.unit_note));
       nodes.push(...approvalCommands(a, tab));
       if (a.reply_to !== null) {
@@ -7802,8 +8133,6 @@
         nodes.push(aiEl('pre', '', a.reply));
       }
       if (a.heavy_read) nodes.push(aiEl('p', '', '高負荷フラグ：参照系ですが、機器や回線に負荷がかかるおそれがあります'));
-      nodes.push(aiEl('p', '', '承認が必要な理由：'));
-      for (const text of a.need_reasons) nodes.push(aiEl('p', '', `- ${text}`));
       if (a.must_off.length > 0) nodes.push(aiEl('p', 'cp-ai-must-off', `承認必須を無効にしている項目：${a.must_off.join('・')}`));
       if (a.ai_shell_note) nodes.push(aiEl('p', 'cp-ai-must-off cp-ai-shell-note', `AI 用シェル：${a.ai_shell_note}`));
       if (a.hop) {   // ほかの機器への乗り込み（REQ-65）：乗り込み元・行き先の機器の名前と、行き先のフォルダ。足したユーザーは「AI の案」と並べて見せる
@@ -7887,7 +8216,7 @@
     a.parts = [];
     const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--ai-question');
     card.append(aiEl('h3', '', a.title));
-    card.append(aiEl('p', 'cp-ai-ask-delay', a.phase === 'before' ? `調べる前の質問です（${a.number}回目）` : `調べている途中の質問です（${a.number}回目）`));
+    card.append(aiEl('p', 'cp-ai-ask-delay', a.app === true ? '操作についての質問です' : a.phase === 'before' ? `調べる前の質問です（${a.number}回目）` : `調べている途中の質問です（${a.number}回目）`));
     a.questions.forEach((question, index) => {
       const block = aiEl('div', 'cp-ai-q');
       block.append(aiEl('p', 'cp-ai-q-text', a.questions.length > 1 ? `問い${index + 1}：${question.text}` : question.text));
@@ -7902,6 +8231,14 @@
           if (a.stale === true || a.sending === true || aiDelayLeft(a) > 0) return;
           a.picks[index] = { choice: i + 1 };
           aiQuestionRefresh(a);
+        });
+        // ダブルクリックで、その選択肢を選んで答える（決定者 2026-12-08）。ほかの問いにまだ答えていないときは、選ぶだけ。守りは［答える］と同じ（人が実際に押した・出てから 1 秒・送っている途中は受けない）
+        button.addEventListener('dblclick', event => {
+          if (event.isTrusted !== true) return;
+          if (a.stale === true || a.sending === true || aiDelayLeft(a) > 0) return;
+          a.picks[index] = { choice: i + 1 };
+          aiQuestionRefresh(a);
+          if (!a.submit.disabled) answerAi(tab, a, aiQuestionAnswerValue(a));
         });
         list.append(button);
         return button;
@@ -7951,6 +8288,687 @@
     return card;
   };
 
+  // ---- 機器の一覧を渡して一括登録するときの3つのカード（REQ-97。承認とは別の種類の問い register_send・register_table・undo_confirm）
+  // register_send：LLM に送る文と送り先の確認（［送る］のときだけ、見せた内容の照合値 binding を答えに付ける）。register_table：読んだ表の確認（登録する行のチェック・直してもらう・機種の選び方）。
+  // undo_confirm：登録を元に戻す確認。どれも connect_pick と同じ守り：出てから 1 秒は押せない・人が実際に押した（動かした）ときだけ受ける（isTrusted）・自分では入力の位置を動かさない
+  // （入力の位置を動かす呼び出しも、自動で入る印も使わない）・文字は textContent だけ（機器名・列の名前・LLM の文も HTML にしない）・カードは問いに持たせて使い回す（描き直しても選んだ・書いたものが消えない）・
+  // 答えは answerAi 経由（古い問い・答え済みの問いには答えない）。押すまで、何も登録しない・何も送らない。
+  const AI_REGISTER_KINDS = ['register_send', 'register_table', 'undo_confirm', 'edit_table'];   // REQ-98：edit_table（機器一覧の編集の確かめの表）も同じ守りで出す
+  const REGISTER_REVISE_MAX = 500;   // 「直してもらう」の文の長さ（Python も同じ上限で確かめる）
+  const REGISTER_PLATFORM_CHOICES = [['', '選ばない'], ['linux', 'Linux'], ['cisco-ios', 'Cisco IOS']];
+
+  const registerLocked = a => a.stale === true || a.sending === true || aiDelayLeft(a) > 0;
+  const registerText = value => (value === undefined || value === null ? '' : String(value));
+  const registerItemText = item => (typeof item === 'string' ? item : item !== null && typeof item === 'object' ? registerText(item.name !== undefined ? item.name : item.text !== undefined ? item.text : item.path) : registerText(item));
+  const registerList = value => (Array.isArray(value) ? value : []);
+  const registerCount = value => (Array.isArray(value) ? value.length : Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0);
+
+  // 木の1行：「東京/本社」の形の文字列は、深さ（/ の数）で字下げして、最後の部分だけを出す。{ name か path, depth } の形も受ける
+  const registerFolderLine = item => {
+    let path = '';
+    let depth = null;
+    if (item !== null && typeof item === 'object') {
+      path = registerText(item.path !== undefined ? item.path : item.name);
+      if (Number.isInteger(item.depth) && item.depth >= 0) depth = item.depth;
+    } else {
+      path = registerText(item);
+    }
+    const parts = path.split('/');
+    const level = depth === null ? parts.length - 1 : depth;
+    const label = item !== null && typeof item === 'object' && item.name !== undefined && depth !== null ? registerText(item.name) : parts[parts.length - 1];
+    return aiEl('p', 'cp-ai-register-line cp-ai-register-folder', `${'　'.repeat(Math.min(level, 8))}${label}`);
+  };
+
+  const registerButton = (label, secondary, onPress) => {
+    const button = aiEl('button', secondary ? 'pilot-button pilot-button--secondary' : 'pilot-button', label);
+    button.type = 'button';
+    button.addEventListener('click', event => {
+      if (event.isTrusted !== true || button.disabled) return;   // 人が実際に押したときだけ
+      onPress();
+    });
+    return button;
+  };
+
+  const registerSection = (title, nodes) => {
+    const box = aiEl('div', 'cp-ai-register-section');
+    box.append(aiEl('p', 'cp-ai-register-title', title), ...nodes);
+    return box;
+  };
+
+  const registerFinish = (a, card, buttons) => {
+    const row = aiEl('div', 'cp-ai-buttons');
+    row.append(...buttons);
+    card.append(row);
+    a.note_delay = aiEl('p', 'cp-ai-ask-delay', '');
+    a.note_delay.hidden = true;
+    card.append(a.note_delay);
+    a.card = card;
+    return card;
+  };
+
+  // 送る画像1枚（REQ-102）：data:image/ で始まる URL のときだけ img で出す（それ以外は、画像を出さない）。名前・大きさ・注意の文は textContent だけ。HTML にしない
+  const REGISTER_IMAGE_PREFIX = 'data:image/';
+  const registerImageNode = (image, note) => {
+    if (image === null || typeof image !== 'object') return null;
+    const box = aiEl('div', 'cp-ai-register-image-box');
+    const url = typeof image.data_url === 'string' ? image.data_url : '';
+    if (url.startsWith(REGISTER_IMAGE_PREFIX)) {
+      const picture = document.createElement('img');
+      picture.className = 'cp-ai-register-image';
+      picture.alt = registerText(image.name);
+      picture.src = url;
+      box.append(picture);
+    }
+    box.append(aiEl('p', 'cp-ai-register-fact', `${registerText(image.name)}・幅 ${registerText(image.width)} × 高さ ${registerText(image.height)} px・${registerText(image.bytes)} バイト・SHA-256 ${registerText(image.sha256)}`));
+    if (registerText(image.warning) !== '') box.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning', registerText(image.warning)));
+    if (registerText(note) !== '') box.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning', registerText(note)));
+    return box;
+  };
+
+  // 送る列のチェック（REQ-102。表のとき）：チェックを変えると、外す列の並び {action: columns, excluded: [[シート, 列], ...]} を答えとして送り、本体が作り直したカードを待つ
+  // （このカードの［送る］は、選び直した後の新しいカードでだけ押せる）。人が実際に動かしたときだけ受ける・出てから 1 秒は動かせない・文字は textContent だけ
+  const registerColumnKeys = a => {
+    const keys = [];
+    for (const sheet of registerList(a.columns)) {
+      for (const column of registerList(sheet.columns)) keys.push({ sheet: sheet.sheet, column: column.column, selected: column.selected !== false });
+    }
+    return keys;
+  };
+
+  const registerSendUsable = a => registerText(a.reason) === '' && typeof a.binding === 'string' && a.binding !== '';
+
+  const registerSendRefresh = a => {
+    const locked = registerLocked(a);
+    a.sendButton.disabled = locked || !registerSendUsable(a);
+    a.cancelButton.disabled = locked;
+    for (const box of a.columnBoxes || []) box.disabled = locked;
+  };
+
+  const registerColumnsNode = (tab, a) => {
+    const sheets = registerList(a.columns);
+    a.columnBoxes = [];
+    if (sheets.length === 0) return null;
+    const section = aiEl('div', 'cp-ai-register-section');
+    section.append(aiEl('p', 'cp-ai-register-title', registerText(a.columns_title)));
+    const keys = registerColumnKeys(a);
+    for (const sheet of sheets) {
+      const table = aiEl('table', 'pilot-table cp-ai-register-table cp-ai-register-columns');
+      const head = aiEl('tr', '');
+      for (const title of ['送る', '列', '見出し', '値の例', '注意']) head.append(aiEl('th', '', title));
+      const thead = aiEl('thead', '');
+      thead.append(head);
+      table.append(thead);
+      const body = aiEl('tbody', '');
+      for (const column of registerList(sheet.columns)) {
+        const line = aiEl('tr', registerText(column.warning) !== '' ? 'cp-ai-register-row cp-ai-register-row--flagged' : 'cp-ai-register-row');
+        const mark = aiEl('td', '');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = column.selected !== false;
+        box.setAttribute('aria-label', `シート ${registerText(sheet.sheet)} の列 ${registerText(column.column)} を送る`);
+        const initial = box.checked;
+        box.addEventListener('change', async event => {
+          if (event.isTrusted !== true || registerLocked(a)) {
+            box.checked = initial;   // 人が実際に動かしたのではない・まだ押せない：受けない
+            return;
+          }
+          const excluded = [];
+          for (const key of keys) {
+            const on = key.sheet === sheet.sheet && key.column === column.column ? box.checked : key.selected;
+            if (!on) excluded.push([key.sheet, key.column]);
+          }
+          await answerAi(tab, a, { action: registerText(a.columns_action) || 'columns', excluded });
+          if (tab.ai.ask === a) box.checked = initial;   // 受け付けられなかった：問いは残っている。表示を戻す
+        });
+        a.columnBoxes.push(box);
+        mark.append(box);
+        line.append(mark);
+        for (const text of [column.column, column.header, column.example, column.warning]) line.append(aiEl('td', '', registerText(text)));
+        body.append(line);
+      }
+      table.append(body);
+      const wrap = aiEl('div', 'pilot-table-wrap');
+      wrap.append(aiEl('p', 'cp-ai-register-fact', `シート ${registerText(sheet.sheet)}${registerText(sheet.name) !== '' ? `「${registerText(sheet.name)}」` : ''}`), table);
+      section.append(wrap);
+    }
+    return section;
+  };
+
+  const registerSendCard = (tab, a) => {
+    const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--register');
+    card.append(aiEl('h3', '', a.title), aiEl('p', '', registerText(a.note)));
+    card.append(askRow('一覧：', registerText(a.list_name)), askRow('LLM プロファイル：', registerText(a.profile)), askRow('モデル：', registerText(a.model)), askRow('送り先：', registerText(a.destination)));
+    const columnsNode = registerColumnsNode(tab, a);
+    if (columnsNode !== null) card.append(columnsNode);
+    const imageNode = registerImageNode(a.image === undefined ? null : a.image, '');
+    if (imageNode !== null) card.append(imageNode);
+    if (registerText(a.reason) !== '') card.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning', registerText(a.reason)));
+    card.append(aiEl('p', 'cp-ai-register-title', 'LLM に送る文（この文だけを送ります）'), aiEl('pre', 'cp-ai-register-text', registerText(a.text)));
+    // REQ-101：一覧は伏せずにそのまま送る（捨てた列・伏せた行は無い）。パスワード・ユーザー名などらしい語があれば、注意の1行（textContent だけで入れる。送る文は変えない）
+    if (registerText(a.warning) !== '') card.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning', registerText(a.warning)));
+    const omitted = registerCount(a.omitted_rows);
+    if (omitted > 0) card.append(aiEl('p', 'cp-ai-register-fact', `省略した行：${omitted} 行`));
+    if (registerText(a.send_note) !== '') card.append(aiEl('p', 'cp-ai-register-fact', registerText(a.send_note)));
+    a.sendButton = registerButton(registerText(a.send_label), false, () => answerAi(tab, a, a.send_value));
+    a.cancelButton = registerButton(registerText(a.cancel_label), true, () => answerAi(tab, a, a.cancel_value));
+    a.refreshCard = () => registerSendRefresh(a);
+    return registerFinish(a, card, [a.sendButton, a.cancelButton]);
+  };
+
+  const registerUndoRefresh = a => {
+    const locked = registerLocked(a);
+    a.undoButton.disabled = locked;
+    a.cancelButton.disabled = locked;
+  };
+
+  const registerUndoCard = (tab, a) => {
+    const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--register');
+    card.append(aiEl('h3', '', a.title), aiEl('p', '', registerText(a.note)));
+    const devices = registerList(a.devices);
+    const folders = registerList(a.folders);
+    const keep = registerList(a.keep);
+    const changes = registerList(a.lines);   // REQ-98：戻す変更の行（例：「sw1 のホスト 192.0.2.21 → 192.0.2.11」）
+    if (changes.length > 0) card.append(registerSection(`元に戻す変更（${changes.length} 件）`, changes.map(item => aiEl('p', 'cp-ai-register-line', registerItemText(item)))));
+    if (devices.length > 0) card.append(registerSection(`元に戻す機器（${devices.length} 台）`, devices.map(item => aiEl('p', 'cp-ai-register-line', registerItemText(item)))));
+    if (folders.length > 0) card.append(registerSection(`消すフォルダ（${folders.length} 個）`, folders.map(item => aiEl('p', 'cp-ai-register-line', registerItemText(item)))));
+    if (keep.length > 0) card.append(registerSection('そのまま残すもの', keep.map(item => aiEl('p', 'cp-ai-register-line', registerItemText(item)))));
+    if (registerText(a.note_session) !== '') card.append(aiEl('p', 'cp-ai-register-fact', registerText(a.note_session)));
+    a.undoButton = registerButton(registerText(a.undo_label), false, () => answerAi(tab, a, a.undo_value));
+    a.cancelButton = registerButton(registerText(a.cancel_label), true, () => answerAi(tab, a, a.cancel_value));
+    a.refreshCard = () => registerUndoRefresh(a);
+    return registerFinish(a, card, [a.undoButton, a.cancelButton]);
+  };
+
+  const registerTableRefresh = a => {
+    const locked = registerLocked(a);
+    const count = a.checked.filter(Boolean).length;
+    a.boxes.forEach((box, index) => {
+      box.checked = a.checked[index];
+      box.disabled = locked;
+    });
+    for (const select of a.selects) select.disabled = locked;
+    a.registerButton.disabled = locked || count === 0;
+    a.registerButton.textContent = registerText(a.register_label).replace('{n}', String(count));
+    const left = Number(a.revisions_left) > 0 ? Math.floor(Number(a.revisions_left)) : 0;
+    a.reviseInput.disabled = a.stale === true || a.sending === true || left === 0;
+    a.reviseButton.disabled = locked || left === 0 || a.reviseText.trim() === '';
+    a.cancelButton.disabled = locked;
+  };
+
+  const registerTableCard = (tab, a) => {
+    const rows = registerList(a.rows);
+    a.checked = rows.map(row => row.checked === true && row.flagged !== true);   // 初めは、Python が選んだとおり。注意の印の付いた行は、人が選ぶまで外しておく
+    a.boxes = [];
+    a.selects = [];
+    a.reviseText = '';
+    const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--register cp-ai-ask--register-table');
+    card.append(aiEl('h3', '', registerText(a.title)));
+    if (registerText(a.note) !== '') card.append(aiEl('p', '', registerText(a.note)));
+    const table = aiEl('table', 'pilot-table cp-ai-register-table');
+    const head = aiEl('tr', '');
+    for (const title of ['', '機器名', 'ホスト', '接続方式', 'ポート', '機種', 'フォルダ', '認証情報', '注意']) head.append(aiEl('th', '', title));
+    const thead = aiEl('thead', '');
+    thead.append(head);
+    table.append(thead);
+    const body = aiEl('tbody', '');
+    rows.forEach((row, index) => {
+      const line = aiEl('tr', row.flagged === true ? 'cp-ai-register-row cp-ai-register-row--flagged' : 'cp-ai-register-row');
+      const mark = aiEl('td', '');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.setAttribute('aria-label', `${registerText(row.name)} を登録する`);
+      box.addEventListener('change', event => {
+        if (event.isTrusted !== true || registerLocked(a)) {
+          box.checked = a.checked[index];   // 人が実際に動かしたのではない・まだ押せない：受けない
+          return;
+        }
+        a.checked[index] = box.checked;
+        registerTableRefresh(a);
+      });
+      a.boxes.push(box);
+      mark.append(box);
+      line.append(mark);
+      for (const text of [row.name, row.host, row.kind, row.port, row.platform_label !== undefined ? row.platform_label : row.platform, row.folder, row.credential, row.flagged === true ? row.flag_text : '']) {
+        line.append(aiEl('td', '', registerText(text)));
+      }
+      body.append(line);
+    });
+    table.append(body);
+    const wrap = aiEl('div', 'pilot-table-wrap');
+    wrap.append(table);
+    // 画像から読んだ行のとき（REQ-102）：名前・ホストを見比べられるように、送った画像と注意を表のそばに出す
+    const imageNode = registerImageNode(a.image === undefined ? null : a.image, a.image_note);
+    if (imageNode !== null) card.append(imageNode);
+    if (rows.length > 0) card.append(wrap);
+    else card.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-empty', '登録できる機器は、まだありません'));   // 空の表（見出しとスクロールバーだけ）は出さない（画面で試して見つけた）
+    const newFolders = registerList(a.new_folders);
+    if (newFolders.length > 0) card.append(registerSection(`作るフォルダ（${newFolders.length} 個）`, newFolders.map(registerFolderLine)));
+    // REQ-106：入れるフォルダを選ぶ欄（今あるフォルダ・新しいフォルダの名前）。選んだ値は画面の中だけで、LLM には送らない
+    const folderChoices = registerList(a.folder_choices).map(registerText).filter(text => text !== '');
+    const folderPicker = (label, chosen, send) => {
+      const holder = aiEl('span', 'cp-ai-register-folder-pick');
+      const select = aiEl('select', 'pilot-input cp-ai-register-folder-select');
+      select.setAttribute('aria-label', label);
+      const NEW = '\u0000new';
+      const addOption = (value, text) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = text;
+        select.append(option);
+      };
+      addOption('', '選ばない');
+      for (const path of folderChoices) addOption(path, path);
+      addOption(NEW, registerText(a.new_folder_label) || '（新しいフォルダの名前を書く）');
+      const initial = folderChoices.includes(chosen) ? chosen : '';
+      select.value = initial;
+      const input = aiEl('input', 'pilot-input cp-ai-register-folder-new');
+      input.type = 'text';
+      input.placeholder = registerText(a.new_folder_placeholder);
+      input.setAttribute('aria-label', `${label}（新しいフォルダの名前）`);
+      input.hidden = true;
+      const ok = aiEl('button', 'pilot-button pilot-button--secondary cp-ai-register-folder-ok', '入れる');
+      ok.type = 'button';
+      ok.hidden = true;
+      select.addEventListener('change', async event => {
+        if (event.isTrusted !== true || registerLocked(a)) {
+          select.value = initial;   // 人が実際に動かしたのではない・まだ押せない：受けない
+          return;
+        }
+        if (select.value === NEW) {   // 新しいフォルダ：名前を書いて［入れる］で送る
+          input.hidden = false;
+          ok.hidden = false;
+          return;
+        }
+        input.hidden = true;
+        ok.hidden = true;
+        const picked = select.value;
+        if (picked !== '' && !folderChoices.includes(picked)) {
+          select.value = initial;
+          return;
+        }
+        const accepted = await send(picked);
+        if (!accepted && tab.ai.ask === a) select.value = initial;
+      });
+      ok.addEventListener('click', async event => {
+        if (event.isTrusted !== true || registerLocked(a)) return;
+        const typed = input.value.trim();
+        if (typed === '') return;
+        await send(typed);
+      });
+      a.selects.push(select);
+      holder.append(select, input, ok);
+      return holder;
+    };
+    const notImported = registerList(a.not_imported);
+    if (notImported.length > 0) {
+      const lines = notImported.map(item => {
+        const line = aiEl('div', 'cp-ai-register-line');
+        line.append(aiEl('span', '', `行 ${registerText(item.row)}：${registerText(item.name)}（${registerText(item.reason)}）`));
+        // 選ぶ欄には「機種」「フォルダ」の名前を付けて、行の文の下に並べる（画面で試して見つけた：名前の無い「選ばない」が2つ並び、どちらが何か分からなかった）
+        const picks = aiEl('div', 'cp-ai-register-picks');
+        const labeled = (name, control) => {
+          const field = aiEl('label', 'cp-ai-register-pick');
+          field.append(aiEl('span', 'cp-ai-register-pick-name', name), control);
+          picks.append(field);
+        };
+        if (item.pickable === true) {   // 機種が分からない行だけ：人が選ぶと、その行を入れた表を出し直してもらう（選ぶまで、その行は登録しない）
+          const select = aiEl('select', 'pilot-input cp-ai-register-platform');
+          select.setAttribute('aria-label', `行 ${registerText(item.row)} の機種`);
+          for (const [value, label] of REGISTER_PLATFORM_CHOICES) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = label;
+            select.append(option);
+          }
+          const chosen = REGISTER_PLATFORM_CHOICES.some(([value]) => value === item.chosen) ? item.chosen : '';
+          select.value = chosen;
+          select.addEventListener('change', async event => {
+            if (event.isTrusted !== true || registerLocked(a)) {
+              select.value = chosen;   // 人が実際に動かしたのではない・まだ押せない：受けない
+              return;
+            }
+            const picked = select.value;
+            if (!REGISTER_PLATFORM_CHOICES.some(([value]) => value === picked)) {
+              select.value = chosen;
+              return;
+            }
+            await answerAi(tab, a, { action: 'platform', row: item.row, platform: picked });
+            if (tab.ai.ask === a) select.value = chosen;   // 受け付けられなかった：問いは残っている。選び直しの表示を戻す
+          });
+          a.selects.push(select);
+          labeled('機種', select);
+        }
+        if (item.needs_folder === true) {   // REQ-106：フォルダが決まらない行：人が選ぶと、その行を入れた表を出し直してもらう（選ぶまで、その行は登録しない）
+          labeled('フォルダ', folderPicker(`行 ${registerText(item.row)} のフォルダ`, registerText(item.chosen_folder), async folder => {
+            if (folder === '' && registerText(item.chosen_folder) === '') return false;   // 選んでいない行の「選ばない」は何も送らない
+            await answerAi(tab, a, { action: 'folder', row: item.row, folder });
+            return tab.ai.ask !== a;
+          }));
+        }
+        if (picks.children.length > 0) line.append(picks);
+        return line;
+      });
+      // REQ-106：フォルダが決まらない行が1つ以上あるときだけ、「まとめてフォルダを入れる」欄を出す（行ごとに選んだ行は、Python が数えない）
+      const bulkFolder = a.bulk_folder !== null && typeof a.bulk_folder === 'object' ? a.bulk_folder : null;
+      if (bulkFolder !== null && registerCount(bulkFolder.count) > 0) {
+        const line = aiEl('div', 'cp-ai-register-line cp-ai-register-bulk');
+        line.append(aiEl('span', '', registerText(bulkFolder.label)));
+        line.append(folderPicker('フォルダが決まらない行に、まとめて入れるフォルダ', '', async folder => {
+          if (folder === '') return false;   // 「選ばない」は何も送らない
+          await answerAi(tab, a, { action: 'folder_all', folder });
+          return tab.ai.ask !== a;
+        }));
+        lines.unshift(line);
+      }
+      // REQ-103：機種が空の行が1つ以上あるときだけ、行の一覧の上に「まとめて同じ機種を入れる」欄を出す。行ごとに選んだ行・扱えない機種の行は、Python が数えない
+      const bulk = a.bulk_platform !== null && typeof a.bulk_platform === 'object' ? a.bulk_platform : null;
+      if (bulk !== null && registerCount(bulk.count) > 0) {
+        const line = aiEl('div', 'cp-ai-register-line cp-ai-register-bulk');
+        line.append(aiEl('span', '', registerText(bulk.label)));
+        const select = aiEl('select', 'pilot-input cp-ai-register-platform cp-ai-register-platform-all');
+        select.setAttribute('aria-label', '機種が空の行に、まとめて入れる機種');
+        for (const [value, label] of REGISTER_PLATFORM_CHOICES) {
+          const option = document.createElement('option');
+          option.value = value;
+          option.textContent = label;
+          select.append(option);
+        }
+        select.value = '';
+        select.addEventListener('change', async event => {
+          if (event.isTrusted !== true || registerLocked(a)) {
+            select.value = '';   // 人が実際に動かしたのではない・まだ押せない：受けない
+            return;
+          }
+          const picked = select.value;
+          if (picked === '' || !REGISTER_PLATFORM_CHOICES.some(([value]) => value === picked)) {
+            select.value = '';   // 「選ばない」は何も送らない
+            return;
+          }
+          await answerAi(tab, a, { action: 'platform_all', platform: picked });
+          if (tab.ai.ask === a) select.value = '';   // 受け付けられなかった：問いは残っている。表示を戻す
+        });
+        a.selects.push(select);
+        line.append(select);
+        lines.unshift(line);
+      }
+      // 人が機種・フォルダを選んで表に入った行は、選び直せるようにここに残すが、「登録しない行」の数には入れない（画面で試して見つけた：全部選んでも「登録しない行（3 行）」と出ていた）
+      const pickedCount = notImported.filter(item => item.picked === true).length;
+      // 機種・フォルダを選べば登録できる行は「登録しない行」と呼ばない（画面で試して見つけた：選べば登録できる1行が「登録しない行」の下にあった）
+      const waitingCount = notImported.filter(item => item.picked !== true && (item.pickable === true || item.needs_folder === true)).length;
+      const skippedCount = notImported.length - pickedCount - waitingCount;
+      const heading = [
+        waitingCount > 0 ? `選ぶと登録できる行（${waitingCount} 行）` : '',
+        pickedCount > 0 ? `選んで表に入れた行（${pickedCount} 行）` : '',
+        skippedCount > 0 ? `登録しない行（${skippedCount} 行）` : '',
+      ].filter(text => text !== '').join('・');
+      card.append(registerSection(heading, lines));
+    }
+    const existing = registerList(a.existing);
+    if (existing.length > 0) {
+      card.append(registerSection(`すでにある機器（${existing.length} 台。登録しません）`, existing.map(item => {
+        const parts = [`${registerText(item.name)}（${registerText(item.folder)}）`];
+        if (registerText(item.requested_folder) !== '' && item.requested_folder !== item.folder) parts.push(`一覧のフォルダ：${registerText(item.requested_folder)}`);
+        const differing = registerList(item.differing).map(registerItemText);
+        if (differing.length > 0) parts.push(`違う項目：${differing.join('・')}`);
+        if (item.moved === true) parts.push('フォルダが違います');
+        return aiEl('p', 'cp-ai-register-line', parts.join('　'));
+      })));
+    }
+    const missing = registerList(a.missing_credentials);
+    if (missing.length > 0) {
+      card.append(registerSection(`CommandPilot に無い認証情報（${missing.length}。登録は止めません）`,
+        missing.map(item => aiEl('p', 'cp-ai-register-line', `${registerText(item.message)}（使う機器：${registerList(item.devices).map(registerItemText).join('・')}）`))));
+    }
+    const secrets = registerList(a.secret_columns);
+    if (secrets.length > 0) card.append(aiEl('p', 'cp-ai-register-fact', `読まなかった列（パスワードなどの秘密）：${secrets.map(registerItemText).join('・')}`));
+    const omitted = registerCount(a.omitted_rows);
+    if (omitted > 0) card.append(aiEl('p', 'cp-ai-register-fact', `省略した行：${omitted} 行`));
+    // 直してもらう：文で頼む（500文字まで。3回まで）。空では押せない
+    const left = Number(a.revisions_left) > 0 ? Math.floor(Number(a.revisions_left)) : 0;
+    const revise = aiEl('div', 'cp-ai-register-revise');
+    const input = aiEl('textarea', 'pilot-input cp-ai-register-revise-text');
+    input.rows = 2;
+    input.maxLength = REGISTER_REVISE_MAX;
+    input.spellcheck = false;
+    input.setAttribute('placeholder', registerText(a.revise_placeholder));
+    input.setAttribute('aria-label', '直してほしいこと');
+    input.addEventListener('input', event => {
+      if (event.isTrusted !== true) {
+        input.value = a.reviseText;   // 人が打った文字ではない：受けない
+        return;
+      }
+      a.reviseText = input.value.slice(0, REGISTER_REVISE_MAX);
+      if (input.value !== a.reviseText) input.value = a.reviseText;
+      registerTableRefresh(a);
+    });
+    revise.append(input);
+    revise.append(aiEl('p', 'cp-ai-ask-delay cp-ai-register-left', left === 0 ? '直せるのは3回までです' : `あと ${left} 回、直してもらえます`));
+    card.append(revise);
+    if (registerText(a.undo_note) !== '') card.append(aiEl('p', 'cp-ai-register-fact', registerText(a.undo_note)));
+    a.registerButton = registerButton('', false, () => {
+      const chosen = [];
+      a.checked.forEach((on, index) => {
+        if (on) chosen.push(rows[index].index);
+      });
+      if (chosen.length === 0) return;
+      answerAi(tab, a, { action: 'register', rows: chosen });
+    });
+    a.reviseButton = registerButton(registerText(a.revise_label), true, () => {
+      const text = a.reviseText.trim().slice(0, REGISTER_REVISE_MAX);
+      if (text === '' || !(Number(a.revisions_left) > 0)) return;
+      answerAi(tab, a, { action: 'revise', text });
+    });
+    a.reviseInput = input;
+    a.cancelButton = registerButton(registerText(a.cancel_label), true, () => answerAi(tab, a, 'cancel'));
+    a.refreshCard = () => registerTableRefresh(a);
+    return registerFinish(a, card, [a.registerButton, a.reviseButton, a.cancelButton]);
+  };
+
+  // 機器一覧の編集の確かめの表（REQ-98。edit_table）：変わる所（今 → 新）・チェック（フォルダの候補は1つだけ）・移す先（親）の選び方・LLM の決まりが変わる印・［<何をするか>］・［やめる］。
+  // 答えは cancel か { action: 'select'|'run', rows: [行の番号（0から）], dest: 番号か null }。チェック・移す先を変えるたびに select を送り、本体が計画と印を作り直したカードを出し直す。
+  // 人が実際に押した・動かしたときだけ受ける（isTrusted）・出てから 1 秒は動かせない・文字は textContent だけ・カードは問いに持たせて使い回す。押すまで、何も書かない。
+  const editRowLines = row => registerList(row.lines).map(item => {
+    const before = registerText(item.before);
+    const after = registerText(item.after);
+    // 片方だけのとき（前が空：新しく付く値・後が空：変わらない値。例：フォルダの名前の変更の「中の機器 4 台」）は、矢印を出さない
+    const text = before !== '' && after !== '' ? `${before} → ${after}` : (before !== '' ? before : after);
+    return aiEl('p', 'cp-ai-edit-line', `${registerText(item.label)}：${text}`);
+  });
+
+  const editChosenRows = (a, rows) => {
+    const chosen = [];
+    a.checked.forEach((on, index) => {
+      if (on) chosen.push(rows[index].index);
+    });
+    return chosen;
+  };
+
+  const editTableRefresh = a => {
+    const locked = registerLocked(a);
+    const count = a.checked.filter(Boolean).length;
+    a.boxes.forEach((box, index) => {
+      box.checked = a.checked[index];
+      box.disabled = locked || a.selectable[index] !== true;
+    });
+    if (a.destSelect !== null) a.destSelect.disabled = locked;
+    a.runButton.disabled = locked || count === 0 || registerText(a.problem) !== '';
+    a.runButton.textContent = registerText(a.run_label);
+    a.cancelButton.disabled = locked;
+  };
+
+  const editTableCard = (tab, a) => {
+    const rows = registerList(a.rows);
+    a.checked = rows.map(row => row.checked === true && row.selectable !== false);
+    a.selectable = rows.map(row => row.selectable !== false);
+    a.boxes = [];
+    a.dest = Number.isInteger(a.dest_chosen) ? a.dest_chosen : null;
+    a.destSelect = null;
+    const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--register cp-ai-ask--edit-table');
+    card.append(aiEl('h3', '', registerText(a.title)));
+    if (registerText(a.note) !== '') card.append(aiEl('p', '', registerText(a.note)));
+    if (a.whole_delete === true) card.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning cp-ai-edit-whole', '中身ごと消えます'));
+    for (const text of registerList(a.notes)) card.append(aiEl('p', 'cp-ai-register-fact', registerText(text)));
+    const exclusive = a.exclusive === true;
+    const dests = registerList(a.dests);
+    const sendSelect = async () => {
+      await answerAi(tab, a, { action: 'select', rows: editChosenRows(a, rows), dest: a.dest });
+      if (tab.ai.ask === a) editTableRefresh(a);   // 受け付けられなかった：問いは残っている。表示を戻す
+    };
+    if (dests.length > 0) {
+      const line = aiEl('div', 'cp-ai-register-line cp-ai-edit-dest');
+      line.append(aiEl('span', '', `${registerText(a.dest_label)}：`));
+      const select = aiEl('select', 'pilot-input cp-ai-edit-dest-select');
+      select.setAttribute('aria-label', registerText(a.dest_label));
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = '選んでください';
+      select.append(blank);
+      dests.forEach((label, index) => {
+        const option = document.createElement('option');
+        option.value = String(index);
+        option.textContent = registerText(label);
+        select.append(option);
+      });
+      select.value = a.dest === null ? '' : String(a.dest);
+      select.addEventListener('change', event => {
+        if (event.isTrusted !== true || registerLocked(a)) {
+          select.value = a.dest === null ? '' : String(a.dest);   // 人が実際に動かしたのではない・まだ押せない：受けない
+          return;
+        }
+        const picked = select.value === '' ? null : Number(select.value);
+        if (picked !== null && !(Number.isInteger(picked) && picked >= 0 && picked < dests.length)) {
+          select.value = a.dest === null ? '' : String(a.dest);
+          return;
+        }
+        a.dest = picked;
+        sendSelect();
+      });
+      a.destSelect = select;
+      line.append(select);
+      card.append(line);
+    }
+    const list = aiEl('div', 'cp-ai-edit-rows');
+    rows.forEach((row, index) => {
+      const item = aiEl('div', registerText(row.error) !== '' ? 'cp-ai-edit-row cp-ai-edit-row--error' : 'cp-ai-edit-row');
+      const head = aiEl('label', 'cp-check cp-ai-edit-head');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.setAttribute('aria-label', `${registerText(row.title)} を行う`);
+      box.addEventListener('change', event => {
+        if (event.isTrusted !== true || registerLocked(a) || a.selectable[index] !== true) {
+          box.checked = a.checked[index];   // 人が実際に動かしたのではない・まだ押せない：受けない
+          return;
+        }
+        if (exclusive) a.checked = a.checked.map((_on, other) => other === index && box.checked);
+        else a.checked[index] = box.checked;
+        editTableRefresh(a);
+        sendSelect();
+      });
+      a.boxes.push(box);
+      head.append(box, aiEl('span', 'cp-ai-edit-title', registerText(row.title)));
+      item.append(head);
+      item.append(...editRowLines(row));
+      for (const text of registerList(row.details)) item.append(aiEl('p', 'cp-ai-register-line cp-ai-edit-detail', registerText(text)));
+      if (registerText(row.note) !== '') item.append(aiEl('p', 'cp-ai-register-fact', registerText(row.note)));
+      if (registerText(row.mark) !== '') item.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning cp-ai-edit-mark', registerText(row.mark)));
+      if (registerText(row.error) !== '') item.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning cp-ai-edit-error', registerText(row.error)));
+      list.append(item);
+    });
+    card.append(list);
+    if (registerText(a.problem) !== '') card.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning cp-ai-edit-problem', registerText(a.problem)));
+    if (registerText(a.confirm_note) !== '') card.append(aiEl('p', 'cp-ai-register-fact cp-ai-register-warning', registerText(a.confirm_note)));
+    if (registerText(a.undo_note) !== '') card.append(aiEl('p', 'cp-ai-register-fact', registerText(a.undo_note)));
+    a.runButton = registerButton('', false, () => {
+      const chosen = editChosenRows(a, rows);
+      if (chosen.length === 0 || registerText(a.problem) !== '') return;
+      answerAi(tab, a, { action: 'run', rows: chosen, dest: a.dest });
+    });
+    a.cancelButton = registerButton(registerText(a.cancel_label), true, () => answerAi(tab, a, registerText(a.cancel_value)));
+    a.refreshCard = () => editTableRefresh(a);
+    return registerFinish(a, card, [a.runButton, a.cancelButton]);
+  };
+
+  const registerCard = (tab, a) => {
+    if (a.card !== undefined) return a.card;
+    if (a.kind === 'register_send') return registerSendCard(tab, a);
+    if (a.kind === 'undo_confirm') return registerUndoCard(tab, a);
+    if (a.kind === 'edit_table') return editTableCard(tab, a);
+    return registerTableCard(tab, a);
+  };
+
+  // ---- 接続する機器のチェックの一覧のカード（REQ-96。承認とは別の種類の問い connect_pick）
+  // 機器名・フォルダ・ホストを textContent だけで入れる（HTML にしない）。［すべて選ぶ］と［<N> 台に接続］（0台のときは押せない）・［やめる］。押すまで、何もつながない。
+  // 今の承認の窓と同じ守り：出てから 1 秒は全部のボタンとチェックが使えない・人が実際に押した・動かしたときだけ受ける（isTrusted）・自分では入力の位置を動かさない。
+  // 答えは、選んだ機器の番号（1から）の並び [{ device: 番号 }] か、文字 cancel だけ（承認の答えや照合値は付けない）。カードは問いに持たせて使い回す（描き直しても、選んだものが消えない）
+  const connectPickRefresh = a => {
+    const locked = a.stale === true || a.sending === true || aiDelayLeft(a) > 0;
+    const count = a.checked.filter(Boolean).length;
+    a.boxes.forEach((box, index) => {
+      box.checked = a.checked[index];
+      box.disabled = locked;
+    });
+    a.all.disabled = locked;
+    a.connect.disabled = locked || count === 0;
+    a.connect.textContent = a.connect_label.replace('{n}', String(count));
+    a.cancel.disabled = locked;
+  };
+
+  const connectPickCard = (tab, a) => {
+    if (a.card !== undefined) return a.card;
+    a.checked = a.items.map((_item, index) => a.preselected.includes(index));   // 初めは、Python が決めたとおり（1台を頼まれて候補が複数：どれも選ばない／複数を頼まれた：全部選ぶ）
+    a.boxes = [];
+    const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--connect-pick');
+    card.append(aiEl('h3', '', a.title), aiEl('p', 'cp-ai-ask-delay', a.note));
+    const list = aiEl('div', 'cp-ai-pick-list');
+    a.items.forEach((item, index) => {
+      const row = aiEl('label', 'cp-check cp-ai-pick-row');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.addEventListener('change', event => {
+        if (event.isTrusted !== true || a.stale === true || a.sending === true || aiDelayLeft(a) > 0) {
+          box.checked = a.checked[index];   // 人が実際に動かしたのではない・まだ押せない：受けない
+          return;
+        }
+        a.checked[index] = box.checked;
+        connectPickRefresh(a);
+      });
+      a.boxes.push(box);
+      row.append(box, aiEl('span', 'cp-ai-pick-name', item.name), aiEl('span', 'cp-ai-pick-folder', item.folder), aiEl('span', 'cp-ai-pick-host', item.host));
+      list.append(row);
+    });
+    card.append(list);
+    const all = aiEl('button', 'pilot-button pilot-button--secondary', a.select_all_label);
+    all.type = 'button';
+    all.addEventListener('click', event => {
+      if (event.isTrusted !== true || a.stale === true || a.sending === true || aiDelayLeft(a) > 0) return;
+      a.checked = a.items.map(() => true);
+      connectPickRefresh(a);
+    });
+    const connect = aiEl('button', 'pilot-button', '');
+    connect.type = 'button';
+    connect.addEventListener('click', event => {
+      if (event.isTrusted !== true || connect.disabled) return;
+      const chosen = a.checked.map((on, index) => (on ? { device: index + 1 } : null)).filter(item => item !== null);
+      if (chosen.length === 0) return;
+      answerAi(tab, a, chosen);
+    });
+    const cancel = aiEl('button', 'pilot-button pilot-button--secondary', a.cancel_label);
+    cancel.type = 'button';
+    cancel.addEventListener('click', event => {
+      if (event.isTrusted !== true || cancel.disabled) return;
+      answerAi(tab, a, a.cancel_value);
+    });
+    Object.assign(a, { all, connect, cancel });
+    const row = aiEl('div', 'cp-ai-buttons');
+    row.append(all, connect, cancel);
+    card.append(row);
+    a.note_delay = aiEl('p', 'cp-ai-ask-delay', '');
+    a.note_delay.hidden = true;
+    card.append(a.note_delay);
+    a.card = card;
+    return card;
+  };
+
   const renderAiAsk = tab => {
     const ai = tab.ai;
     const a = ai.ask;
@@ -7976,6 +8994,28 @@
       if (cardLeft > 0) {
         a.note.textContent = aiDelayText(cardLeft);
         aiDelayLive = { ask: a, buttons: [], note: a.note, refresh: () => aiQuestionRefresh(a) };
+      }
+      boxes.push(card);
+    } else if (a !== null && a.kind === 'connect_pick') {   // 接続する機器の一覧（REQ-96）：カードは問いに持たせて使い回す。出てから 1 秒は押せない
+      if (typeof a.shownAt !== 'number') a.shownAt = aiNow();
+      const card = connectPickCard(tab, a);
+      connectPickRefresh(a);
+      const pickLeft = aiDelayLeft(a);
+      a.note_delay.hidden = pickLeft <= 0;
+      if (pickLeft > 0) {
+        a.note_delay.textContent = aiDelayText(pickLeft);
+        aiDelayLive = { ask: a, buttons: [], note: a.note_delay, refresh: () => connectPickRefresh(a) };
+      }
+      boxes.push(card);
+    } else if (a !== null && AI_REGISTER_KINDS.includes(a.kind)) {   // 機器の一覧の一括登録（REQ-97）：LLM へ送る内容の確認・読んだ表の確認・元に戻す確認。カードは問いに持たせて使い回す。出てから 1 秒は押せない
+      if (typeof a.shownAt !== 'number') a.shownAt = aiNow();
+      const card = registerCard(tab, a);
+      a.refreshCard();
+      const registerLeft = aiDelayLeft(a);
+      a.note_delay.hidden = registerLeft <= 0;
+      if (registerLeft > 0) {
+        a.note_delay.textContent = aiDelayText(registerLeft);
+        aiDelayLive = { ask: a, buttons: [], note: a.note_delay, refresh: () => a.refreshCard() };
       }
       boxes.push(card);
     } else if (a !== null) {
@@ -8011,10 +9051,8 @@
         row.append(button);
       }
       box.append(row);
-      if (left > 0) {   // 残りを小さく出す。0.1秒ごとに、この部品とボタンだけを書き換える
-        delayNote = aiEl('p', 'cp-ai-ask-delay', aiDelayText(left));
-        box.append(delayNote);
-        aiDelayLive = { ask: a, buttons: answerButtons, note: delayNote };
+      if (left > 0) {   // REQ-106：残りの秒の文は出さない（ボタンを薄くするだけ）。0.1秒ごとに、ボタンだけを書き換える
+        aiDelayLive = { ask: a, buttons: answerButtons, note: null };
       }
       boxes.push(box);
     }
@@ -8621,9 +9659,9 @@
   // 今の依頼（と前の依頼の吹き出し）を、会話から外す（［新しい会話］）。記録は残っている
   const resetAiConversation = ai => {
     Object.assign(ai, {
-      conversationId: '', turns: [], userText: '', answerLines: [], statusDetail: null, callsLine: '', notes: [], humanTurn: false, unfinishedTurn: null, previous: null,
+      conversationId: '', turns: [], userText: '', sentText: '', answerLines: [], statusDetail: null, callsLine: '', notes: [], humanTurn: false, unfinishedTurn: null, previous: null,
       steps: [], state: null, ask: null, handover: null, wait: null, outcome: null, reportText: '', taskId: '', notices: [], requestNotice: '', shell: null, hop: null, hopNote: '',
-      progressOpen: true, focusStep: 0, detailOpen: true, message: '', messageError: false
+      progressOpen: true, focusStep: 0, detailOpen: true, message: '', messageError: false, appLines: [], appDone: false, appRegistered: []
     });
   };
   $('ai-new-conversation').addEventListener('click', async () => {
@@ -8679,6 +9717,7 @@
     const ai = tab.ai;
     if (ai.outcome !== null) ai.stoppedSeen = true;   // 欄を開いて見た：「止まった」の印は消す
     const problem = aiLocalProblem(tab) || ai.unavailable;
+    const appOnly = aiAppOnly(tab);   // 接続していないタブ（REQ-96）：頼めるのはアプリの操作だけ。添付・案件資料・乗り込み・音声入力・機種・承認モードは出さない
     renderAiCharacter(tab, problem);   // キャラクターの場面（オフのときは何も出さない。REQ-76）
     $('ai-unavailable').hidden = problem === '';
     $('ai-unavailable').textContent = problem;
@@ -8688,6 +9727,8 @@
     const askField = $('ai-ask');
     if (askField.value !== ai.draft) askField.value = ai.draft;
     askField.disabled = ai.running || problem !== '';
+    const placeholder = appOnly ? AI_APP_PLACEHOLDER : AI_PLACEHOLDER;   // 接続していないタブの案内：「『コアスイッチに接続して』のように頼めます。機器の調査は、接続してから頼めます」
+    if (askField.getAttribute('placeholder') !== placeholder) askField.setAttribute('placeholder', placeholder);
     const choicesKey = ai.choices.map(choice => choice.id).join('|');
     const select = $('ai-profile');
     if (select.dataset.choices !== choicesKey) {
@@ -8711,10 +9752,18 @@
     renderAiRag(tab, problem);
     renderAiHopRoute(tab, problem);
     renderVoice(tab, problem);
-    $('ai-stop').disabled = !ai.running || !tab.connected;   // 切れた後は、Python がもう取り消している
+    if (appOnly) {   // 接続していないタブ（REQ-96）：頼めるのはアプリの操作だけ。案件資料の検索・乗り込み・前の資料・音声入力は出さない（どれも、接続した機器の調査のためのもの）。
+      // 資料の添付だけは使える（REQ-97：機器の一覧を渡して登録を頼む）。範囲の指定は出さない
+      for (const id of ['ai-rag', 'ai-hop-route', 'ai-carry']) $(id).hidden = true;
+      voiceButton.hidden = true;
+      voiceButton.disabled = true;
+    }
+    $('ai-attach-hint').hidden = false;
+    if ($('ai-attach-hint').textContent !== (appOnly ? AI_APP_ATTACH_HINT : aiAttachHintDefault)) $('ai-attach-hint').textContent = appOnly ? AI_APP_ATTACH_HINT : aiAttachHintDefault;
+    $('ai-stop').disabled = !ai.running || (!tab.connected && !ai.appRunning);   // 切れた後は、Python がもう取り消している（接続していないタブのアプリの操作は、欄の番号で中止できる）
     // 手動で操作（REQ-86 決定4）：作業を終わらせず、人の番にする。人の番の間は［AI に戻す］に替わる
     $('ai-manual').hidden = ai.humanTurn;
-    $('ai-manual').disabled = !ai.running || ai.humanTurn || !tab.connected;
+    $('ai-manual').disabled = !ai.running || ai.humanTurn || !tab.connected || ai.appRunning === true;   // アプリの操作に、人の番は無い
     $('ai-resume').hidden = !(ai.running && ai.humanTurn);
     $('ai-resume').disabled = ai.resuming;
     const messageIsNew = ai.message !== '' && $('ai-message').textContent !== ai.message;
@@ -8723,11 +9772,19 @@
     $('ai-message').className = ai.messageError ? 'cp-prompt-line cp-cred-message-error' : 'cp-prompt-line';
     $('ai-new-conversation').disabled = ai.running || ai.busy || (!tab.connected && aiConversationEmpty(ai));   // つないでいなくて、片付ける会話も無い（W2）
     renderAiRecovery(tab);
-    renderAiState(ai, problem);
+    renderAiState(ai, problem, appOnly);
     renderAiStage(tab, problem);
+    if (appOnly) {   // 承認モードは、機器へ送るときの決まり。接続していないタブには出さない
+      $('ai-stage-field').hidden = true;
+      $('ai-stage-note').hidden = true;
+      $('ai-stage-adopt').hidden = true;
+    } else {
+      $('ai-stage-field').hidden = false;
+    }
     renderAiPrevious(tab, problem);
     renderAiTurns(tab);
     renderAiSteps(tab);
+    renderAiApp(tab);
     renderAiAnswer(tab);
     renderAiAsk(tab);
     if (aiReportDialog.open) renderAiReportDialog();
@@ -8783,10 +9840,21 @@
   // ---- 依頼・中止・手動に切り替える
   // 送信ボタン：依頼が空・作業中・使えない理由がある・機種が未選択・音声入力の途中（文字が入る前）は押せない
   const platformMissing = tab => isDirectSerial(tab) && aiPlatformOf(tab.ai) === '';   // 直接つないだシリアルは、機種を選ぶまで始められない（REQ-80）
+  // AI が動いている間は、送信ボタンを中止ボタンにする（決定者 2026-12-08。押すと［中止］と同じ）
+  const AI_SEND_TITLE = '送信（Enter。Shift＋Enter で改行）。AI には参照系コマンドだけを提案するよう指示し、機器へ送る前に必ず安全チェックを行います';
+  const AI_STOP_TITLE = '中止（送信中のステップは、結果を受け取ってから止まります。Ctrl+C は送りません）';
   const updateAiStart = tab => {
     const ai = tab.ai;
-    $('ai-start').disabled = ai.draft.trim() === '' || ai.running || ai.busy || (aiLocalProblem(tab) || ai.unavailable) !== ''
-      || platformMissing(tab) || (voiceActive() && voice.gen === tab.gen);
+    const button = $('ai-start');
+    const running = ai.running === true;
+    button.classList.toggle('pilot-chat-send--stop', running);
+    button.setAttribute('aria-label', running ? '中止' : '送信');
+    button.title = running ? AI_STOP_TITLE : AI_SEND_TITLE;
+    $('ai-start-send-icon').hidden = running;
+    $('ai-start-stop-icon').hidden = !running;
+    button.disabled = running ? (!tab.connected && !ai.appRunning)
+      : ai.draft.trim() === '' || ai.busy || (aiLocalProblem(tab) || ai.unavailable) !== ''
+        || platformMissing(tab) || (voiceActive() && voice.gen === tab.gen);
   };
   // token は、資料を添えたときの確認の画面で出した札（無ければ null）。資料があるのに札が無い始め方は、Python が断る（confirm_required）
   const startAi = async (tab, token) => {
@@ -8800,10 +9868,12 @@
       aiSay(tab, '機種を選んでください（Cisco IOS／Linux）', true);
       return null;
     }
+    if (aiAppOnly(tab)) return startAppAi(tab);   // 接続していないタブ（REQ-96）：アプリの操作だけ。欄の番号で頼む
     const gen = tab.gen;
     ai.busy = true;
     aiSay(tab, '', false);
     const sent = ai.draft;
+    ai.sentText = sent;   // 吹き出しに出す、送った文（REQ-105。メモリの中だけ。アプリの操作の依頼が始まった知らせで使い、使ったら空に戻す）
     let result;
     try {
       result = await api().ai_start(tab.gen, sent, ai.profileId === '' ? null : ai.profileId, token === undefined ? null : token, carryActive(ai), ai.rag === true, ai.hopInSession === true, ...aiPlatformArgs(tab));
@@ -8811,6 +9881,7 @@
       result = { ok: false, code: 'error', message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
     }
     ai.busy = false;
+    if (!result.ok) ai.sentText = '';
     if (!result.ok && !ai.running) {   // 始まらなかった：終わりの知らせは来ない
       aiTails.delete(gen);
       if (tab.ai !== ai && tab.ai.message === AI_TAIL_TEXT) aiSay(tab, '', false);
@@ -8828,16 +9899,67 @@
       aiSay(tab, '', false);
       return result;
     }
+    if (result.code === 'confirm_required' && result.reopen_confirm === true && aiHasMaterials(ai)) {
+      // 「先に決める」で始めたら、調査だった（REQ-97）：資料を送る前の確認が要る。確認の窓を開き直す（札は、その窓で作る）
+      aiSay(tab, '', false);
+      openAttachConfirm(tab, true, result.message || '');
+      return result;
+    }
     if (result.code === 'profile_required' && Array.isArray(result.choices)) ai.choices = result.choices;
     ai.noPermission = noPermissionOf(result);
     aiSay(tab, result.message || '調査を開始できませんでした', true);
     return result;
   };
+  // 接続していないタブから、アプリの操作を頼む（REQ-96）。送る先のプロファイルは、欄で人が選んだもの（初めは「今使う設定」）。欄の番号は ai_app_options が振ったもの
+  const startAppAi = async tab => {
+    const ai = tab.ai;
+    if (tab.appPane === null) await refreshAppOptions(tab);
+    if (tab.closed || tab.connected || tab.appPane === null) {
+      aiSay(tab, ai.unavailable || 'AI アシスタントを開始できません', true);
+      return null;
+    }
+    ai.busy = true;
+    aiSay(tab, '', false);
+    const sent = ai.draft;
+    const pane = tab.appPane;
+    ai.sentText = sent;   // 吹き出しに出す、送った文（REQ-105。メモリの中だけ）
+    let result;
+    try {
+      result = await api().ai_app_start(pane, sent, ai.profileId === '' ? null : ai.profileId);
+    } catch (error) {
+      result = { ok: false, code: 'error', message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
+    }
+    ai.busy = false;
+    if (!result.ok) ai.sentText = '';
+    if (tab.closed) return result;
+    if (result.ok) {
+      if (ai.draft.startsWith(sent)) ai.draft = ai.draft.slice(sent.length);   // 受理された文だけを入力欄から消す
+      if (result.attachments_cleared === true) ai.attachments = [];   // 送った資料は、Python が預かりから外した（REQ-97）：添付の一覧も空に
+      ai.previous = null;
+      setAiOpen(true);
+      aiSay(tab, '', false);
+      return result;
+    }
+    aiSay(tab, result.message || 'アプリの操作を始められませんでした', true);
+    return result;
+  };
   // 資料を添えてあるときは、「調査を開始」で確認の窓を開く（送る前に、送り先と実際に送る中身を確かめる）。ない（添えていない）ときは、今までどおり
-  $('ai-start').addEventListener('click', () => {
+  const sendAi = () => {
     if (current === null) return;
+    if (current.ai.running) {   // 動いている間は中止ボタン
+      stopAi(current);
+      return;
+    }
     if (aiHasMaterials(current.ai)) openAttachConfirm(current);
     else startAi(current, null);
+  };
+  $('ai-start').addEventListener('click', sendAi);
+  // Enter で送信・Shift+Enter で改行（決定者 2026-12-08）。日本語の変換中の Enter（確定）は送らない。動いている間の Enter は何もしない（中止は押したときだけ）
+  $('ai-ask').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing === true || event.keyCode === 229) return;
+    event.preventDefault();
+    if (current === null || current.ai.running || $('ai-start').disabled) return;
+    sendAi();
   });
   // LLM の許可が無いときのボタン（REQ-70）：そのフォルダの設定の窓を開く。閉じたら、許可が変わったかを読み直す（refreshOpenAi）
   $('ai-open-folder-settings').addEventListener('click', () => {
@@ -8858,24 +9980,26 @@
     updateAiStart(current);
   });
   $('ai-profile').addEventListener('change', () => {
-    if (current !== null) current.ai.profileId = $('ai-profile').value;
+    if (current === null) return;
+    current.ai.profileId = $('ai-profile').value;
+    if (aiAppOnly(current)) renderAi();   // 接続していないタブ：選んだプロファイルの送り先（名前と接続先）を、送る前に見せ直す（REQ-96）
   });
   $('ai-platform').addEventListener('change', () => {   // 機種を選ぶ（REQ-80。タブの間だけ覚える）
     if (current === null) return;
     current.ai.platform = AI_PLATFORMS.includes($('ai-platform').value) ? $('ai-platform').value : '';
     renderAi();
   });
-  $('ai-stop').addEventListener('click', async () => {
-    const tab = current;
+  const stopAi = async tab => {
     if (tab === null || !tab.ai.running) return;
     let result;
     try {
-      result = await api().ai_stop(tab.gen);
+      result = await api().ai_stop(tab.ai.runGen > 0 ? tab.ai.runGen : tab.gen);   // 接続していないタブのアプリの操作は、欄の番号で止める（REQ-96）
     } catch (error) {
       result = { ok: false, message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
     }
     aiSay(tab, result.ok ? '中止しています（送信中のステップは結果を受信してから停止します。Ctrl+C は送信しません）' : result.message, !result.ok);
-  });
+  };
+  $('ai-stop').addEventListener('click', () => stopAi(current));
   $('ai-manual').addEventListener('click', async () => {
     const tab = current;
     if (tab === null || !tab.ai.running) return;
@@ -9319,20 +10443,76 @@
     $('ai-report-message').textContent = !result.ok ? result.message : result.saved ? `保存しました：${result.file}` : '';
   });
 
+  // 利用者が打った文を吹き出しに出す文字（REQ-105）：見えない文字・見え方がだまされる文字（制御・書式・行区切り・段落区切り・対になっていないサロゲート・ASCII の空白以外の空白）を
+  // \xNN・\uNNNN にする（本体の shown_own と同じ考え）。改行・タブ・全角の空白はそのまま残す。CRLF は LF にそろえる。切り詰めない
+  const ownText = text => String(text).replace(/\r\n/g, '\n').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Zs}]/gu, ch => {
+    if (ch === '\n' || ch === '\t' || ch === ' ' || ch === '　') return ch;
+    const code = ch.codePointAt(0);
+    const hex = code.toString(16);
+    if (code < 0x100) return `\\x${hex.padStart(2, '0')}`;
+    return code <= 0xFFFF ? `\\u${hex.padStart(4, '0')}` : `\\U${hex.padStart(8, '0')}`;
+  });
+  // 今の依頼の吹き出しの文：貼り付けた一覧があるとき（pasted_lines が 1 以上）は、送ったときの入力欄の文を全部そのまま出す（REQ-105。「貼り付けた一覧：N 行」に置き換えない）。
+  // 本文は本体から送り返さない（画面が、送るときに覚えた sentText を使う。メモリの中だけ）。一覧が無い知らせ・sentText が無いときは、本体が送る依頼の文
+  const appUserText = (event, ai) => {
+    const lines = Number.isInteger(event.pasted_lines) && event.pasted_lines > 0 ? event.pasted_lines : 0;
+    const ask = typeof event.ask === 'string' ? event.ask : '';
+    return lines > 0 && typeof ai.sentText === 'string' && ai.sentText !== '' ? ownText(ai.sentText) : ask;
+  };
+
   // ---- Python から届く AI の知らせ
   const receiveAi = (tab, event, ai = tab.ai) => {   // ai：切断前の作業の終わりの知らせは、その作業の状態へ書く（今の接続の状態ではなく。REQ-93）
     switch (event.type) {
-      case 'ai_started':
-        if (ai.userText !== '' && ai.outcome !== null) {   // 続けての質問（REQ-86）：前の依頼（吹き出し・進み具合・答え）を、会話の上に積む
-          ai.turns.push({
-            task_id: ai.taskId, ask: ai.userText, answer_lines: ai.answerLines.length > 0 ? ai.answerLines : aiAnswerFallback(ai.outcome), outcome: ai.outcome, steps: ai.steps,
-            status_detail: ai.statusDetail, state: ai.state, report_text: ai.reportText, notes: aiNoteItems(ai), progressOpen: false, latest: false, has_report: true
-          });
+      case 'ai_app_started':   // アプリの操作の依頼が始まった（REQ-96）：前の依頼を積み、今の依頼の吹き出しを出す。行った操作は ai_app_line で1行ずつ届く
+        stackPreviousTurn(ai);
+        Object.assign(ai, { running: true, appRunning: true, appDone: false, appLines: [], appRegistered: [], runGen: event.gen, steps: [], state: null, ask: null, handover: null, wait: null,
+          outcome: null, reportText: '', taskId: event.task_id, destination: event.destination || '', profileName: event.profile || ai.profileName, targetsText: '',
+          requestNotice: '', shell: null, hop: null, hopNote: '', userText: appUserText(event, ai), sentText: '', answerLines: [], statusDetail: null, callsLine: '', notes: [], notices: [],
+          humanTurn: false, resuming: false, unfinishedTurn: null, previous: null, stoppedSeen: true, message: '', messageError: false });
+        aiChatPinned = true;
+        break;
+      case 'ai_app_line':   // 行った操作・断った理由・つながらなかった理由（1行ずつ。文字として出す）
+        ai.appLines.push({ text: String(event.text), level: event.level === 'warning' || event.level === 'error' ? event.level : 'info' });
+        aiChatPinned = true;
+        break;
+      case 'ai_app_registered':   // 機器の一覧を登録した（REQ-97）：台数・作ったフォルダ・LLM の注意書き・［元に戻す］を、会話に出す
+      case 'ai_app_changed':   // 機器・フォルダを編集・複製・移動・削除した（REQ-98）：行った変更・変わった所・［元に戻す］（同じ部品）
+        ai.appRegistered.push(rememberUndo(registeredEntry(event)));
+        aiChatPinned = true;
+        break;
+      case 'ai_app_settings':   // 登録コマンド・表示・接続とログの既定値を保存した（REQ-99）：表示・接続の欄の初めの値をすぐ入れ替え、変えた行と「戻せません」を会話に出す（同じ部品。［元に戻す］は出さない）
+        if (event.display !== null && typeof event.display === 'object') applyDisplay(event.display);   // 開いている全部のタブにすぐ効かせる
+        if (event.comfort_extra !== null && typeof event.comfort_extra === 'object') applyConnectDefaults(event.comfort_extra);   // 接続の欄の初めの値
+        ai.appRegistered.push(registeredEntry(event));
+        aiChatPinned = true;
+        break;
+      case 'ai_app_answer':   // 使い方の質問の答え（REQ-99）：文字（textContent）だけで出す。HTML にしない。もとにした節の題を添える
+        ai.appRegistered.push(answerEntry(event));
+        aiChatPinned = true;
+        break;
+      case 'ai_app_protected_confirm':   // 登録に、保護された設定の確認が要る（REQ-97）：新しい窓は作らず、今の取り込みと同じ確認の窓を開く（「変更する」を押したときだけ書かれる）
+        if (event.result !== null && typeof event.result === 'object' && Array.isArray(event.result.lowerings)) {
+          openProtect(event.result, (text, isError) => aiSay(tab, text, isError), result => afterEdit(result));
+        } else {
+          aiSay(tab, '保護された設定の確認を開けませんでした', true);
         }
+        break;
+      case 'ai_app_draft':   // 「つないで、ログの残り容量を調べて」：つないだタブの入力欄に調査の文を入れて止まる（送信は人が押す）
+        ai.draft = String(event.text);
+        break;
+      case 'ai_app_finished':
+        Object.assign(ai, { running: false, appRunning: false, appDone: true, runGen: 0, ask: null, wait: null });
+        if (tab.appPane !== null && tab.appPane === event.gen) {
+          forgetAppPane(tab);   // 欄の番号の役目は、この依頼で終わり（つないだタブは、これからは接続の通し番号で呼ぶ）
+          ai.attachments = [];   // 欄の番号で預けた資料も、番号と一緒に捨てられた（REQ-97）
+        }
+        break;
+      case 'ai_started':
+        stackPreviousTurn(ai);
         Object.assign(ai, { running: true, steps: [], state: null, ask: null, handover: null, wait: null, outcome: null, reportText: '',
           taskId: event.task_id, notices: [...event.notices, ...event.warnings], destination: event.destination, profileName: event.profile,
           targetsText: event.targets_text || '', requestNotice: '', shell: null, hop: null, hopNote: '',
-          conversationId: event.conversation_id || ai.conversationId, userText: event.ask || '', answerLines: [], statusDetail: null, callsLine: '', notes: [],
+          conversationId: event.conversation_id || ai.conversationId, userText: event.ask || '', sentText: '', answerLines: [], statusDetail: null, callsLine: '', notes: [],
           humanTurn: false, resuming: false, unfinishedTurn: null, previous: null,
           progressOpen: true, focusStep: 0, detailOpen: true,   // REQ-77：始めると進捗を開く
           stoppedSeen: true, message: '', messageError: false, marks: ai.marks });
@@ -9399,6 +10579,61 @@
     renderTabs();
   };
 
+  // ---- AI の欄から頼まれた操作（REQ-96。ADR-0046 決定1・2）：Python が確かめた操作を、画面の今の関数で行う（別の道は作らない）。
+  // タブの切り替えは activate、機器一覧の絞り込みは device-filter に入れて loadDevices、接続は一括接続と同じ（1台ごとに新しいタブ。今のタブが空ならそこ）、
+  // 再接続は reconnectTab、もう1つ開くは「同じ設定でもう1本」と同じ処理。接続・再接続・もう1つ開くは、頼みの印（appRequest）を付けて、結果を Python の依頼に答えてもらう。
+  // ホストキーの確認・認証の入力は、今までどおりそのタブで人が行う（AI は答えない）
+  const APP_SCREEN_SETTINGS_TABS = ['display', 'connect', 'credentials', 'commands', 'log', 'safety', 'ai', 'storage', 'update'];   // open_screen が開ける設定のタブ（index.html の data-settings-tab。Python の SETTINGS_TABS と同じ）
+  const appDo = event => {
+    const id = typeof event.id === 'string' && event.id !== '' ? event.id : null;
+    switch (event.op) {
+      case 'switch_tab': {
+        const tab = tabByGen.get(event.gen);
+        if (tab !== undefined && !tab.closed) activate(tab);
+        break;
+      }
+      case 'filter_devices':
+        $('device-filter').value = typeof event.query === 'string' ? event.query : '';
+        loadDevices();
+        break;
+      case 'connect': {
+        if (typeof event.name !== 'string' || id === null) break;
+        const tab = tabForNewConnection();
+        tab.appRequest = id;
+        connectTab(tab, { device_name: event.name }, null);   // 機器の設定は、Python が devices.json を読み直して決める（機器一覧のダブルクリックと同じ）
+        break;
+      }
+      case 'reconnect': {
+        const tab = tabByGen.get(event.gen);
+        if (tab === undefined || tab.closed || tab.request === null || tab.busy || tab.keyConfirm !== null || id === null) break;
+        tab.appRequest = id;
+        reconnectTab(tab, tab.request);
+        break;
+      }
+      case 'open_again': {
+        const source = tabByGen.get(event.gen);
+        if (source === undefined || source.closed || source.request === null || id === null) break;
+        const tab = addTab();   // 新しいタブで、同じ設定（パスワードは持たないので、要るときは小さな窓で聞く）
+        tab.appRequest = id;
+        connectTab(tab, source.request, null);
+        break;
+      }
+      case 'open_screen': {   // 画面を開くだけ（REQ-99。区分 D）：値は何も変えない。開く先は決まった名前の一覧だけを受ける（知らない名前は何もしない）。ほかの窓が開いているときは重ねて開かない
+        const target = typeof event.target === 'string' ? event.target : '';
+        if (target === 'none' || anyDialogOpen()) break;
+        if (APP_SCREEN_SETTINGS_TABS.includes(target)) {
+          openSettingsOn(target);
+        } else if (target === 'folder') {
+          if (typeof event.folder === 'string' && event.folder !== '') openFolderSettings(event.folder);
+        }
+        // 'ai_stage'（承認モード）は、画面の部品を動かさない（入力の位置も動かさない）。押す場所は、会話に出す案内の文だけで伝える
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
   // ---------------------------------------------------------------- Python→画面
 
   const receive = event => {
@@ -9430,6 +10665,10 @@
     }
     if (event.type === 'ai_stage_changed') {   // 承認モードが変わった（REQ-86）：全部のタブの枠とタイトルの印・AI の欄の選択を直す
       stageChanged(event.stage, event.label);
+      return;
+    }
+    if (event.type === 'ai_app_do') {   // AI の欄から頼まれたタブの切り替え・絞り込み・接続・再接続・もう1つ開く（REQ-96）：タブに属さない知らせ
+      appDo(event);
       return;
     }
     if (event.type === 'ai_open_tab') {   // AI が新しいタブを開く（REQ-67）：タブに属さない知らせ
@@ -9494,6 +10733,11 @@
         break;
       case 'title':
         setTitle(tab, event.title);
+        if (typeof event.lowered === 'string') {   // 安全の設定を保存した後の、下げた設定の印の作り直し（枠の印も直す。2026-12-08）
+          tab.lowered = event.lowered;
+          renderTabs();
+          if (tab === current) setWindowTitle();
+        }
         tab.aiTurn = event.ai_turn === true;   // AI の番の間だけ、端末の枠に「AI が打っています」（REQ-45）
         if (tab === current) render();
         break;
@@ -9531,7 +10775,18 @@
       case 'ai_human_turn':
       case 'ai_notice':
       case 'ai_finished':
+      case 'ai_app_started':   // アプリの操作の依頼（REQ-96）：始まり・1行ずつの結果・つないだタブの入力欄へ入れる調査の文・終わり
+      case 'ai_app_line':
+      case 'ai_app_registered':   // 機器の一覧の一括登録（REQ-97）：登録したことの知らせ・保護された設定の確認
+      case 'ai_app_changed':   // 機器一覧の編集・複製・移動・削除・フォルダの操作（REQ-98）：変更したことの知らせ
+      case 'ai_app_settings':   // 登録コマンド・表示・接続とログの既定値を保存した知らせ（REQ-99）
+      case 'ai_app_answer':   // 使い方の質問の答え（REQ-99）
+      case 'ai_app_protected_confirm':
+      case 'ai_app_draft':
+      case 'ai_app_finished':
         receiveAi(tab, event);
+        // AI が機器一覧を変えたら（登録・編集・戻す）、機器一覧を描き直す（2026-12-08：窓が前に来るまで、作ったフォルダ・登録した機器が出なかった）
+        if (event.type === 'ai_app_registered' || event.type === 'ai_app_changed' || event.type === 'ai_app_finished') loadDevices();
         break;
       case 'voice_level':   // 音声入力（REQ-59）：音量・文字・直した文字・失敗・知らせ
       case 'voice_text':

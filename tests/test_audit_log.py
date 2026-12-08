@@ -79,6 +79,9 @@ VALID = {
     # REQ-80：接続欄から直接つないだシリアルで「シリアル」フォルダの決まりを当てた記録（ポート・速さ・プロンプトの名前・フォルダ・機種。画面だけ）
     "direct_serial_policy_applied": {"device": "C1000（シリアル COM3）", "port": "COM3", "baud": 9600, "prompt_name": "C1000",
                                      "folder": "シリアル", "platform": "cisco-ios"},
+    # REQ-96：AI の欄から頼まれたアプリの操作を、行う前と、人が接続の一覧で選んだ後に書く記録（画面だけ）。依頼の文は伏せ字の後。認証情報の欄は無い
+    "ai_app_action": {"phase": "before", "request": "core-sw01 につないで", "op": "connect", "category": "B", "target": "devices=1 count=one", "devices": [],
+                      "outcome": "planned"},
 }
 # 決めた入口（回答2）
 ALLOWED = {
@@ -101,6 +104,7 @@ ALLOWED = {
     "records_operation": {"pilot_call"},  # REQ-61：作業の記録の退避は、シリーズの他のソフトからの呼び出しだけ
     "rag_documents_found": {"gui", "cli"},  # REQ-75：AI が検索した案件資料を部品へ渡す前の記録。画面と CLI（flow run investigate も検索する）
     "direct_serial_policy_applied": {"gui"},  # REQ-80：直接つないだシリアルは画面（接続欄）だけ
+    "ai_app_action": {"gui"},  # REQ-96：AI の欄のアプリの操作は画面だけ（CLI・pilot_call・TTY でない CLI からは書けない）
     "llm_attachments_sent": {"gui", "cli"},  # REQ-72：資料を LLM へ送ることの記録は、確認の画面がある画面と、端末で人が yes と打った後の CLI だけ（REQ-74）
 }
 
@@ -126,7 +130,7 @@ def test_the_kinds_are_the_ones_in_the_requests():
                            "protected_setting_changed", "rule_override_changed", "protected_setting_manual_edit_found", "device_placed",
                            "folder_moved", "config_exported", "config_imported", "storage_mode_changed",
                            "storage_file_loaded", "storage_file_written", "host_key_removed", "command_approval", "target_checked",
-                           "records_operation", "rag_documents_found", "llm_attachments_sent", "direct_serial_policy_applied")
+                           "records_operation", "rag_documents_found", "llm_attachments_sent", "direct_serial_policy_applied", "ai_app_action")  # REQ-96 で ai_app_action を足した
     assert set(VALID) == set(KINDS) == set(ALLOWED)
     assert ENTRANCES == ("gui", "cli", "pilot_call")
 
@@ -726,6 +730,35 @@ def test_device_placed_is_written_from_the_screen_and_the_cli_only(path: Path, e
         with pytest.raises(AuditError) as caught:
             make(path, entrance).record("device_placed", **VALID["device_placed"])
         assert caught.value.code == "entrance_not_allowed"
+
+
+def test_requested_by_is_an_optional_field_of_the_register_records_and_old_records_without_it_still_verify(path: Path):
+    """REQ-97：AI から頼まれた登録・戻しの記録だけに ``requested_by``（値は ai）が付く。欄が無い記録（昔の記録・画面や CLI の記録）も、そのまま検証に通る。"""
+    log = make(path)
+    plain = log.record("device_placed", **VALID["device_placed"])
+    assert "requested_by" not in plain.payload  # 省けば欄は作らない
+    by_ai = log.record("device_placed", **VALID["device_placed"], requested_by="ai")
+    assert by_ai.payload["requested_by"] == "ai"
+    changed = log.record("protected_setting_changed", **VALID["protected_setting_changed"])
+    assert "requested_by" not in changed.payload
+    changed_by_ai = log.record("protected_setting_changed", **VALID["protected_setting_changed"], requested_by="ai")
+    assert changed_by_ai.payload["requested_by"] == "ai"
+    assert verify_audit_log(path).status == "ok" and verify_audit_log(path).records == 4  # 欄のある記録と無い記録が混ざっていても、鎖はつながる
+    assert [row.payload.get("requested_by") for row in read_audit_log(path).entries] == [None, "ai", None, "ai"]
+
+
+@pytest.mark.parametrize("value", [1, ["ai"], True])
+def test_requested_by_must_be_text_or_null(path: Path, value):
+    with pytest.raises(AuditError) as caught:
+        make(path).record("device_placed", **VALID["device_placed"], requested_by=value)
+    assert caught.value.code == "payload_invalid"
+
+
+@pytest.mark.parametrize("kind", ["host_key_accepted", "config_exported", "command_approval"])  # REQ-98：folder_moved は印（requested_by）を受けるようになった（test_audit_log_req98.py）
+def test_requested_by_is_not_a_field_of_the_other_kinds(path: Path, kind: str):
+    with pytest.raises(AuditError) as caught:
+        make(path).record(kind, **VALID[kind], requested_by="ai")
+    assert caught.value.code == "payload_invalid"
 
 
 @pytest.mark.parametrize("entrance, ok", [("gui", True), ("cli", True), ("pilot_call", False)])

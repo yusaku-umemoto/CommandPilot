@@ -9,6 +9,7 @@ from commandpilot.settings.devices import model
 from commandpilot.settings.devices.importer import ImportIssue, ImportOutcome, ImportPlan
 from commandpilot.settings.devices.listing import DeviceRow
 from commandpilot.settings.devices.model import Device
+from commandpilot.settings.devices.template import Written
 
 _LIST_HEADER = ("フォルダ", "名前", "方式", "ホスト", "ポート")
 
@@ -195,3 +196,11 @@ def render_import_json(outcome: ImportOutcome) -> str:
             "credentials_checked": plan.credentials_checked,
         }
     )
+
+
+def render_template(written: Written) -> str:
+    return f"ひな形を書きました（{written.kind}。今の機器 {written.devices} 台入り）: {written.path}"
+
+
+def render_template_json(written: Written) -> str:
+    return _dump({"written": True, "kind": written.kind, "path": str(written.path), "devices": written.devices})

@@ -1,0 +1,79 @@
+{
+  "input": {
+    "request": "登録して",
+    "form": "table",
+    "list_name": "devices.xlsx",
+    "list_text": "シート 1「機器」（列の数 3）\n行 1: ホスト | 方式 | 機器名\n行 2: 192.0.2.151 | telnet | old-sw01",
+    "sheets": [
+      {
+        "number": 1,
+        "name": "機器",
+        "column_count": 3,
+        "row_numbers": [
+          1,
+          2
+        ],
+        "rows_total": 2
+      }
+    ],
+    "line_count": 0,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "table",
+    "reading": {
+      "sheet": 1,
+      "header_row": 1,
+      "columns": [
+        {
+          "role": "host",
+          "column": 1
+        },
+        {
+          "role": "kind",
+          "column": 2
+        },
+        {
+          "role": "name",
+          "column": 3
+        }
+      ],
+      "fill_down_columns": [],
+      "kind_values": [
+        {
+          "value": "telnet",
+          "to": "telnet"
+        }
+      ],
+      "kind_default": "",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "fixed",
+        "fixed": "東京/本社",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "table",
+      "telnet",
+      "東京/本社"
+    ]
+  }
+}

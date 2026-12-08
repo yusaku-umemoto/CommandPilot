@@ -275,10 +275,11 @@ def test_the_harness_notices_when_the_ai_pane_screen_code_breaks(tmp_path):
     assert_scenario_check_fails("ai_pane", tmp_path, "typingBadge.hidden = tab.aiTurn !== true;", "typingBadge.hidden = true;")
     # 畳んでいる間・別のタブにいる間の印
     assert_scenario_check_fails("ai_pane", tmp_path, "const mark = tabs.some(tab => aiAttention(tab) !== '' && (!aiOpen || tab !== current));", "const mark = false;")
-    # 切断・接続前のタブでは、依頼の欄を使わせない
-    assert_scenario_check_fails("ai_pane", tmp_path, "if (!tab.connected) return '機器に接続すると", "if (false) return '機器に接続すると")
+    # 接続前のタブでも、依頼の欄を使える（REQ-96。ADR-0029 決定1 を直した）
+    assert_scenario_check_fails("ai_pane", tmp_path, "if (!tab.connected) return '';", "if (!tab.connected) return '機器に接続すると AI を使えます';")  # REQ-96：接続前のタブも使える（使えなくする向きに壊すと落ちる）
     # 承認のボタンの答えには、問いの ID と照合値を付ける
-    assert_scenario_check_fails("ai_pane", tmp_path, "ask.id, value, ask.kind === 'approval' ? ask.binding_hash : null", "ask.id, value, null")
+    assert_scenario_check_fails("ai_pane", tmp_path, "ask.id, value, aiAnswerBinding(ask, value)", "ask.id, value, null")   # REQ-97：照合値は aiAnswerBinding が付ける（承認は binding_hash）
+    assert_scenario_check_fails("ai_pane", tmp_path, "if (ask.kind === 'approval') return ask.binding_hash;", "")
     # 窓が出てから 1 秒は押せない形・押しても答えにならない・見えなかった間は数え直す（REQ-46）
     assert_scenario_check_fails("ai_pane", tmp_path, "if (left > 0) button.disabled = true;", "")
     assert_scenario_check_fails("ai_pane", tmp_path, "if (aiDelayLeft(ask) > 0) return;", "")

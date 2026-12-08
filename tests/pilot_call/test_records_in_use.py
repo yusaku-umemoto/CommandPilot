@@ -181,7 +181,7 @@ def test_switching_the_log_file_rewrites_the_marker(world, monkeypatch: pytest.M
     new_raw = w.ai.locations.data_dir / "logs" / "switched.log"
     opened.raw_log_path = new_raw
     opened.log = type("Log", (), {"state": "paused", "directory": new_raw.parent,
-                                  "switch_files": lambda self, name, directory: None})()
+                                  "switch_files": lambda self, name, directory, **settings: None})()
     opened.log_view = None
     monkeypatch.setattr(type(w.api), "_log_view", staticmethod(lambda opened: {}))
     result = w.api.log_switch(gen, "switched", str(new_raw.parent))

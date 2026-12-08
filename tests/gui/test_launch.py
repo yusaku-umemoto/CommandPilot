@@ -521,3 +521,40 @@ def test_run_without_the_menu_module_still_opens_the_window(tmp_path, monkeypatc
     with pytest.raises(Exited):
         launch.run(launch.prepare(locations_in(tmp_path)), environ={})
     assert "menu" not in calls["start"][1]
+
+
+def test_the_template_save_dialog_is_a_save_dialog_with_excel_and_csv_and_the_default_name(tmp_path, monkeypatch):
+    """REQ-95：［ひな形を保存…］の保存先を選ぶダイアログ。保存の種類で、既定の名前と Excel・CSV の選択肢を付ける。選ばずに閉じたら何も書かない。"""
+    calls: dict = {}
+    module = fake_webview(calls)
+    module.FileDialog = _FileDialogKinds  # type: ignore[attr-defined]
+    dialogs: list[tuple] = []
+    answers: list = []
+
+    def create_file_dialog(dialog, **kwargs):
+        dialogs.append((dialog, kwargs))
+        return answers.pop(0)
+
+    monkeypatch.setitem(sys.modules, "webview", module)
+    monkeypatch.setattr(os, "_exit", lambda code: (_ for _ in ()).throw(Exited(code)))
+    created = spy_on_api(monkeypatch)
+    with pytest.raises(Exited):
+        launch.run(launch.prepare(locations_in(tmp_path)), environ={})
+    calls["window"].create_file_dialog = create_file_dialog
+    api = created[0]
+    target = tmp_path / "chosen.csv"
+    answers.append(str(target))
+    assert api.devices_template_save() == {"ok": True, "path": str(target), "kind": "csv", "devices": 0}
+    assert target.read_bytes().startswith(b"\xef\xbb\xbf")
+    (dialog, kwargs), = dialogs
+    assert dialog == _FileDialogKinds.SAVE
+    assert kwargs["save_filename"] == "commandpilot-devices-template.xlsx"
+    assert [t.split(" ")[0] for t in kwargs["file_types"]] == ["Excel", "CSV"]
+    assert any("*.xlsx" in t for t in kwargs["file_types"]) and any("*.csv" in t for t in kwargs["file_types"])
+    answers.append(None)  # 選ばずに閉じた
+    assert api.devices_template_save() == {"ok": True, "path": None}
+    answers.append((str(tmp_path / "second.xlsx"),))  # 窓の部品によっては、並びで返す
+    assert api.devices_template_save()["kind"] == "xlsx"
+    assert (tmp_path / "second.xlsx").is_file()
+    api._shutdown()
+

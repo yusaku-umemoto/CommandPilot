@@ -1,0 +1,65 @@
+{
+  "input": {
+    "request": "登録して",
+    "form": "image",
+    "list_name": "rack.png",
+    "list_text": "（この一覧は、添えた画像1枚です。幅 640 × 高さ 480 px。画像の中の機器の一覧を読んでください）",
+    "sheets": [],
+    "line_count": 0,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "rows",
+    "reading": {
+      "sheet": 0,
+      "header_row": 0,
+      "columns": [],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "none",
+        "fixed": "",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [
+      {
+        "name": "core-sw10",
+        "host": "192.0.2.10",
+        "kind": "ssh",
+        "platform": "cisco-ios",
+        "folder": "東京/本社"
+      },
+      {
+        "name": "web-a02",
+        "host": "192.0.2.62",
+        "kind": "ssh",
+        "platform": "linux",
+        "folder": "東京/本社"
+      }
+    ],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "rows",
+      "core-sw10",
+      "192.0.2.10",
+      "web-a02"
+    ]
+  }
+}

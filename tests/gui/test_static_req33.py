@@ -24,7 +24,7 @@ def test_the_nine_storage_doors_are_public_and_the_javascript_calls_each_of_them
     source = js_source()
     for name in STORAGE_NAMES:
         assert name in PUBLIC_NAMES and f"api().{name}(" in source, name
-    assert len(PUBLIC_NAMES) == 132
+    assert len(PUBLIC_NAMES) == 137
 
 
 def test_the_storage_tab_has_the_mode_section_at_the_top_with_the_three_modes():

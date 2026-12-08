@@ -130,7 +130,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ):
         records_parser = pilot_sub.add_parser(records_name, help=records_help)
         records_parser.add_argument("--request", metavar="ファイル", required=True, help="依頼のファイル（pilot.call-request）")
-    devices = sub.add_parser("devices", help="機器一覧（フォルダの木）を見る・TSV や Excel から取り込む")
+    devices = sub.add_parser("devices", help="機器一覧（フォルダの木）を見る・TSV や Excel から取り込む・取り込み用のひな形を書く")
     devices_sub = devices.add_subparsers(dest="devices_command", parser_class=_Parser, metavar="サブコマンド")
     devices_list = devices_sub.add_parser("list", help="機器の一覧を出す（--json は効いている許可と必ず承認も出す）")
     devices_list.add_argument("--folder", metavar="パス", default=None, help="このフォルダとその下の機器だけ出す（例: 東京/本社）")
@@ -138,8 +138,11 @@ def _build_parser() -> argparse.ArgumentParser:
     devices_import.add_argument("file", metavar="ファイル", help="取り込む TSV・CSV（.csv はカンマ区切り）か .xlsx のファイル")
     devices_import.add_argument("--folder", metavar="パス", default=None, help="フォルダの列が空の行を入れるフォルダ（例: 東京/本社）。UnisonPilot の台帳では、unclassified の行はここに、それ以外はこの下のフォルダに入る")
     devices_import.add_argument("--dry-run", action="store_true", help="何を作る・足すかを出すだけ（書かない）")
+    devices_template = devices_sub.add_parser(
+        "template", help="取り込み用のひな形（見出しと今の機器一覧）を書く。.xlsx か .csv（既にあるファイルは上書きしない。設定は書かない）")
+    devices_template.add_argument("file", metavar="ファイル", help="書き出すファイル。名前の終わりを .xlsx か .csv にする（.xlsx は2枚目に列の説明、3枚目に記入例がつく）")
     _add_devices_edit(devices_sub)
-    for leaf in (devices_list, devices_import):
+    for leaf in (devices_list, devices_import, devices_template):
         leaf.add_argument(
             "--json", action="store_true", default=argparse.SUPPRESS, help="標準出力を1つの JSON にする"
         )
@@ -561,6 +564,20 @@ def _devices_edit(args: argparse.Namespace, environ: Mapping[str, str] | None, o
         guard.close()
 
 
+def _devices_template(args: argparse.Namespace, environ: Mapping[str, str] | None, out: TextIO, err: TextIO) -> int:
+    """devices template（REQ-95）。今の機器一覧を入れたひな形を書く。書けたら 0、断ったら 2（理由はエラー出力）。"""
+    from commandpilot.settings.devices import template
+
+    try:
+        devices = load_devices(devices_path(resolve_locations(environ=environ))).devices
+        written = template.write_template(Path(args.file).expanduser(), devices)
+    except (template.TemplateError, DevicesFileError) as exc:
+        print(exc, file=err)
+        return int(ExitCode.REJECTED)
+    print(render_devices.render_template_json(written) if args.json else render_devices.render_template(written), file=out)
+    return int(ExitCode.OK)
+
+
 def _devices(args: argparse.Namespace, environ: Mapping[str, str] | None, out: TextIO, err: TextIO) -> int:
     """devices list / devices import。終了コード 0 問題なし／2 受け付けなかった（エラー・読めないファイル）。"""
     locations = resolve_locations(environ=environ)
@@ -851,7 +868,7 @@ def main(
             if args.command == "devices" and not args.devices_command:
                 raise _UsageError(
                     "devices のサブコマンドを指定してください"
-                    f"（list・import・add・edit・remove・copy・move・folder・folder-settings・login-prompts）\n{parser.format_usage()}")
+                    f"（list・import・template・add・edit・remove・copy・move・folder・folder-settings・login-prompts）\n{parser.format_usage()}")
             if args.command == "credentials" and not args.credentials_command:
                 raise _UsageError(
                     f"credentials のサブコマンドを指定してください（list・check・add・set-password・remove）\n{parser.format_usage()}")
@@ -898,15 +915,17 @@ def main(
             return _part(args, environ, out, err, part_places)
         if args.command == "hostkeys":
             return _hostkeys(args, environ, out, err, stdin, secret_prompt)
-        if args.command == "devices" and args.devices_command not in ("list", "import"):
+        if args.command == "devices" and args.devices_command not in ("list", "import", "template"):
             return _devices_edit(args, environ, out, err, stdin, secret_prompt)
         if args.command == "commands" and args.commands_command != "list":
             return _commands_edit(args, environ, out, err, stdin, secret_prompt)
         if args.command == "devices":
-            guard = _enter("read" if args.devices_command == "list" else "write", environ, out, err, stdin, secret_prompt)
+            guard = _enter("read" if args.devices_command in ("list", "template") else "write", environ, out, err, stdin, secret_prompt)
             if guard.code is not None:
                 return guard.code
             try:
+                if args.devices_command == "template":
+                    return _devices_template(args, environ, out, err)
                 return _devices(args, environ, out, err)
             finally:
                 guard.close()

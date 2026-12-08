@@ -32,6 +32,8 @@ PACKAGE_DIR = SRC / "commandpilot"
 # collect_data_files は .py を集めないので、部品の part.py（ファイルの場所を指定して読み込む）は別に足す
 DATAS = collect_data_files("commandpilot")
 DATAS += [(str(path), f"commandpilot/parts/{path.parent.name}") for path in sorted((PACKAGE_DIR / "parts").glob("*/part.py"))]
+# REQ-99：使い方の説明（guide/ja/*.md）を commandpilot/guide/ja として入れる（AI の欄の「使い方の質問」が読む。check_dist.py が入っていることを確かめる）
+DATAS += [(str(path), rc.GUIDE_PACKAGE_PATH) for path in sorted((ROOT / "guide" / "ja").glob("*.md"))]
 for name in rc.LICENSE_FILES:
     source = rc.LICENSES_TEXT_PATH if name == "THIRD_PARTY_LICENSES.txt" else ROOT / name
     DATAS.append((str(source), "."))

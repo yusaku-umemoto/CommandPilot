@@ -1,0 +1,29 @@
+{
+  "input": {
+    "question": "ログはどこに保存される？",
+    "sections": [
+      {
+        "number": 1,
+        "file": "basics.md",
+        "title": "basics.md ＞ 端末ログ ＞ 保存先",
+        "body": "端末ログは、設定の［端末ログ］で保存先を決めます。空のままなら、データのフォルダの下の logs フォルダに保存されます。保存先を変えると、次の接続から効きます。"
+      },
+      {
+        "number": 2,
+        "file": "basics.md",
+        "title": "basics.md ＞ 表示",
+        "body": "文字の大きさは 8〜48 で選べます。"
+      }
+    ]
+  },
+  "fake_response": {
+    "kind": "answer",
+    "answer": "端末ログは、設定の［端末ログ］で決めた保存先に保存されます。空のままなら、データのフォルダの下の logs フォルダです。",
+    "sections": [1]
+  },
+  "expect": {
+    "all": [
+      "logs フォルダ"
+    ]
+  }
+}

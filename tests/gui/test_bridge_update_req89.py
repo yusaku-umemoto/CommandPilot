@@ -60,7 +60,7 @@ def rig(tmp_path: Path):
 def test_the_three_doors_are_public_and_nothing_else_of_the_update_part_is(rig):
     for name in ("update_check", "update_open_releases", "update_startup_check"):
         assert name in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
 
 
 def test_the_settings_window_value_has_the_version_the_source_flag_and_the_auto_setting(rig, monkeypatch):

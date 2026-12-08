@@ -70,16 +70,15 @@ module.exports = async h => {
   a.equal(h.el('ai-toggle').getAttribute('aria-expanded'), 'false');
   result.initial = { hidden: pane.hidden, edge: !h.el('ai-edge').hidden };
 
-  // ---- 接続前のタブでは、依頼の欄を使えない（理由を出す）
+  // ---- 接続前のタブでも、依頼の欄を使える（REQ-96。ADR-0029 決定1 を直した：頼めるのはアプリの操作だけ。調査は接続してから）
   h.fire('ai-toggle', 'click');
   await h.settle();
   a.equal(pane.hidden, false);
   a.equal(pane.style.width, '360px');   // 既定の幅
   a.equal(h.el('ai-toggle').getAttribute('aria-expanded'), 'true');
-  a.equal(h.el('ai-unavailable').hidden, false);
-  a.ok(h.el('ai-unavailable').textContent.includes('機器に接続すると AI を使えます'));
+  a.equal(h.el('ai-unavailable').hidden, true);   // 使えない理由は出さない
   a.equal(h.el('ai-start').disabled, true);
-  a.equal(h.el('ai-ask').disabled, true);
+  a.equal(h.el('ai-ask').disabled, false);   // 打てる（空では送れない）
   a.equal(called(calls, 'ai_options').length, 0);   // 接続前は、Python に聞かない
 
   // ---- その場で打った接続では使えない
@@ -206,7 +205,7 @@ module.exports = async h => {
   await h.settle();
   a.equal(h.all('#ai-steps li').length, 0);   // T3 の欄は空
   a.equal(askBox.children.length, 0);
-  a.ok(h.el('ai-unavailable').textContent.includes('機器に接続すると AI を使えます'));
+  a.equal(h.el('ai-unavailable').hidden, true);   // 接続前のタブも、アプリの操作は頼める（REQ-96）
   a.equal(h.el('ai-toggle-mark').hidden, false);   // 別のタブ（T2）の承認待ちを、欄の端と
   a.ok(h.el('tabs').children.some(item => item.className.includes('cp-tab--ai-attention')));   // タブに出す
   tabLabels(h)[1].click();   // T2 へ戻る
@@ -267,18 +266,18 @@ module.exports = async h => {
 
   // ---- 窓を出してから 1 秒は押せない（REQ-46）。時計は偽（h.advance で進める）
   const answersBefore = called(calls, 'ai_answer').length;
-  const delayNote = () => askBox.querySelectorAll('.cp-ai-ask-delay')[0];
+  const noCountdown = () => !askBox.textContent.includes('秒で操作できます');   // REQ-106：残りの秒の文は出さない（ボタンを薄くするだけ）
   h.receive(approval('q4', 'h4'));
   await h.settle();
   a.equal(askButtons().length, 2);
   a.ok(askButtons().every(button => button.disabled === true));   // 押せない形
-  a.equal(delayNote().textContent, 'あと 1.0 秒で操作できます');   // 残りを小さく出す
+  a.ok(noCountdown());
   a.equal(h.intervalCount(), 1);   // 0.1秒ごとに書き換える部品が1つ
   askButtons()[0].humanClick();   // 人が押しても、出した直後は答えにならない
   await h.settle();
   a.equal(called(calls, 'ai_answer').length, answersBefore);
   h.advance(400);
-  a.equal(delayNote().textContent, 'あと 0.6 秒で操作できます');
+  a.ok(noCountdown());
   a.ok(askButtons().every(button => button.disabled === true));
   askButtons()[1].humanClick();   // 1秒に届かない間は押しても答えにならない（見た目だけに頼らない）
   await h.settle();
@@ -288,7 +287,6 @@ module.exports = async h => {
   a.ok(askButtons().every(button => button.disabled === true));   // 999 ミリ秒では、まだ
   h.advance(1);
   a.ok(askButtons().every(button => button.disabled === false));   // ちょうど 1 秒で押せる
-  a.equal(delayNote().hidden, true);
   a.equal(h.intervalCount(), 0);   // 数え終わったら止める
   a.ok(askButtons().every((button, index) => button === liveBefore[index]));   // 欄は作り直していない（押している途中に入れ替わらない）
   askButtons()[0].humanClick();
@@ -312,7 +310,7 @@ module.exports = async h => {
   h.fire('ai-toggle', 'click');
   await h.settle();
   a.ok(askButtons().every(button => button.disabled === true));
-  a.equal(delayNote().textContent, 'あと 1.0 秒で操作できます');
+  a.ok(noCountdown());
   askButtons()[0].humanClick();
   await h.settle();
   a.equal(called(calls, 'ai_answer').length, answersBefore + 1);
@@ -401,7 +399,7 @@ module.exports = async h => {
   h.receive({ type: 'closed', gen: 2, reason: 'disconnected', message: '切れました', close_tab: false });
   await h.settle();
   a.equal(h.el('ai-start').disabled, true);
-  a.ok(h.el('ai-unavailable').textContent.includes('機器に接続すると AI を使えます'));
+  a.equal(h.el('ai-unavailable').hidden, true);   // 接続前のタブも、アプリの操作は頼める（REQ-96）
   a.equal(h.el('ai-stop').disabled, true);
 
   // ---- 再起動の後の記録：送れたか不明が目立つ・記録を閉じる・新しく頼む

@@ -228,7 +228,7 @@ def test_a_follow_up_question_is_a_new_task_in_the_same_conversation_with_the_pr
     assert started["conversation_id"].startswith("C") and started["turn"] == 1
     finished = rig.events.of("ai_finished")[0]
     assert finished["conversation_id"] == started["conversation_id"]
-    assert 1 <= len(finished["answer_lines"]) <= 3 and all(isinstance(line, str) and line for line in finished["answer_lines"])
+    assert len(finished["answer_lines"]) >= 1 and all(isinstance(line, str) and line for line in finished["answer_lines"])
     assert finished["status_detail"] and finished["status_detail"][0]["label"] == "承認必須を無効にしている項目"
     second = rig.panes.start(target, "2つ目：続けて教えて")
     assert second["ok"] and second["task_id"] != first["task_id"]

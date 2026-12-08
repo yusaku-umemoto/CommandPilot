@@ -43,7 +43,7 @@ def rig(tmp_path: Path):
 
 
 def test_open_log_file_is_one_public_door_taking_only_the_session_number():
-    assert "open_log_file" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert "open_log_file" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
     assert sorted(name for name in dir(Api) if not name.startswith("_")) == sorted(PUBLIC_NAMES)
     assert list(inspect.signature(Api.open_log_file).parameters) == ["self", "gen"]  # パスは受けない
 

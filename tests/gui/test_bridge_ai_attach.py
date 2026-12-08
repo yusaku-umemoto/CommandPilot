@@ -113,7 +113,7 @@ def test_the_five_doors_are_public_and_never_take_a_path_from_the_screen():
         assert not {"path", "paths", "file", "filename", "content"} & set(parameters), name
     assert list(inspect.signature(Api.ai_attach_file).parameters) == ["self", "gen", "name", "data"]  # 名前と中身（base64）だけ。パスは無い
     assert "ai_attach_add" not in PUBLIC_NAMES and not hasattr(Api, "ai_attach_add")  # 「資料を添付…」のファイルを選ぶ窓の口は無い
-    assert len(PUBLIC_NAMES) == 132  # REQ-86：AI に戻す＋会話の4つの口を足した
+    assert len(PUBLIC_NAMES) == 137  # REQ-86：AI に戻す＋会話の4つの口を足した
     assert "token" in inspect.signature(Api.ai_start).parameters
 
 

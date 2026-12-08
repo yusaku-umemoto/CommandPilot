@@ -24,7 +24,8 @@ const approval = (gen, id, views, decision = 'pattern') => ({
   commands: views.map(view => view.command), send_texts: views.map(view => view.full), send_views: views, reply_to: null, reply: null,
   lines: views.map(() => ({
     label: '変更', marks: [], opaque: false, danger_words: [], llm_judgment: '', reasons: ['変更の一覧（linux.yaml）の「apt・apt-get」に当たりました'],
-    decision, decision_label: decision === 'pattern' ? 'パターン' : '規則',
+    decision, decision_label: decision === 'pattern' ? 'パターン' : '規則', plain: '設定を変える（変更）',
+    decision_text: decision === 'pattern' ? '分類ルールの型に当たりました' : 'リダイレクト・パイプなどの決まりで決めました',
     patterns: decision === 'pattern' ? [{ os: 'linux', ident: IDENT, name: ROW.item }] : []
   })),
   heavy_read: false, need_reasons: ['変更のため'], must_off: [], batch: views.length > 1, binding_hash: `hash-${id}`,
@@ -84,13 +85,14 @@ module.exports = async h => {
   a.ok(detailsList[0].textContent.includes('printf') && detailsList[0].textContent.includes('0000abcd'));
   const summary = detailsList[0].querySelector('summary');
   a.ok(summary !== null);   // 「詳細」の見出し
-  a.ok(summary.textContent.includes('送信時に付け足すもの：終了マーカー'));
+  a.equal(summary.textContent, '詳細');   // 見出しは「詳細」だけ（決定者 2026-12-09）
+  a.ok(detailsList[0].textContent.includes('判定のしかた：分類ルールの型に当たりました'));
   const row = box.querySelector('.cp-ai-cmd-row');
   a.ok(!row.textContent.includes('printf'));   // コマンドの行には、マーカーは出ない
-  a.ok(row.textContent.includes('変更') && row.textContent.includes('・'));
+  a.ok(row.textContent.includes('設定を変える（変更）') && !row.textContent.includes('パターン'));   // やさしい言葉。「パターン」は出さない
   const patternButtons = box.querySelectorAll('.cp-ai-pattern');
   a.equal(patternButtons.length, 1);
-  a.equal(patternButtons[0].textContent, 'パターン');
+  a.equal(patternButtons[0].textContent, '根拠を見る');
   a.ok(detailsList[0].textContent.includes('変更の一覧（linux.yaml）の「apt・apt-get」に当たりました'));   // 理由の長い文は「詳細」の中
   a.ok(!row.textContent.includes('に当たりました'));
   out.same = { commands: commandBlocks.length, diff: 0, folded: true, label: true };
@@ -145,7 +147,8 @@ module.exports = async h => {
   a.equal(diff[0].textContent, 'echo a; b');
   a.ok(box.textContent.includes('送信する文字列'));
   a.equal(box.querySelectorAll('.cp-ai-pattern').length, 0);
-  a.ok(box.querySelector('.cp-ai-cmd-row').textContent.includes('規則'));
+  a.ok(!box.querySelector('.cp-ai-cmd-row').textContent.includes('規則'));   // 決めたものは行に出さず、説明（title）と「詳細」に出す
+  a.equal(box.querySelector('.cp-ai-cmd-row .cp-ai-label').title, 'リダイレクト・パイプなどの決まりで決めました');
   out.diff = true;
 
   // ---- 5. 見つからない行は、窓を開かず、呼んだ側（承認の画面）に知らせる
@@ -158,5 +161,19 @@ module.exports = async h => {
   a.equal(h.el('rules-dialog').open, false);
   a.ok(h.el('ai-message').textContent.includes('今の一覧にありません'));
   out.missing = true;
+
+  // ---- 6. 決定者 2026-12-09：理由が一番上・機器とホスト名は1行（未登録でも出す）・承認が要る行に印
+  h.receive({ type: 'ai_ask_close', gen: 1, id: 'q3', reason: 'answered' });
+  const two = [sendView('ls', 'ls', false, [{ kind: 'same', text: 'ls' }], true), sendView('testparm -sv', 'testparm -sv', false, [{ kind: 'same', text: 'testparm -sv' }], true)];
+  h.receive({ ...approval(1, 'q4', two), hostname: '', need_reasons: ['2行目：分類不明のため'], need_lines: [2] });
+  await h.settle();
+  const text = box.textContent;
+  a.ok(text.indexOf('承認が必要な理由：') < text.indexOf('機器：') && text.indexOf('機器：') < text.indexOf('ls'));
+  a.ok(text.includes('機器：sw1（ホスト名：未登録）') && text.includes('承認モード：半自動（ステップごと）'));
+  const rows = box.querySelectorAll('.cp-ai-cmd-row');
+  a.equal(rows.length, 2);
+  a.ok(!rows[0].textContent.includes('承認が要る') && rows[1].textContent.includes('← 承認が要るのはこの行'));
+  a.ok(rows[1].className.includes('cp-ai-cmd-row--need'));
+  out.layout = true;
   return out;
 };

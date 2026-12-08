@@ -1,6 +1,54 @@
 # 部品の版ごとの指示文のハッシュ。python -m commandpilot.parts.lock update で更新する（手で書き換えない）。
 # 指示文か使う断片が変わったのに部品の版が同じなら、テストが落ちる。できた版の断片ファイルを書き換えても落ちる。
 
+[parts.app_action."1"]
+prompt_sha256 = "635536939126ee9f0f8a5b7b8942054945afdf5fcc9ec69d2e74d457e872ad5a"
+fragments = {}
+
+[parts.app_action."2"]
+prompt_sha256 = "72edc41f3f72992024ea708844e0984cc97b58aa6f7da0f0823c54b4368608e7"
+fragments = {}
+
+[parts.app_action."3"]
+prompt_sha256 = "85168d9838c4fa9cdcb04e8d784d6424eb030d5840380ce29d7a1c28110526c5"
+fragments = {}
+
+[parts.app_action."4"]
+prompt_sha256 = "a5918ee5aa69d28592df6136fd753a5396324df979def9b0ad9a9c63da7d2f59"
+fragments = {}
+
+[parts.app_action."5"]
+prompt_sha256 = "eaf1ae3cf3ee901d4cdc814b073cf198e43457a6d7120e2c44ba964196da3cd3"
+fragments = {}
+
+[parts.app_action."6"]
+prompt_sha256 = "2efc1bd7dbc746fd6e3792371ad2efa3f48c13f3e8d6b36855f1aaada3307378"
+fragments = {}
+
+[parts.app_action."7"]
+prompt_sha256 = "e14ba1f4172bfe8c4c42194e249c94e7b29f09398f14ef2a113425f5ae583275"
+fragments = {}
+
+[parts.device_list."1"]
+prompt_sha256 = "c5175380c76b04de3f1e21b2d84dcc6d572aed7d6ad706eccb59fe4f875e5f54"
+fragments = {}
+
+[parts.device_list."2"]
+prompt_sha256 = "57df93846e7a5b1db49a00c53b1f98bb83a8242486a26a0ffe69f0c99c273f2b"
+fragments = {}
+
+[parts.device_list."3"]
+prompt_sha256 = "602f1086d7535820c41e8376dc22d4c916d30f81dc6183575fedb0e0ef3becc4"
+fragments = {}
+
+[parts.device_list."4"]
+prompt_sha256 = "40c769202c4c70b7c6850cd6d491c9feae9e140481c29dde7abb726f36290b4c"
+fragments = {}
+
+[parts.device_list."5"]
+prompt_sha256 = "b6029f663543b997d83556b67bc05615bb22f75f163ca41af0fe953b99d75286"
+fragments = {}
+
 [parts.intake."1"]
 prompt_sha256 = "542208d2b3bd93f994b656a4a3be2a0132f6ec95971e6971185e4e744bf053f7"
 fragments = {}
@@ -124,6 +172,10 @@ fragments = { evidence_rule = "v1" }
 [parts.report."7"]
 prompt_sha256 = "9f68e0a9247b437b4c71f9d7c29908c1203f2a9c5c410681c3760d0c986179ea"
 fragments = { evidence_rule = "v1" }
+
+[parts.usage_answer."1"]
+prompt_sha256 = "0f5d5d7138e1a4a96ef84d7316d3022aa4823b5918f16954ba79febdbdf4856f"
+fragments = {}
 
 [fragments.evidence_rule]
 v1 = "f5762a7bb2b71d0908453ee1bf299c634823b4ceae9686654d973027f42f560c"

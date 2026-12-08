@@ -282,11 +282,12 @@ class TerminalLogger:
         self._session.emit_event(TerminalEvent(KIND_TERMINAL_LOG, LOG_USER_RESUMED, "端末ログを再開しました"))
         return True
 
-    def switch_files(self, name: str, directory: Path) -> Path:
+    def switch_files(self, name: str, directory: Path, *, timestamps: bool | None = None, plain: bool | None = None,
+                     omit_pager: bool | None = None) -> Path:
         """止めている間に、新しい①②へ切り替えて再開する。新しい①のパスを返す。記録中・名前が使えない・作れないときは ``LogSwitchError``
-        （止めたまま・古いファイルもそのまま）。"""
+        （止めたまま・古いファイルもそのまま）。``timestamps``・``plain``・``omit_pager`` は新しいファイルに使う設定（None は今までのまま）。"""
         with self._control_lock:
-            paths = self._call(lambda: self._writer.switch(name, directory))
+            paths = self._call(lambda: self._writer.switch(name, directory, timestamps=timestamps, plain=plain, omit_pager=omit_pager))
             self._release_ai_hold()
         self._session.emit_event(TerminalEvent(
             KIND_TERMINAL_LOG, LOG_SWITCHED, f"ログのファイルを切り替えて再開しました（{paths.raw.name}）"))

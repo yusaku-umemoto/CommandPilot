@@ -61,7 +61,7 @@ def rig(tmp_path: Path):
 # ---- 公開の口 ----
 def test_the_two_location_doors_are_public_and_nothing_else_is_added():
     assert "locations_view" in PUBLIC_NAMES and "locations_open" in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
     assert sorted(name for name in dir(Api) if not name.startswith("_")) == sorted(PUBLIC_NAMES)
 
 

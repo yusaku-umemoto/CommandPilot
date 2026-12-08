@@ -117,7 +117,7 @@ def facts_of(count: int) -> dict:
 def test_part_list_shows_read_output_with_version_fragment_and_model_kind(root: Path):
     code, out, _ = run_cli(["part", "list", "--json"], root, PRODUCT)
     parts = {p["name"]: p for p in read_json(out)["parts"]}
-    assert code == 0 and list(parts) == ["intake", "log_name_rule", "next_step", "read_judge", PART, "report"]  # 製品の部品は REQ-06・REQ-08・REQ-38 の5件
+    assert code == 0 and list(parts) == ["app_action", "device_list", "intake", "log_name_rule", "next_step", "read_judge", PART, "report", "usage_answer"]  # 製品の部品は REQ-06・REQ-08・REQ-38 の5件
     assert parts[PART]["version"] == 1 and parts[PART]["model"] == "fast"
     assert parts[PART]["fragments"] == {"evidence_rule": "v1"}
 

@@ -83,4 +83,24 @@ def unit_text(unit: str) -> str:
     return {"per_step": "ステップごと", "per_plan": "計画ごと"}.get(unit, unit)
 
 
-__all__ = ["HANDOVER_DEFAULT", "HANDOVER_TEXTS", "SCENE_DEFAULT", "SCENE_TEXTS", "safe", "unit_text"]
+# 承認の画面の判定の言葉（決定者 2026-12-09：「参照系・パターン」では分からない）。分類そのものは変えない。CLI と画面で同じ言葉
+CATEGORY_PLAIN: Final = {"参照系": "読むだけ（参照系）", "変更": "設定を変える（変更）", "危険": "危険", "分類不明": "分類不明"}
+DECISION_PLAIN: Final = {
+    "llm": "LLM が判定しました",
+    "allowlist": "許可リスト（「今後も許可」にしたもの）に当たりました",
+    "pattern": "分類ルールの型に当たりました",
+    "unmatched": "どの分類ルールにも当たりませんでした",
+    "rule": "リダイレクト・パイプなどの決まりで決めました",
+}
+
+
+def category_plain(label: str) -> str:
+    return CATEGORY_PLAIN.get(label, label)
+
+
+def decision_plain(kind: str) -> str:
+    return DECISION_PLAIN.get(kind, "")
+
+
+__all__ = ["CATEGORY_PLAIN", "DECISION_PLAIN", "HANDOVER_DEFAULT", "HANDOVER_TEXTS", "SCENE_DEFAULT", "SCENE_TEXTS", "category_plain", "decision_plain",
+           "safe", "unit_text"]

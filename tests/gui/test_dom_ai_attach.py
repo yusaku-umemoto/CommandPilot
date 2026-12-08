@@ -53,4 +53,4 @@ def test_the_screen_code_has_no_innerhtml_for_the_attachment_part_and_never_send
     end = SOURCE.index("// ---- 状態の帯・進み具合")
     block = SOURCE[start:end]
     assert "innerHTML" not in block and "outerHTML" not in block and "insertAdjacentHTML" not in block
-    assert "api().ai_attach_file(tab.gen, checked.name, data)" in block and "path" not in block.replace("pathname", "")  # 名前と中身だけ。パスを送らない・持たない
+    assert "api().ai_attach_file(attachGen(tab), checked.name, data)" in block and "path" not in block.replace("pathname", "")  # 名前と中身だけ。パスを送らない・持たない

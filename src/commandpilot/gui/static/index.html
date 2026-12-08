@@ -99,6 +99,8 @@
       <span id="log-chip-name" class="cp-log-chip-name" ></span>
       <input id="log-chip-input" class="pilot-input cp-log-chip-input" type="text" autocomplete="off" spellcheck="false" aria-label="ログファイル名（Enter で確定、Esc で取り消し）" title="ログファイル名。書き換えて Enter で確定します（記録中は新しいファイルに切り替えて記録を続けます）" hidden>
     </div>
+    <!-- 端末を広く表示（REQ-95）：上の帯と機器一覧を隠して端末を広げる。窓の大きさは変えない。押している間は［元に戻す］。Esc では戻さない（端末へ送るキーのため）。設定には保存しない -->
+    <button id="wide-toggle" type="button" class="pilot-button pilot-button--secondary cp-wide-toggle" aria-pressed="false" aria-label="端末を広く表示" title="端末を広く表示"><span class="cp-wide-icon" aria-hidden="true"></span></button>
   </div>
   <!-- タブの右クリックのメニュー（REQ-30。窓ではなく小さな枠。外をクリックするか Esc で閉じる）。切断・もう1つのタブ・つなぎ直しは、ここに置く -->
   <div id="tab-menu" class="cp-menu" role="menu" aria-label="タブのメニュー" hidden>
@@ -139,6 +141,7 @@
   <div id="tree-menu" class="cp-menu" role="menu" aria-label="機器一覧のメニュー" hidden>
     <button id="tree-menu-add-device" type="button" role="menuitem" class="cp-menu-item">機器を追加</button>
     <button id="tree-menu-add-folder" type="button" role="menuitem" class="cp-menu-item">フォルダを追加</button>
+    <button id="tree-menu-import" type="button" role="menuitem" class="cp-menu-item">機器一覧を取り込む…</button>
   </div>
   <div id="band" class="pilot-band cp-band" role="status" hidden>
     <div id="band-body" class="cp-band-body"></div>
@@ -176,8 +179,10 @@
         <!-- 操作の説明（REQ-85 件13）：ふだんは隠し、マウスを載せたとき・キーボードで［?］に移ったときにツールチップで出す。Esc で消える -->
         <span class="cp-help">
           <button id="devices-help-button" type="button" class="cp-help-button" aria-label="機器一覧の操作の説明" aria-describedby="devices-help">?</button>
-          <span id="devices-help" class="cp-help-tip cp-devices-help" role="tooltip">右クリック（Shift+F10）で追加・編集・削除。Shift／<span class="cp-mod-key">Ctrl</span>で複数選択して一括接続。操作キー：↑↓・Space・Enter・F2・Delete</span>
+          <span id="devices-help" class="cp-help-tip cp-devices-help" role="tooltip">右クリック（Shift+F10）で追加・編集・削除。［＋］か空いた所の右クリックで、機器・フォルダの追加と機器一覧の取り込み。Shift／<span class="cp-mod-key">Ctrl</span>で複数選択して一括接続。操作キー：↑↓・Space・Enter・F2・Delete</span>
         </span>
+        <!-- 追加・取り込みの入口（REQ-95）：空いた所の右クリックと同じメニュー（tree-menu）を、このボタンのすぐ下に開く -->
+        <button id="devices-add" type="button" class="cp-devices-add" aria-haspopup="menu" aria-expanded="false" aria-controls="tree-menu" aria-label="機器・フォルダを追加、機器一覧を取り込む" title="機器・フォルダを追加、機器一覧を取り込む">＋</button>
         <span class="pilot-spacer"></span>
         <button id="devices-toggle" type="button" class="pilot-button pilot-button--secondary" aria-expanded="true" aria-controls="devices-pane" aria-label="機器一覧を閉じる" title="機器一覧を閉じる">×</button>
       </div>
@@ -256,6 +261,8 @@
         </section>
         <div id="ai-turns" class="pilot-chat-turns cp-ai-turns"></div>
         <div id="ai-user-bubble" class="pilot-bubble pilot-bubble--me cp-ai-bubble" hidden></div>
+        <!-- アプリの操作の依頼（REQ-96）：行った操作・断った理由・つながらなかった理由を1行ずつ。文字は textContent だけで入れる -->
+        <div id="ai-app-lines" class="cp-ai-app-lines" role="status" aria-label="行った操作" hidden></div>
         <!-- 進捗（REQ-77・REQ-86）：1手順1行（手順N　コマンド　判定・結果　端末へ）。畳める（始めると開き、終わると畳む。人が開け閉めしたらそれに従う） -->
         <details id="ai-progress" class="cp-ai-section cp-ai-box cp-ai-box--progress" aria-label="進捗" hidden>
           <summary id="ai-progress-summary" class="cp-ai-box-title">進捗</summary>
@@ -288,6 +295,7 @@
             <!-- 承認モード（REQ-86 決定3）：設定の画面から移した。下げる側の切り替えは、保護された設定の確認の画面と監査ログを通る -->
             <label id="ai-stage-field" class="cp-ai-status-item cp-ai-status-select"><span class="cp-ai-status-label">承認モード</span><select id="ai-stage" class="pilot-input" aria-label="承認モード"></select></label>
           </div>
+          <p id="ai-status-dest" class="cp-prompt-line cp-setting-note" role="status" hidden></p>
           <p id="ai-stage-note" class="cp-prompt-line cp-setting-note" role="status" hidden>
             <span id="ai-stage-note-text"></span>
             <button id="ai-stage-adopt" type="button" class="pilot-button pilot-button--secondary" hidden>この値を使う</button>
@@ -335,7 +343,7 @@
           <textarea id="ai-ask" class="pilot-input cp-ai-ask" rows="3" spellcheck="false" placeholder="調べたいことを入力" aria-label="依頼の文"></textarea>
           <div class="pilot-chat-input-buttons">
             <button id="ai-voice" type="button" class="pilot-button pilot-voice-button cp-ai-voice" aria-label="音声入力" aria-pressed="false" title="音声入力（Ctrl＋Shift＋Space）" hidden disabled><svg class="pilot-voice-icon cp-ai-voice-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z" fill="currentColor"></path></svg></button>
-            <button id="ai-start" type="button" class="pilot-button pilot-chat-send" aria-label="送信" title="送信（Enter は改行です）。AI には参照系コマンドだけを提案するよう指示し、機器へ送る前に必ず安全チェックを行います"><svg class="pilot-chat-send-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 20.5v-6.8l11-1.7-11-1.7V3.5L22 12z" fill="currentColor"></path></svg></button>
+            <button id="ai-start" type="button" class="pilot-button pilot-chat-send" aria-label="送信" title="送信（Enter。Shift＋Enter で改行）。AI には参照系コマンドだけを提案するよう指示し、機器へ送る前に必ず安全チェックを行います"><svg id="ai-start-send-icon" class="pilot-chat-send-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M3 20.5v-6.8l11-1.7-11-1.7V3.5L22 12z" fill="currentColor"></path></svg><svg id="ai-start-stop-icon" class="pilot-chat-send-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" hidden><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"></rect></svg></button>
           </div>
         </div>
         <div id="ai-voice-status" class="cp-ai-voice-status" role="status" hidden>
@@ -675,7 +683,7 @@
       </section>
       <section id="settings-panel-log" class="cp-settings-panel" role="tabpanel" aria-labelledby="settings-tab-log" data-settings-panel="log" hidden>
         <h3 class="cp-section-title">端末ログ</h3>
-        <p class="cp-prompt-line">機器との送受信を記録するログの設定です。次回の接続から適用されます（現在の接続のログには影響しません）。</p>
+        <p class="cp-prompt-line">機器との送受信を記録するログの設定です。次回の接続から適用されます（現在の接続のログには影響しません・ログファイルを切り替えたときは、新しいファイルから適用されます）。</p>
         <p id="log-current" class="cp-prompt-line cp-setting-note"></p>
         <div class="cp-setting-row">
           <label class="cp-prompt-field"><span>保存先（絶対パス。空欄はデータフォルダ内の logs）</span><input id="log-dir" class="pilot-input" type="text" autocomplete="off" spellcheck="false"></label>
@@ -1436,11 +1444,14 @@
       <div class="cp-setting-row">
         <label class="cp-prompt-field"><span>取り込むファイル（.csv・.tsv・.xlsx）</span><input id="import-file" class="pilot-input" autocomplete="off" spellcheck="false"></label>
         <button id="import-choose" type="button" class="pilot-button pilot-button--secondary">ファイルを選ぶ…</button>
+        <!-- 取り込み用のひな形（見出しと今の機器一覧。REQ-95）。保存先は Python の保存の窓で決める（画面からパスは渡さない） -->
+        <button id="import-template" type="button" class="pilot-button pilot-button--secondary">ひな形を保存…</button>
       </div>
+      <p id="import-template-note" class="cp-prompt-line cp-setting-note">ひな形には、今の機器一覧が入っています。下の行に機器を書き足してください（今ある機器は変わりません）。</p>
       <div class="cp-setting-row">
-        <label class="cp-prompt-field"><span>取り込む先のフォルダ</span><input id="import-folder" class="pilot-input" list="import-folder-list" autocomplete="off" spellcheck="false"></label>
+        <label class="cp-prompt-field"><span>機器一覧の登録先フォルダ</span><input id="import-folder" class="pilot-input" placeholder="例：東京/本社" list="import-folder-list" autocomplete="off" spellcheck="false"></label>
         <datalist id="import-folder-list"></datalist>
-        <p class="cp-prompt-line cp-setting-note">UnisonPilot の台帳の unclassified の機器（とフォルダの列が空の行）は、ここに入ります。機器は最上位には置けないので、それらを入れるには取り込む先のフォルダが要ります。空のままだと、台帳のフォルダの名前のフォルダを最上位に作って入れ、unclassified の機器はエラーになります。それ以外の機器は、この下の、台帳のフォルダの名前のフォルダに入ります。まだ無いフォルダは作ります。</p>
+        <p class="cp-prompt-line cp-setting-note">ファイルの「フォルダ」が空の機器を入れるフォルダです。まだ無いフォルダは作ります。</p>
         <button id="import-check" type="button" class="pilot-button pilot-button--primary">確認する</button>
       </div>
       <p id="import-message" class="cp-prompt-line" role="alert"></p>

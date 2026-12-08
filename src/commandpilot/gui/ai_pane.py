@@ -27,6 +27,10 @@
   作業記録から読み直す）。続けての質問は新しい作業で、前の作業の調査メモの事実・調べた機器・完了条件を引き継ぐ（LLM の生の履歴は積まない）。機器が変わったら新しい会話にする
 - **承認モードの読み直し**（REQ-86。ADR-0042 決定3）：作業を始めるたびに、今効いている承認モードを読み直す口を流れに渡す。実行中の作業にも、次のコマンドの判定から効く
   （切り替えは今の保護された設定の口だけ。下げる側は確認の画面を通る。この欄は読むだけ）
+- **アプリの操作を頼む**（REQ-96、ADR-0046。中身は ``gui/app_actions.py``・``flows/app_action.py``・部品 ``app_action``）：接続中のタブの ``start`` は、添付・前の資料が無く、操作らしい言葉
+  （``flows.app_action.looks_like_app_request``）があるときだけ、アプリの操作かを見分ける（部品を1回。調査の依頼・部品の失敗・準備の失敗は、今の始め方 ``_start_reserved`` をそのまま通す）。
+  接続していないタブは、ブリッジが振る**欄の番号**（接続の通し番号と同じ数え方なので重ならない）の ``AiPane`` を使い、``app_options``（選べるプロファイル。初めは「今使う設定」・送り先の名前と接続先）と
+  ``app_start`` で、アプリの操作だけを頼める（調査は接続してから）。接続の一覧への答えも ``ai_answer``（問いの種類 ``connect_pick``。承認の答えとしては使えない）。``cancel``・``forget``・``stop`` は欄の番号も受ける
 - **前の依頼の資料の引き継ぎ**（REQ-74、ADR-0037 決定9）：資料を確認して始めた依頼の文字の資料（作業を始めた時点で置き換える。原文と伏せた後。画像は入れない）を ``AiPane.carry`` に、
   メモリの中だけで持つ。次の依頼で、資料が届きうる送り先（部品・プロファイル・モデル）が前と全部同じで、機器も同じときだけ使える。使うときも確認の画面を通し、
   「伏せる／原文」をまた選ぶ。ファイル・作業記録・設定の書き出しには入れない。タブを閉じる（``forget``）・機器が変わると捨てる
@@ -43,6 +47,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
+from commandpilot.flows import app_action as app_flow
 from commandpilot.flows import conversation as conv
 from commandpilot.flows import human_turn as hturn
 from commandpilot.flows import investigate as flow
@@ -62,6 +67,7 @@ from commandpilot.llm.gateway.gateway import Gateway
 from commandpilot.pilot_call import rag as rag_mod
 from commandpilot.gui import ai_view
 from commandpilot.gui.ai_asker import AiAsker, failure
+from commandpilot.gui.app_actions import AppActionRunner, AppHost
 from commandpilot.safety.audit import AuditError, AuditLog
 from commandpilot.safety.gate import target as gate_target
 from commandpilot.safety.gate.link import GateLink
@@ -161,6 +167,14 @@ class Target(Protocol):
     borrowed: bool  # 別の AI の作業が使用中か（REQ-67。真のタブでは AI 調査を始められない）
     serial_port: str  # 接続欄から直接つないだシリアルのポート（REQ-80。機器一覧から開いたタブ・SSH・Telnet は空）
     serial_baud: int  # その速さ（上と同じ。無ければ 0）
+
+
+@dataclass(frozen=True)
+class AppPaneTarget:
+    """接続していないタブの AI の欄（REQ-97）。資料の添付の口（足す・外す・状態・やめる）が、接続の通し番号の代わりに、ブリッジが振った欄の番号を受けるための入れ物。
+    ほかの口（確認の画面・範囲の指定・前の資料）は使えない（接続していないタブの欄の資料は、AI の欄の「機器の一覧」としてだけ読む）。"""
+
+    gen: int
 
 
 @dataclass
@@ -298,6 +312,12 @@ class AiPane:
         self.answer_lines: list[str] = []
         self.status_detail: list[dict[str, str]] = []
         self.carry_reason = ""  # 前の資料を使えない理由（直近の確認の画面を作ったときのもの）
+        # REQ-97：資料つきの依頼で、先に「アプリの操作か調査か」を見分けた印（依頼の文と添付の指紋に結ぶ。違う依頼・添付が変われば、使えない）。調査と決まったときだけ付く
+        self.decided: tuple[str, tuple[str, ...]] | None = None
+
+    def decided_key(self, ask: str) -> tuple[str, tuple[str, ...]]:
+        """見分け済みの印の鍵（依頼の文と、今の添付の SHA-256 の並び）。"""
+        return ask, tuple(item.sha256 for item in self.attachments.items())
 
     # ---------------------------------------------------------------- 状態
 
@@ -611,7 +631,7 @@ class AiPanes:
 
     def __init__(self, notify: Notify, locations: Locations | None, audit_file: Any, hooks: AiHooks | None = None,
                  book_provider: Callable[[], Any] | None = None, tabs_provider: Callable[[], Any] | None = None,
-                 rag_cli: Callable[[], str] | None = None) -> None:
+                 rag_cli: Callable[[], str] | None = None, app_host: AppHost | None = None) -> None:
         # rag_cli（REQ-75）：PartsPilot の CLI の場所を返す関数（音声入力と同じ設定）。AI が検索する作業のたびに、これで案件資料の呼び出し口を1つ作る
         # （渡さなければ、場所が空のもの＝自動検出）。テストは ``hooks.rag`` で呼び出し口そのものを差し替える
         self._hooks = hooks or AiHooks()
@@ -625,6 +645,10 @@ class AiPanes:
         self._audit_file = audit_file
         self._lock = threading.Lock()
         self._panes: dict[int, AiPane] = {}
+        # REQ-96：アプリの操作（接続・ログ・タブ・絞り込み）を頼む流れ。画面と同じ処理への口（app_host）を渡されたときだけ使う
+        self.app: AppActionRunner | None = (
+            AppActionRunner(self, notify, locations, audit_file, self._hooks, app_host) if app_host is not None else None
+        )
 
     def pane(self, gen: int) -> AiPane | None:
         with self._lock:
@@ -796,15 +820,78 @@ class AiPanes:
             if pane.running or pane.reserved:
                 return failure(CODE_RUNNING, "このタブでは、すでに AI の作業が実行中です（1つのタブで同時に実行できるのは1つです）。終了するか中止してから開始してください")
             carry_wanted = use_carry is True and pane.carry is not None
-            if (len(pane.attachments) > 0 or carry_wanted) and not (isinstance(token, str) and token):
+            has_token = isinstance(token, str) and bool(token)
+            # REQ-97：添付があり、依頼の文に登録の言葉があり、まだ見分けていないとき（札なし）は、確認の画面より先に、アプリの操作か調査かを見分ける
+            # （前の資料の引き継ぎがあるとき・登録の言葉が無いときは、今の道のまま）
+            register_first = (self.app is not None and len(pane.attachments) > 0 and not carry_wanted and not has_token and serial_direct.direct_of(target) is None
+                              and app_flow.looks_like_register_request(ask) and pane.decided != pane.decided_key(ask))
+            if (len(pane.attachments) > 0 or carry_wanted) and not has_token and not register_first:
                 return failure(CODE_CONFIRM_REQUIRED, attach_confirm.REFUSAL_TEXTS[attach_confirm.CODE_MISSING])
             pane.cut = False
             pane.reserved = True  # 確かめている間に、同じタブへ2つ目の依頼が通らないようにする
+            has_materials = len(pane.attachments) > 0 or carry_wanted
         try:
+            if self.app is not None and serial_direct.direct_of(target) is None and not has_materials and app_flow.looks_like_pasted_list(ask, connected=True):
+                # REQ-97：貼り付けた一覧は、見分けの部品を呼ばず、すぐ一括登録の流れへ（調査には回さない：一覧を、送る前の確認なしに LLM へ送らないため）
+                return self.app.begin(pane=pane, gen=target.gen, ask=ask, connected=True, device_name=target.device_name, profile_id=profile_id, fallback=False) or failure(
+                    "app_failed", "機器の一覧の登録を始められませんでした")
+            # REQ-96：接続中のタブでも、操作らしい言葉があり、添付・前の資料が無いときだけ、アプリの操作かを見分ける（部品を1回呼ぶ）。
+            # 調査の依頼・部品の失敗のときは、今の始め方（_start_reserved）をそのまま通す（画面の確かめ・プロファイル・会話も今のまま）
+            if register_first or (self.app is not None and not has_materials and serial_direct.direct_of(target) is None and app_flow.looks_like_app_request(ask)):
+                assert self.app is not None
+                handled = self.app.begin(pane=pane, gen=target.gen, ask=ask, connected=True, device_name=target.device_name, profile_id=profile_id,
+                                         fallback=True)
+                if handled is not None:
+                    return handled
+                if register_first:  # 調査と決まった（か、決められなかった）：見分け済みの印を付け、今までどおりの確認（送る前の確認）から調査へ進む
+                    pane.decided = pane.decided_key(ask)
+                    return failure(CODE_CONFIRM_REQUIRED, attach_confirm.REFUSAL_TEXTS[attach_confirm.CODE_MISSING], reopen_confirm=True)
             return self._start_reserved(target, pane, ask, profile_id, token, use_carry is True, rag is not False, hop_in_session is True,
                                         platform)
         finally:
             pane.reserved = False
+
+    # ---------------------------------------------------------------- 接続していないタブ（REQ-96）
+
+    def app_options(self) -> dict[str, Any]:
+        """接続していないタブの AI の欄：選べるプロファイル（全部。既定は「今使う設定」）と、送り先の名前・接続先。何も送らない。"""
+        if self.app is None:
+            return failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、AI アシスタントを開始できません")
+        return self.app.options()
+
+    def app_start(self, pane_id: int, ask: object, profile_id: object = None) -> dict[str, Any]:
+        """接続していないタブから、アプリの操作（接続・ログ・タブ・絞り込み）を頼む。調査は頼めない（接続してから）。見分けの部品は毎回1回呼ぶ。
+        送り先のプロファイルは人が欄で選んだもの（明示して選んだ扱い）。pane_id は、ブリッジが振った「欄の番号」（接続の通し番号と同じ数え方なので重ならない）。"""
+        if self.app is None or self._locations is None:
+            return failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、AI アシスタントを開始できません")
+        if not isinstance(ask, str) or not ask.strip():
+            return failure("bad_ask", "依頼内容を入力してください")
+        with self._lock:
+            pane = self._panes.get(pane_id)
+            if pane is None:
+                pane = self._new_pane(pane_id)
+                self._panes[pane_id] = pane
+            if pane.running or pane.reserved:
+                return failure(CODE_RUNNING, "このタブでは、すでに AI の作業が実行中です（1つのタブで同時に実行できるのは1つです）。終了するか中止してから開始してください")
+            pane.cut = False
+            pane.reserved = True
+        try:
+            result = self.app.begin(pane=pane, gen=pane_id, ask=ask, connected=False, profile_id=profile_id, fallback=False)
+            return result if result is not None else failure("app_failed", "アプリの操作を始められませんでした")
+        finally:
+            pane.reserved = False
+
+    def app_undo(self, gen: int) -> dict[str, Any]:
+        """［元に戻す］（REQ-97）：直前の AI からの登録を戻す。戻す物を見せるカードを、このタブの欄に出し、人が［元に戻す］を押してから戻す（LLM は使わない）。
+        gen は、接続していないタブの欄の番号か、接続の通し番号（ブリッジが確かめたもの）。戻せる登録が無ければ、理由を返す。"""
+        if self.app is None or self._locations is None:
+            return failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、戻せません")
+        with self._lock:
+            pane = self._panes.get(gen)
+            if pane is None:
+                pane = self._new_pane(gen)
+                self._panes[gen] = pane
+        return self.app.undo_request(pane=pane, gen=gen)
 
     def _start_reserved(self, target: Target, pane: AiPane, ask: str, profile_id: object, token: object = None,
                         use_carry: bool = False, rag_on: bool = True, in_session: bool = False, platform: object = None) -> dict[str, Any]:
@@ -1130,7 +1217,19 @@ class AiPanes:
     # ---------------------------------------------------------------- 資料の添付（REQ-72）
 
     def _attach_pane(self, target: Target | None) -> tuple[AiPane | None, dict[str, Any] | None]:
-        """資料を足す・外す・確認の画面を出すときの、タブの確かめ。足せないとき（開いていない・切れている・動いている最中）は理由を返す。"""
+        """資料を足す・外す・確認の画面を出すときの、タブの確かめ。足せないとき（開いていない・切れている・動いている最中）は理由を返す。
+        接続していないタブの欄（REQ-97。``AppPaneTarget``）は、タブの接続の確かめを要らない（欄の番号は、ブリッジが振ったものだけ受けている）。"""
+        if isinstance(target, AppPaneTarget):
+            if self._locations is None:
+                return None, failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、資料を添えられません")
+            with self._lock:
+                pane = self._panes.get(target.gen)
+                if pane is None:
+                    pane = self._new_pane(target.gen)
+                    self._panes[target.gen] = pane
+            if pane.running or pane.reserved:
+                return None, failure(CODE_ATTACH_RUNNING, "AI の作業が動いている間は、資料を足したり外したりできません")
+            return pane, None
         problem = self._tab_problem(target)
         if problem is not None:
             return None, problem
@@ -1239,6 +1338,8 @@ class AiPanes:
 
     def attach_options(self, target: Target | None, item_id: object, options: object) -> dict[str, Any]:
         """範囲の指定（PDF のページ・シートとセル・行）を変えて読み直す。書き方が悪ければ、前の指定のまま理由を返す。"""
+        if isinstance(target, AppPaneTarget):
+            return failure("not_available", "接続していないタブでは、範囲の指定は使えません")
         pane, problem = self._attach_pane(target)
         if problem is not None:
             return problem
@@ -1288,7 +1389,10 @@ class AiPanes:
         """確認の画面に出す中身を作る（送らない）。送り先・実際に送る文・画像・伏せた件数と、1回だけ使える札を返す。
         raw が None のときは既定（送り先が全部 PC 内なら原文）。選択を変えるたびに、プレビューと札を作り直す（前の札は使えなくなる）。
         添付のほか、選んだ案件の箇所と、使う印の入った前の資料も同じ確認に載せる（前の資料だけで使えないときは carry_unusable と理由）。
-        platform（REQ-80）：直接つないだシリアルのタブで人が選んだ機種。選ばれていなければ、何も作らずに ``platform_required`` で断る。"""
+        platform（REQ-80）：直接つないだシリアルのタブで人が選んだ機種。選ばれていなければ、何も作らずに ``platform_required`` で断る。
+        REQ-97：添付があり、依頼の文に登録の言葉があり、まだ見分けていないときは、確認の画面を作らずに ``decide_first``（先に、アプリの操作か調査かを見分ける）を返す。"""
+        if isinstance(target, AppPaneTarget):
+            return failure("not_available", "接続していないタブでは、送る前の確認のダイアログは使いません")
         pane, problem = self._attach_pane(target)
         if problem is not None:
             return problem
@@ -1301,6 +1405,9 @@ class AiPanes:
         carry_on = use_carry is True and pane.carry is not None
         if len(pane.attachments) == 0 and not carry_on:
             return failure(CODE_NO_ATTACHMENTS, "資料が添えられていません")
+        if (self.app is not None and len(pane.attachments) > 0 and not carry_on and direct is None and app_flow.looks_like_register_request(ask)
+                and pane.decided != pane.decided_key(ask)):
+            return {"ok": True, "decide_first": True}  # 資料を送る前の確認は作らない（調査と決まったら、開始の側が「確認が要る」と返して、画面が確認を開き直す）
         pane.gate.cancel()  # 作り直す間、前の札は使えない
         context = self._attach_context(target, ask, profile_id, direct)
         if isinstance(context, dict):

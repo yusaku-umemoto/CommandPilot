@@ -559,12 +559,14 @@ class TerminalLogWriter:
         self._record(records.log_paused(now, start or now, now))
         return True
 
-    def switch(self, name: str, directory: Path) -> LogPaths:
+    def switch(self, name: str, directory: Path, *, timestamps: bool | None = None, plain: bool | None = None,
+               omit_pager: bool | None = None) -> LogPaths:
         """止めている間だけ、新しい①②（名前は ``name``、置き場所は ``directory``）へ切り替えて再開する。上書きせず、同じ名前なら ``_2`` を付ける。
 
         順番：①②を作る → 古い②の最後に ``log_switched`` を書いて古い①②を閉じる → 新しい②の頭に接続の行（``continued_from`` が古い①の名前）と
         ``log_paused`` を書く。作れなければ、止めたまま・古いファイルも開いたまま（``LogSwitchError``）。記録中に呼ぶと ``LogSwitchError``。
-        書けない状態からの切り替えでは、新しいファイルに欠けた時間（``log_gap``）を書いて、書けない間の止めを外し、「書けるようになった」を知らせる。"""
+        書けない状態からの切り替えでは、新しいファイルに欠けた時間（``log_gap``）を書いて、書けない間の止めを外し、「書けるようになった」を知らせる。
+        ``timestamps``・``plain``・``omit_pager`` を渡すと、新しいファイルからその値で書く（今の設定。None は今までの値のまま）。新しいファイルが作れなければ変えない。"""
         if self._closed:
             raise LogSwitchError("端末ログはもう閉じています")
         if not self._paused:
@@ -593,6 +595,13 @@ class TerminalLogWriter:
         self._directory = directory
         self._raw_handle = raw_handle
         self._events = events_handle
+        # 新しいファイルは、今の設定（時刻・プレーンテキスト・ページャ）で書く（2026-12-08：設定で時刻を外して切り替えても、時刻が付いていた）
+        if timestamps is not None:
+            self._timestamps = timestamps
+        if plain is not None:
+            self._plain = plain
+        if omit_pager is not None:
+            self._omit_pager = omit_pager
         self._raw = RawLog(raw_handle, timestamps=self._timestamps, size=0, plain=self._plain)
         self._connect_written = False
         was_failed = self._failed

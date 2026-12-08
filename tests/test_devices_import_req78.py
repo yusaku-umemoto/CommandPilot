@@ -378,8 +378,8 @@ def test_without_a_destination_codes_go_to_the_top_level_and_unclassified_is_an_
     assert [d.folder for d in plan.add] == [("tokyo",)]
     assert [(i.row, i.column) for i in plan.errors] == [(3, "ledger_group")]
     assert "unclassified" in plan.errors[0].message and "--folder" in plan.errors[0].message
-    screen = _plan(path, None, folder_label="取り込む先のフォルダ")
-    assert "取り込む先のフォルダ" in screen.errors[0].message and "--folder" not in screen.errors[0].message
+    screen = _plan(path, None, folder_label="機器一覧の登録先フォルダ")
+    assert "機器一覧の登録先フォルダ" in screen.errors[0].message and "--folder" not in screen.errors[0].message
 
 
 def test_a_bad_group_code_is_an_error(tmp_path: Path):

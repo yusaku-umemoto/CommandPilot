@@ -19,12 +19,21 @@
   （聞く形は保護された設定で、取り込みでは変えない）
 - 機器名・ホスト・接続方式の3列は必須。知らない見出しと、同じ列が2回あるのはファイルのエラー
 - 全部が空の行は飛ばす。行の番号は、ファイルの何行目か
+
+REQ-97：AI の欄の機器一覧の一括登録のため、次の指定を**省ける形で**足した（省くと今までと同じ動き。``pilot_attachments`` の共通部品は変えない）。
+- 中身のバイト列から読む（``read_table_bytes``・``read_sheets_bytes``。添付はパスを持たない）。貼り付けた文をタブ区切りの表として読む（``table_from_text``）
+- Excel の全部のシートを、シートの名前と行の並びで返す（``read_sheets_bytes``）。シートの指定（省くと1枚目）
+- 見出しの行の番号（``header_row``。ファイルの何行目か。省くと1行目。上に題名の行がある表）
+- 列の対応（``columns``：列の役割（COL_…）→ 列の番号（1から））。指定があるときは見出しの言葉を読み替えず、知らない見出しもエラーにしない。
+  同じ列を2つの役割（機器名とホストなど）に当ててもよい
+- 上の行で埋める列（``fill_down``：列の番号（1から））。結合セルで空いた欄を、上の行の値で埋める（行が全部空かの判定は、埋める前の値で行う）
 """
 
 from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
@@ -136,26 +145,85 @@ class Table:
 RawRows = list[tuple[int, list[str]]]  # （ファイルの行番号, セルの並び）。見出しを読み替える前の形
 
 
-def read_table(path: Path) -> Table:
-    """表を読む。読めなければ TableError。"""
-    return build_table(read_raw_rows(path))
+def read_table(path: Path, *, sheet: str | None = None, header_row: int | None = None, columns: Mapping[str, int] | None = None,
+               fill_down: Sequence[int] = ()) -> Table:
+    """表を読む。読めなければ TableError。``sheet``・``header_row``・``columns``・``fill_down`` は REQ-97 の省ける指定（省くと今までと同じ）。"""
+    return build_table(read_raw_rows(path, sheet=sheet), header_row=header_row, columns=columns, fill_down=fill_down)
 
 
-def read_raw_rows(path: Path) -> RawRows:
-    """表を、見出しを読み替える前の行（行番号とセルの並び）にして読む。UnisonPilot の台帳かどうかを元の見出しで見分けるために分けてある。"""
+def read_raw_rows(path: Path, *, sheet: str | None = None) -> RawRows:
+    """表を、見出しを読み替える前の行（行番号とセルの並び）にして読む。UnisonPilot の台帳かどうかを元の見出しで見分けるために分けてある。
+    ``sheet``（REQ-97）は Excel のシートの名前（省くと並びの1枚目）。"""
     suffix = path.suffix.casefold()
     if suffix == XLS_SUFFIX:
         raise TableError("古い Excel の形式（.xls）は読めません。.xlsx で保存し直してください")
     if suffix == XLSX_SUFFIX:
-        return _xlsx_rows(path)
+        return _xlsx_rows(path, sheet)
     if suffix == CSV_SUFFIX:
         return _delimited_rows(path, ",", "CSV")
     return _delimited_rows(path, "\t", "TSV")
 
 
-def build_table(raw_rows: RawRows) -> Table:
-    """見出しを CommandPilot の列に読み替えて、表にする（知らない見出し・必須の見出しが無いなどは TableError）。"""
-    return _build(raw_rows)
+@dataclass(frozen=True)
+class Sheet:
+    """表のシート1枚（REQ-97）。name はシートの名前（CSV・TSV・貼り付けた表は空）、rows は（ファイルの行番号, セルの並び）。
+    merges は Excel の結合セルの範囲（最初の行・最初の列・最後の行・最後の列。どれも 1 から。REQ-103：送る列の見出しを「上 / 下」とつなぐための情報。CSV・TSV は空）。"""
+
+    name: str
+    rows: RawRows
+    merges: tuple[tuple[int, int, int, int], ...] = ()
+
+
+def read_sheets_bytes(name: str, data: bytes) -> list[Sheet]:
+    """中身のバイト列（ファイルの名前は種類を見分けるためだけに使う）から、全部のシートを読む（REQ-97）。Excel は並びの順に全部、CSV・TSV は1枚。"""
+    suffix = Path(name).suffix.casefold()
+    if suffix == XLS_SUFFIX:
+        raise TableError("古い Excel の形式（.xls）は読めません。.xlsx で保存し直してください")
+    if suffix == XLSX_SUFFIX:
+        return _xlsx_sheets(io.BytesIO(data))
+    if suffix == CSV_SUFFIX:
+        return [Sheet("", _delimited_rows_text(decode_tsv(data), ",", "CSV"))]
+    return [Sheet("", _delimited_rows_text(decode_tsv(data), "\t", "TSV"))]
+
+
+def read_table_bytes(name: str, data: bytes, *, sheet: str | None = None, header_row: int | None = None, columns: Mapping[str, int] | None = None,
+                     fill_down: Sequence[int] = ()) -> Table:
+    """中身のバイト列から表を読む（REQ-97）。``sheet`` を省くと1枚目。"""
+    chosen = pick_sheet(read_sheets_bytes(name, data), sheet)
+    return build_table(chosen.rows, header_row=header_row, columns=columns, fill_down=fill_down)
+
+
+def table_from_text(text: str, *, delimiter: str = "\t", header_row: int | None = None, columns: Mapping[str, int] | None = None,
+                    fill_down: Sequence[int] = ()) -> Table:
+    """貼り付けた文を、区切り文字（既定はタブ）の表として読む（REQ-97。Excel から写した表）。"""
+    return build_table(rows_from_text(text, delimiter), header_row=header_row, columns=columns, fill_down=fill_down)
+
+
+def rows_from_text(text: str, delimiter: str = "\t") -> RawRows:
+    """貼り付けた文を、行番号とセルの並びにする。"""
+    return _delimited_rows_text(text, delimiter, "CSV" if delimiter == "," else "TSV")
+
+
+def pick_sheet(sheets: list[Sheet], name: str | None) -> Sheet:
+    """シートを名前で選ぶ（省くと1枚目。無ければ TableError）。"""
+    if not sheets:
+        raise TableError("シートがありません")
+    if name is None:
+        return sheets[0]
+    for sheet in sheets:
+        if sheet.name == name:
+            return sheet
+    raise TableError(f"シート「{name}」がありません")
+
+
+def build_table(raw_rows: RawRows, *, header_row: int | None = None, columns: Mapping[str, int] | None = None,
+                fill_down: Sequence[int] = ()) -> Table:
+    """見出しを CommandPilot の列に読み替えて、表にする（知らない見出し・必須の見出しが無いなどは TableError）。
+    ``header_row``（ファイルの何行目か。省くと1行目）・``columns``（役割 → 列の番号。1から。指定があると見出しの言葉は読み替えない）・
+    ``fill_down``（上の行で埋める列の番号）は REQ-97 の省ける指定。"""
+    if header_row is None and columns is None and not fill_down:
+        return _build(raw_rows)
+    return _build_with_spec(raw_rows, header_row, columns, tuple(fill_down))
 
 
 def _read_bytes(path: Path) -> bytes:
@@ -183,7 +251,10 @@ def decode_tsv(raw: bytes) -> str:
 
 
 def _delimited_rows(path: Path, delimiter: str, label: str) -> RawRows:
-    text = decode_tsv(_read_bytes(path))
+    return _delimited_rows_text(decode_tsv(_read_bytes(path)), delimiter, label)
+
+
+def _delimited_rows_text(text: str, delimiter: str, label: str) -> RawRows:
     # CSV は引用符の誤りを見逃さない（strict）。TSV は今までどおり（引用符の扱いを変えない）
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=delimiter == ",")
     rows: RawRows = []
@@ -211,24 +282,38 @@ def _cell_text(value: Any) -> str:
     return str(value)
 
 
-def _xlsx_rows(path: Path) -> list[tuple[int, list[str]]]:
+def _xlsx_rows(path: Path, sheet: str | None = None) -> list[tuple[int, list[str]]]:
+    _read_bytes(path)  # 開けるかを先に確かめて、理由を出す
+    return pick_sheet(_xlsx_sheets(path, first_only=sheet is None), sheet).rows
+
+
+def _merges_of(worksheet: Any) -> tuple[tuple[int, int, int, int], ...]:
+    """シートの結合セルの範囲（最初の行・最初の列・最後の行・最後の列）。読めなければ空（結合の情報は見せ方にだけ使う）。"""
+    try:
+        return tuple(sorted((int(item.min_row), int(item.min_col), int(item.max_row), int(item.max_col)) for item in worksheet.merged_cells.ranges))
+    except Exception:  # 結合の情報が読めなくても、値は読める
+        return ()
+
+
+def _xlsx_sheets(source: Any, *, first_only: bool = False) -> list[Sheet]:
+    """Excel の全部のシート（``first_only`` なら並びの1枚目だけ。作業中に選んでいたシートではない）を、名前と行の並びにして返す。式は保存された値。"""
     try:
         from openpyxl import load_workbook
     except ImportError:
         raise TableError("openpyxl が入っていないので .xlsx は読めません（pip install openpyxl）") from None
-    _read_bytes(path)  # 開けるかを先に確かめて、理由を出す
     try:
-        workbook = load_workbook(path, data_only=True)
+        workbook = load_workbook(source, data_only=True)
     except Exception:  # 壊れた zip・形式違いなど、openpyxl が投げる種類は多い
         raise TableError("Excel のファイル（.xlsx）として読めません") from None
     try:
-        sheets = workbook.worksheets
-        if not sheets:
+        worksheets = workbook.worksheets
+        if not worksheets:
             raise TableError("シートがありません")
-        sheet = sheets[0]  # 並びの1枚目（作業中に選んでいたシートではない）
+        if first_only:
+            worksheets = worksheets[:1]
         return [
-            (number, [_cell_text(cell) for cell in values])
-            for number, values in enumerate(sheet.iter_rows(values_only=True), start=1)
+            Sheet(str(ws.title), [(number, [_cell_text(cell) for cell in values]) for number, values in enumerate(ws.iter_rows(values_only=True), start=1)], _merges_of(ws))
+            for ws in worksheets
         ]
     finally:
         workbook.close()
@@ -261,3 +346,84 @@ def _build(raw_rows: list[tuple[int, list[str]]]) -> Table:
         padded = [*cells[: len(columns)], *([""] * (len(columns) - len(cells)))]
         rows.append(Row(number, dict(zip(columns, padded, strict=True)), overflow))
     return Table(tuple(columns), tuple(rows))
+
+
+def _build_with_spec(raw_rows: RawRows, header_row: int | None, columns: Mapping[str, int] | None, fill_down: tuple[int, ...]) -> Table:
+    """REQ-97：見出しの行・列の対応・上の行で埋める列の指定がある読み方。列の対応が無ければ、今までと同じ見出しの言葉の読み替え。"""
+    if not raw_rows:
+        raise TableError("ファイルが空です（見出しが必要です）")
+    start = 0
+    if header_row is not None:
+        found = next((index for index, (number, _cells) in enumerate(raw_rows) if number == header_row), None)
+        if found is None:
+            raise TableError(f"見出しの行（{header_row} 行目）が表にありません")
+        start = found
+    for number in fill_down:
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise TableError("上の行で埋める列の番号は1以上の整数にしてください")
+    if columns is None:
+        legacy = _build(raw_rows[start:])
+        if not fill_down:
+            return legacy
+        targets = [name for position, name in enumerate(legacy.columns, start=1) if position in fill_down]
+        return Table(legacy.columns, tuple(_filled(legacy.rows, targets)))
+    for role, number in columns.items():
+        if role not in COLUMNS:
+            raise TableError(f"知らない列の役割です: {role}")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise TableError("列の番号は1以上の整数にしてください")
+    roles = tuple(columns)
+    carried: dict[int, str] = {}
+    rows: list[Row] = []
+    for number, cells in raw_rows[start + 1:]:
+        if not any(cell.strip() for cell in cells):
+            continue
+        values = list(cells)
+        for column in fill_down:  # 空いた欄を、上の行の値で埋める（行が空かの判定は、埋める前の値でした）
+            index = column - 1
+            current = values[index].strip() if index < len(values) else ""
+            if current:
+                carried[column] = values[index]
+            elif column in carried:
+                values.extend([""] * (index + 1 - len(values)))
+                values[index] = carried[column]
+        rows.append(Row(number, {role: (values[columns[role] - 1] if columns[role] - 1 < len(values) else "") for role in roles}))
+    return Table(roles, tuple(rows))
+
+
+def filled_rows(raw_rows: RawRows, header_row: int, fill_down: Sequence[int] = ()) -> RawRows:
+    """見出しの行より下の空でない行を、上の行で埋める列（``fill_down``。列の番号は1から）を埋めて返す（REQ-97。列の対応では持てない列の値を読むときに使う）。
+    行の番号は、ファイルの何行目か。全部が空の行は飛ばす（埋める前の値で見る）。"""
+    index = next((i for i, (number, _cells) in enumerate(raw_rows) if number == header_row), None)
+    if index is None:
+        raise TableError(f"見出しの行（{header_row} 行目）が表にありません")
+    carried: dict[int, str] = {}
+    rows: RawRows = []
+    for number, cells in raw_rows[index + 1:]:
+        if not any(cell.strip() for cell in cells):
+            continue
+        values = list(cells)
+        for column in fill_down:
+            position = column - 1
+            current = values[position].strip() if position < len(values) else ""
+            if current:
+                carried[column] = values[position]
+            elif column in carried:
+                values.extend([""] * (position + 1 - len(values)))
+                values[position] = carried[column]
+        rows.append((number, values))
+    return rows
+
+
+def _filled(rows: Sequence[Row], targets: list[str]) -> list[Row]:
+    carried: dict[str, str] = {}
+    filled: list[Row] = []
+    for row in rows:
+        cells = dict(row.cells)
+        for name in targets:
+            if cells.get(name, "").strip():
+                carried[name] = cells[name]
+            elif name in carried:
+                cells[name] = carried[name]
+        filled.append(Row(row.number, cells, row.overflow))
+    return filled

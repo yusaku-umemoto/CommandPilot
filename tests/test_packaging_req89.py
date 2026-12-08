@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from commandpilot import __version__
+
 import contextlib
 import os
 import re
@@ -251,8 +253,8 @@ class FakeMount:
 def test_check_dmg_attaches_checks_and_always_detaches(tmp_path: Path):
     tree = make_tree(tmp_path / "t", mac_files())
     mount = FakeMount(tree)
-    dmg = tmp_path / rc.asset_name("0.1.0", "mac")
-    assert check_dist.check_dmg(dmg, "0.1.0", mount=mount) == []
+    dmg = tmp_path / rc.asset_name(__version__, "mac")
+    assert check_dist.check_dmg(dmg, __version__, mount=mount) == []
     assert mount.events == [("attach", dmg.name), ("detach", dmg.name)]
 
 
@@ -369,8 +371,8 @@ def test_main_reports_a_dmg_problem_with_exit_code_1(monkeypatch, tmp_path: Path
 @pytest.mark.skipif(sys.platform != "darwin", reason="hdiutil は Mac にだけある")
 def test_a_small_real_dmg_is_attached_checked_and_detached(tmp_path: Path):
     src = make_tree(tmp_path / "src", mac_files())
-    dmg = tmp_path / rc.asset_name("0.1.0", "mac")
-    done = subprocess.run(["hdiutil", "create", "-volname", "CommandPilot 0.1.0", "-srcfolder", str(src), "-ov", "-format", "UDZO", str(dmg)],
+    dmg = tmp_path / rc.asset_name(__version__, "mac")
+    done = subprocess.run(["hdiutil", "create", "-volname", f"CommandPilot {__version__}", "-srcfolder", str(src), "-ov", "-format", "UDZO", str(dmg)],
                           capture_output=True, text=True, timeout=300)
     if done.returncode != 0:
         pytest.skip(f"dmg を作れない環境：{(done.stderr or done.stdout)[:200]}")
@@ -384,7 +386,7 @@ def test_a_small_real_dmg_is_attached_checked_and_detached(tmp_path: Path):
             yield folder
 
     try:
-        problems = check_dist.check_dmg(dmg, "0.1.0", mount=spy)
+        problems = check_dist.check_dmg(dmg, __version__, mount=spy)
     except check_dist.MountError as exc:  # 外せない・つなげない環境も problems の形で返るはずだが、念のため
         pytest.skip(str(exc))
     if problems and any("つなげません" in p for p in problems):

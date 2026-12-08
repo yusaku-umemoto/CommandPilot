@@ -1,0 +1,99 @@
+{
+  "input": {
+    "request": "登録して",
+    "form": "table",
+    "list_name": "devices.xlsx",
+    "list_text": "シート 1「機器」（列の数 4）\n行 1: 機器名 | ホスト | 機種 | 方式\n行 2: r-a01 | 192.0.2.211 | IOS-XE | ssh\n行 3: r-a02 | 192.0.2.212 | NX-OS | ssh\n行 4: s-a01 | 192.0.2.213 | Ubuntu | ssh",
+    "sheets": [
+      {
+        "number": 1,
+        "name": "機器",
+        "column_count": 4,
+        "row_numbers": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "rows_total": 4
+      }
+    ],
+    "line_count": 0,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "table",
+    "reading": {
+      "sheet": 1,
+      "header_row": 1,
+      "columns": [
+        {
+          "role": "name",
+          "column": 1
+        },
+        {
+          "role": "host",
+          "column": 2
+        },
+        {
+          "role": "platform",
+          "column": 3
+        },
+        {
+          "role": "kind",
+          "column": 4
+        }
+      ],
+      "fill_down_columns": [],
+      "kind_values": [
+        {
+          "value": "ssh",
+          "to": "ssh"
+        }
+      ],
+      "kind_default": "",
+      "platform_values": [
+        {
+          "value": "IOS-XE",
+          "to": "cisco-ios"
+        },
+        {
+          "value": "NX-OS",
+          "to": "unsupported"
+        },
+        {
+          "value": "Ubuntu",
+          "to": "linux"
+        }
+      ],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "fixed",
+        "fixed": "東京/本社",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "table",
+      "IOS-XE",
+      "NX-OS",
+      "Ubuntu"
+    ]
+  }
+}

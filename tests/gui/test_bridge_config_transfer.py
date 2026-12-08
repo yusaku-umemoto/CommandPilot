@@ -76,7 +76,7 @@ def assert_no_secret(value: object) -> None:
 def test_the_five_new_doors_are_public():
     for name in ("config_export", "config_import_preview", "config_import", "config_import_cancel", "config_choose_file"):
         assert name in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 132
+    assert len(PUBLIC_NAMES) == 137
 
 
 # ---- ファイルを選ぶ ----

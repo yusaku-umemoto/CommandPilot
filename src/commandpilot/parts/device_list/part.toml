@@ -1,0 +1,6 @@
+name = "device_list"
+version = 5
+input = "DeviceListInput"
+output = "DeviceListOutput"
+model = "strong"
+fragments = {}

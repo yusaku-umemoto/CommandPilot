@@ -350,6 +350,16 @@ def test_the_switch_defaults_are_a_time_device_method_name_and_the_current_place
     assert defaults["directory"] == str(r.log_directory) and "secret_notice" not in defaults  # REQ-85 件22
 
 
+def test_the_switch_window_suggests_the_log_folder_saved_after_connecting(rig, telnet_server, tmp_path):
+    """接続した後に設定で保存先を変えたら、切り替えの窓の初めの置き場所は、変えた先（2026-12-08：接続したときの置き場所のままだった）。"""
+    r = rig()
+    _server, gen, _ = connected(r, telnet_server)
+    moved = tmp_path / "moved-logs"
+    assert r.api.comfort_extra_save({"terminal_log_dir": str(moved)})["ok"] is True
+    r.api.log_pause(gen)
+    assert r.api.log_switch_defaults(gen)["directory"] == str(moved)
+
+
 def test_switching_while_recording_is_refused(rig, telnet_server):
     r = rig()
     _server, gen, _ = connected(r, telnet_server)
@@ -379,6 +389,26 @@ def test_switching_continues_in_new_files_in_the_chosen_place(rig, telnet_server
     assert new[0]["kind"] == "connect" and new[0]["continued_from"] == result["raw_log"]
     assert ("human", "two\r") in sends(new) and ("human", "one\r") not in sends(new)
     assert new[-1]["kind"] == "disconnect"
+
+
+@pytest.mark.parametrize(("start", "now"), [(True, False), (False, True)])
+def test_a_switched_file_uses_the_timestamp_setting_saved_after_connecting(rig, telnet_server, tmp_path, start, now):
+    """接続した後に設定の「行の頭に時刻を付ける」を変えて保存し、ログファイルを切り替えると、新しいファイルは今の設定で書く（2026-12-08）。"""
+    r = rig()
+    assert r.api.comfort_extra_save({"terminal_log_timestamp": start})["ok"] is True
+    server = telnet_server(b"hello-after-switch\r\n", hold_greeting=True)
+    result = r.api.connect(telnet_params(server.port))
+    assert result["ok"] is True
+    gen = result["generation"]
+    assert r.api.comfort_extra_save({"terminal_log_timestamp": now})["ok"] is True
+    r.api.log_pause(gen)
+    place = tmp_path / "switched"
+    assert r.api.log_switch(gen, "now", str(place))["ok"] is True
+    server.release()
+    raw = place / "now.log"
+    assert wait_for(lambda: raw.exists() and b"hello-after-switch" in raw.read_bytes())
+    line = next(item for item in raw.read_bytes().splitlines() if b"hello-after-switch" in item)
+    assert line.startswith(b"[") is now
 
 
 def test_the_same_name_is_numbered_and_a_bad_name_or_a_relative_place_is_refused(rig, telnet_server, tmp_path):
@@ -474,6 +504,21 @@ def test_a_device_column_overrides_the_global_setting_only_when_it_is_not_empty(
     r = rig(devices_file=path, comfort=Comfort(resize_notice_after_connect=global_on), opener=spying_opener(seen))
     assert r.api.connect(params("sw"))["ok"] is True
     assert seen == [expected]
+
+
+def test_saving_the_global_setting_reaches_open_tabs_that_follow_it_but_not_ones_with_a_device_column(rig, telnet_server, tmp_path):
+    """「すべての接続に適用される設定」：保存すると、全体の設定に従う開いているタブにも、次の窓の大きさの変更から効く（2026-12-08：つなぎ直すまで古いままだった）。
+    機器の列で決めた接続は、その列のまま。"""
+    fixed_server = telnet_server()
+    path = write_list(tmp_path, [device("fixed", "telnet", "127.0.0.1", fixed_server.port, no_resize_notice=False)])
+    r = rig(devices_file=path, comfort=Comfort(resize_notice_after_connect=True))
+    _server, follow, _ = connected(r, telnet_server)  # その場で打つ接続：全体の設定に従う
+    fixed = r.api.connect(params("fixed"))["generation"]  # 機器の列：知らせる
+    assert r.session_of(follow).notify_resize is True and r.session_of(fixed).notify_resize is True
+    assert r.api.comfort_extra_save({"resize_notice_after_connect": False})["ok"] is True
+    assert r.session_of(follow).notify_resize is False and r.session_of(fixed).notify_resize is True
+    assert r.api.comfort_extra_save({"resize_notice_after_connect": True})["ok"] is True
+    assert r.session_of(follow).notify_resize is True
 
 
 def test_a_device_that_asks_not_to_be_told_gets_the_first_naws_but_not_a_later_one(rig, telnet_server, tmp_path):

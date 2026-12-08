@@ -19,16 +19,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from commandpilot.settings.devices import editing, importer, model
+from commandpilot.settings.devices import editing, importer, model, template
 from commandpilot.settings.devices.editing import NewDeviceDefaults
 from commandpilot.settings.devices.store import DevicesFileError, load_devices
 from commandpilot.settings.devices.table import TableError
 
-FOLDER_LABEL: Final = "取り込む先のフォルダ"
+FOLDER_LABEL: Final = "機器一覧の登録先フォルダ"
 CHANGED_TEXT: Final = "機器一覧が確認のあとに変わりました。もう一度取り込みの確認からやり直してください"
 NO_DIALOG_TEXT: Final = "ファイル選択ダイアログを開けません。パスを直接入力してください"
 NO_DIALOG_FAILED_TEXT: Final = "ファイル選択ダイアログを開けませんでした。パスを直接入力してください"
 INVALID_TEXT: Final = "入力内容を読み取れません"
+NO_TEMPLATE_DIALOG_TEXT: Final = "保存先を選ぶダイアログを開けません。ターミナルの commandpilot-cli devices template <ファイル> でひな形を書けます"
+NO_TEMPLATE_DIALOG_FAILED_TEXT: Final = "保存先を選ぶダイアログを開けませんでした。ターミナルの commandpilot-cli devices template <ファイル> でひな形を書けます"
 NO_TOKEN_TEXT: Final = "取り込みの確認が見つかりません。もう一度、取り込みの確認からやり直してください"
 
 # 機種の選び方（画面の値）。空は「取り込まない」
@@ -57,6 +59,7 @@ class DeviceImport:
     def __init__(self, *, devices_file: Path | None, credentials_file: Path | None,
                  defaults: Callable[[], NewDeviceDefaults | dict[str, Any]],
                  table_chooser: Callable[[str], str | None] | None,
+                 template_chooser: Callable[[str], str | None] | None = None,
                  edit_devices: Callable[[Callable[[model.DeviceList], editing.EditResult]], dict[str, Any]]) -> None:
         """defaults は新しい機器の最初の値（読めなければ、画面に返す失敗の dict）。edit_devices は機器一覧の直しの共通の流れ
         （画面の口が、足した機器の置き場所の記録の出どころ import を付けて渡す。safety/protected の部品は、この部品からは使わない）。"""
@@ -64,6 +67,7 @@ class DeviceImport:
         self._credentials_file = credentials_file
         self._defaults = defaults
         self._table_chooser = table_chooser
+        self._template_chooser = template_chooser
         self._edit_devices = edit_devices
         self._lock = threading.Lock()
         self._held: _Held | None = None
@@ -81,6 +85,28 @@ class DeviceImport:
             return failure("unavailable", NO_DIALOG_FAILED_TEXT)
         return {"ok": True, "path": chosen}
 
+    # ---------------------------------------------------------------- ひな形を保存（REQ-95）
+    def save_template(self) -> dict[str, Any]:
+        """取り込み用のひな形（.xlsx か .csv）の保存先を選ぶ窓を開き、選ばれた場所に書く。今の機器一覧の行を入れておく（読めなければ、窓を開く前に断る）。保存先のパスは Python の中だけで持つ
+        （画面からパスを渡す口は無い）。選ばずに閉じたら ``path: null``（何も書かない）。同じ名前のファイルは、ダイアログで人が「置き換える」を選んだので、置き換える。"""
+        if self._template_chooser is None:
+            return failure("unavailable", NO_TEMPLATE_DIALOG_TEXT)
+        try:
+            devices = load_devices(self._devices_file).devices if self._devices_file is not None else []
+        except DevicesFileError as exc:
+            return failure("devices_error", str(exc))
+        try:
+            chosen = self._template_chooser(template.DEFAULT_FILE_NAME)
+        except Exception:  # noqa: BLE001 - 窓の失敗は、画面に知らせるだけ
+            return failure("unavailable", NO_TEMPLATE_DIALOG_FAILED_TEXT)
+        if not chosen:
+            return {"ok": True, "path": None}
+        try:
+            written = template.write_template(Path(chosen).expanduser(), devices, overwrite=True)  # 置き換えるかは、保存のダイアログ（OS）が人に確かめている
+        except template.TemplateError as exc:
+            return failure("template_error", str(exc))
+        return {"ok": True, "path": str(written.path), "kind": written.kind, "devices": written.devices}
+
     # ---------------------------------------------------------------- 確認
     def preview(self, request: object) -> dict[str, Any]:
         """表を読んで計画を作る（何も書かない）。``request`` は ``{file, folder, platforms}``（platforms は 行の番号 → linux か cisco-ios）。"""
@@ -96,8 +122,19 @@ class DeviceImport:
             loaded = importer.load_source(Path(file).expanduser())
         except TableError as exc:
             return failure("table_error", str(exc))
+        return self.preview_loaded(loaded, folder, platforms)
+
+    def preview_loaded(self, loaded: importer.LoadedSource, folder: str | None = None,
+                       platforms: Mapping[int, str] | None = None) -> dict[str, Any]:
+        """読んだ表（``importer.LoadedSource``）から計画を作る（何も書かない）。画面の取り込みは、ファイルを読んだ結果で呼ぶ。
+        AI の欄の一括登録（REQ-97）は、AI の読み方で作った表（人が確かめる前の行）で呼ぶ（別の確かめを作らず、同じ確認待ちと札を使う。AI 用は別の ``DeviceImport`` に持つ）。"""
+        with self._lock:
+            self._held = None  # 新しい確認で、前の確認を捨てる
+        if self._devices_file is None:
+            return failure("devices_error", "機器一覧のパスが決まっていません")
+        picked = dict(platforms or {})
         try:
-            plan = self._plan(loaded, folder, platforms)
+            plan = self._plan(loaded, folder, picked)
         except DevicesFileError as exc:
             return failure("devices_error", str(exc))
         if isinstance(plan, dict):
@@ -107,7 +144,7 @@ class DeviceImport:
         if can_import:
             token = secrets.token_urlsafe(16)
             with self._lock:
-                self._held = _Held(token, loaded, folder, platforms, plan.add, plan.new_folders)
+                self._held = _Held(token, loaded, folder, picked, plan.add, plan.new_folders)
         return {"ok": True, "token": token, "can_import": can_import, **_view(plan, folder)}
 
     def _plan(self, loaded: importer.LoadedSource, folder: str | None,
@@ -118,7 +155,7 @@ class DeviceImport:
         defaults = self._defaults()
         if isinstance(defaults, dict):
             return defaults
-        known = importer.registered_credential_names(self._credentials_file) if loaded.ledger is not None else None
+        known = importer.registered_credential_names(self._credentials_file) if (loaded.ledger is not None or loaded.check_credentials) else None
         return importer.plan_loaded(loaded, current, folder, defaults, platforms=platforms, known_credentials=known,
                                     folder_label=FOLDER_LABEL)
 

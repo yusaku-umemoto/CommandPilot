@@ -49,6 +49,14 @@ class KindSpec:
     entrances: frozenset[str]
     required: Mapping[str, str]
     optional: Mapping[str, str]
+    # REQ-97：省ける欄のうち、書かないときは欄そのものを作らないもの（ふつうの省ける欄は、行の形をそろえるため null で持つ）。
+    # 今ある行の1文字も変えないため、あとから足した省ける欄に使う
+    absent_ok: frozenset[str] = frozenset()
+
+
+# REQ-97（決定者 2026-12-05 の事前の質問の回答）：AI から頼まれた登録・その戻しで書く記録の印（値は ``REQUESTED_BY_AI``）。ほかの入口の記録には欄を作らない
+REQUESTED_BY: str = "requested_by"
+REQUESTED_BY_AI: str = "ai"
 
 
 KINDS: Mapping[str, KindSpec] = {
@@ -61,7 +69,8 @@ KINDS: Mapping[str, KindSpec] = {
         frozenset({GUI, CLI}), _HOST_KEY_REPLACED, {"device": TEXT_OR_NULL, **_STAGE, "in_device_list": BOOL_OR_NULL}),
     # REQ-32：設定の取り込みで保護された設定が変わるときは、CLI でも、人が TTY で確かめたあとに書く（画面と CLI に差を作らない。ADR-0006 決定4 の注記）
     "protected_setting_changed": KindSpec(
-        frozenset({GUI, CLI}), {"place": TEXT, "setting": TEXT, "before": VALUE, "after": VALUE}, {}),
+        frozenset({GUI, CLI}), {"place": TEXT, "setting": TEXT, "before": VALUE, "after": VALUE}, {REQUESTED_BY: TEXT_OR_NULL},
+        absent_ok=frozenset({REQUESTED_BY})),
     # REQ-84：コマンドの分類の上書き（user-rules/overrides.json。場所は rules:<OS>、名前は overrides）を変えた記録。前と後は、上書きを1件ずつ決まった形の
     # JSON 文字列にした並び（protected_setting_changed と同じ前後の値。最後に保存した値として読む）。os は機種、changes は変更の行ごとの（action＝add・change・remove、
     # ファイル・区分・項目の文・元の分類・新しい分類・ident・weakening＝軽くなる向きか）。ファイルより先に書き、書けなければファイルは書かない。画面と、人が TTY で確かめた CLI だけ
@@ -70,10 +79,12 @@ KINDS: Mapping[str, KindSpec] = {
     "protected_setting_manual_edit_found": KindSpec(
         frozenset({GUI, CLI, PILOT_CALL}), {"place": TEXT, "setting": TEXT, "saved": VALUE, "found": VALUE}, {}),
     # REQ-25：機器をどのフォルダに置いたかの記録（機器のフォルダは保護された設定。取り込み = cli、画面 = gui）。source は import か screen
-    "device_placed": KindSpec(frozenset({GUI, CLI}), {"device": TEXT, "folder": TEXT, "source": TEXT}, {}),
+    "device_placed": KindSpec(frozenset({GUI, CLI}), {"device": TEXT, "folder": TEXT, "source": TEXT}, {REQUESTED_BY: TEXT_OR_NULL},
+                              absent_ok=frozenset({REQUESTED_BY})),
     # REQ-30：フォルダを別のフォルダの中（か最上位）へ移した記録（前のパスと後のパス。「東京/本社」の形）。人が確認（画面の窓か、CLI の TTY）で確かめる操作。
     # 中の機器の置き場所の変更は、機器ごとに protected_setting_changed が別に残る。効く値の計算には使わない
-    "folder_moved": KindSpec(frozenset({GUI, CLI}), {"old_path": TEXT, "new_path": TEXT}, {}),
+    # REQ-98：AI から頼まれたフォルダの移動・その戻しだけ、省ける欄 requested_by（値 ai）を足す（無いときは欄を作らない。古い記録・画面・CLI の記録は1文字も変わらない）
+    "folder_moved": KindSpec(frozenset({GUI, CLI}), {"old_path": TEXT, "new_path": TEXT}, {REQUESTED_BY: TEXT_OR_NULL}, absent_ok=frozenset({REQUESTED_BY})),
     # REQ-32：設定の書き出し・取り込み。ファイルは名前だけ（場所は入れない）。contents は入れた種類（devices・credentials・passwords・host_keys・commands）。
     # 中身・合言葉は残さない。画面と CLI から書ける
     "config_exported": KindSpec(frozenset({GUI, CLI}), {"file": TEXT, "contents": VALUE, "encrypted": BOOL_OR_NULL}, {}),
@@ -140,6 +151,21 @@ KINDS: Mapping[str, KindSpec] = {
         frozenset({GUI}),
         {"device": TEXT, "port": TEXT, "baud": VALUE, "prompt_name": TEXT_OR_NULL, "folder": TEXT, "platform": TEXT},
         {},
+    ),
+    # REQ-96（ADR-0046 決定1・2。決定者 2026-12-05 の事前の質問の回答）：AI の欄で頼まれたアプリの操作を、**行う前**と、**人が接続の一覧で機器を選んだ後**に書く
+    # （書けなければ、その操作は行わない。入口は gui だけ）。phase は before（行う前）・picked（人が一覧で選んだ・やめた）、request は頼まれた文（今の伏せ字をかけた後。認証情報は入れない）、
+    # op は操作の名前（parts/app_ops.py の表）、category は区分（A・B）、target はタブ・機器の番号などの短い文（名前の文字は入れない。無ければ null）、
+    # devices は人が選んだ機器の名前の並び（picked のときだけ。ほかは空）、outcome は planned（行う）・picked（選んだ）・cancelled（やめた）。AI の作業の ID は、行の task_id に入れる
+    # REQ-97：phase に send_confirm（機器一覧を LLM へ送る確認の結果。outcome は sent・cancelled。target は一覧の名前・行数・SHA-256 の先頭12文字だけで、一覧の中身は入れない）・
+    # before（一括登録を行う前。devices は登録する機器名。outcome は planned）・undo_before（直前の登録を戻す前。devices は消す機器名）を足した。欄は変えていない
+    # REQ-102：省ける欄を2つ足した（書かないときは欄を作らない。今ある行は1文字も変わらない）。excluded_columns は、送る前の確認で使う人が外した表の列の名前
+    # （見出しの行がはっきりしているときだけ見出しの文字。それ以外は「シート 1・列 3」。伏せ字をかけた後。値は入れない）の並び。
+    # image は、送る画像1枚の名前・バイト数・幅・高さ・SHA-256 の行（画像の中身は入れない）
+    "ai_app_action": KindSpec(
+        frozenset({GUI}),
+        {"phase": TEXT, "request": TEXT, "op": TEXT, "category": TEXT, "target": TEXT_OR_NULL, "devices": VALUE, "outcome": TEXT},
+        {"excluded_columns": VALUE, "image": ENTRIES},
+        absent_ok=frozenset({"excluded_columns", "image"}),
     ),
 }
 AUDIT_KINDS = tuple(KINDS)
@@ -223,6 +249,7 @@ def validate_payload(kind: str, fields: Mapping[str, Any]) -> dict[str, Any]:
         if not _type_ok(field_type, value):
             raise AuditError("payload_invalid", f"{kind}: 欄 {name} は{_EXPECTED[field_type]}にしてください")
         out[name] = [dict(row) if isinstance(row, dict) else row for row in value] if isinstance(value, (list, tuple)) else value
-    for name in spec.optional:  # 省ける欄は、書かなくても行の形を同じにするため null で持つ
-        out.setdefault(name, None)
+    for name in spec.optional:  # 省ける欄は、書かなくても行の形を同じにするため null で持つ（``absent_ok`` の欄は、書かないときは作らない）
+        if name not in spec.absent_ok:
+            out.setdefault(name, None)
     return out

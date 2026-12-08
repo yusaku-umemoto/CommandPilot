@@ -68,9 +68,11 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("settings/devices/table.py", "目印を使わない"): "LEGACY_LABELS（同上）",
     ("settings/devices/ledger.py", "資格情報"): "UnisonPilot の台帳の見出しの別名（UnisonPilot の取り込みが受ける名前。依頼書 REQ-78）。古い名前でも読めるように残す（画面には出ない）",
     ("settings/devices/ledger.py", "古いSSH"): "UnisonPilot の台帳の見出しの別名（同上）",
+    ("settings/devices/ledger.py", "鍵"): "パスワードらしい見出しの語を探すための語（REQ-100。SSH鍵・暗号鍵・公開鍵などの列の値を捨てる）。文の一覧を断る文には、一覧に書かれていた語として「鍵」が出る（利用者の文の語を出すもの。この文字列そのものは画面の文ではない）",
     ("settings/devices/importer.py", "保管庫"): "依頼書 REQ-78 が文言を指定している（取り込みの確認の「認証情報『…』が CommandPilot に登録されていません（パスワードは各ソフトの保管庫に別々に登録します）」）",
     ("flows/attachments/confirm.py", "資料の中のパスワードや鍵も伏せずに送ります"): "決定者が画面の文言を指定した（REQ-72 の事前の質問の答え。原文を選んだときの注意の文）",
     ("flows/attachments/confirm.py", "画像には伏せ字が効きません"): "依頼書 REQ-72 が画面の文言を指定している（画像は文字ではなく、伏せ字をかけられないという事実の文）",
+    ("gui/ai_view.py", "画像には伏せ字が効きません"): "依頼書 REQ-102 が画面の文言を指定している（一括登録の確認の、画像は文字ではなく、伏せ字をかけられないという事実の文。REQ-72 の文言と同じ）",
     ("flows/attachments/project.py", "［伏せた：秘密の印］"): "依頼書 REQ-74 と計画が画面の文言を指定している（PartsPilot が付けた「秘密の印」のセルを伏せたことを示す語）",
     ("flows/rag_search.py", "資料で確かめられなかった点"): "依頼書 REQ-75 と ADR-0039 が文言を指定している（報告の「わからなかったこと」に入れる、資料で確かめられなかった点の見出し。AI の指示文にも同じ語がある）",
     ("gui/static/terminal.js", "確かめた項目"): "依頼書 REQ-77 が見出しの言葉を指定している（報告の表の見出し「確かめた項目」。CLI の出力・コピーと同じ言葉）",
@@ -80,6 +82,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("safety/gate/hop_route.py", "では確かめられません"): "決定者が文言を指定した（ADR-0036 の 2026-11-28 の注記と依頼書 REQ-79 の第6節。人が「今の機器から乗り込む」を選んだときの、承認の画面の文）",
     ("flows/conversation.py", "前の依頼で送れたか不明"): "計画（REQ-86 計画 1-1）が文言を指定している。調査メモの事実として LLM に渡す注記で、画面の文ではない（investigate.py の LLM 向けの文と同じ扱い）",
     ("safety/gate/read_judge.py", "わからない"): "判定役（LLM）の答えの値と対応する開発者向けの文。画面には出ない（VERDICT_LABELS はどこからも使われていない）",
+    ("flows/app_action.py", "ホスト鍵"): "REQ-99：利用者が入力欄に打つ言葉を拾うための手元の言葉の一覧（SCREEN_WORDS の「ホスト鍵」。「ホスト鍵を消したい」と打つ人の言い方を、画面を開く案内へ振るため）。画面には出ない",
 }
 
 

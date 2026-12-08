@@ -4,6 +4,11 @@
 設定 ``[gui] character`` がオンのときだけ、動いている間のアイコン（Mac の Dock、Windows の窓の左上とタスクバー）をキャラクター版
 （CommandPilot_Character）にする。オフに戻したらピクセル風に戻す。
 
+REQ-95 件42：Mac の Dock は、渡した画像に余白と角丸をつけない（``.app`` の ``.icns`` は、余白と角丸が画像の中に入っている）。
+そこで Mac で動いている間は、ピクセル風は ``.icns`` をそのまま読んで使い（読むだけ。``.app`` の中のファイルは書き換えない）、
+キャラクター版は ``.icns`` と同じ余白（1024 のうち 100〜924）と角丸の Mac 用の画像（CommandPilot_Character_Mac_1024.png。
+作り方は packaging/mac_running_icon.py）を使う。Windows の ``.ico`` と、ほかの OS の 1024 の png は今のまま。
+
 使い方は2つ。
 - 起動のとき：``RunningIcon.startup(オンか)`` が、今の設定を覚えて、``webview.start(icon=…)`` に渡すファイルのパスを返す（``launch.run``）
 - 保存のとき：``RunningIcon.follow(オンか, 窓の並び)`` が、覚えている設定と違うときだけ、アイコンを替える（``bridge.Api`` が呼ぶ）
@@ -28,21 +33,24 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Final
 
+MAC: Final = "darwin"
+WINDOWS: Final = "win32"
+
 ICON_DIR_NAME: Final = "icons"
-BUSINESS_ICNS: Final = "CommandPilot_Business.icns"  # .app のファイルのアイコン（動いている間は書き換えない）
+BUSINESS_ICNS: Final = "CommandPilot_Business.icns"  # .app のファイルのアイコン。Mac で動いている間は、これを読むだけ（ファイルは書き換えない）
 BUSINESS_ICO: Final = "CommandPilot_Business.ico"
 BUSINESS_PNG: Final = "CommandPilot_Business_1024.png"
 CHARACTER_ICO: Final = "CommandPilot_Character.ico"
 CHARACTER_PNG: Final = "CommandPilot_Character_1024.png"
+CHARACTER_MAC_PNG: Final = "CommandPilot_Character_Mac_1024.png"  # Mac の Dock 用：.icns と同じ余白と角丸（REQ-95）
 
-MAC: Final = "darwin"
-WINDOWS: Final = "win32"
-
-# 動いている間のアイコンの表：(OS が Windows か, キャラクターか) → ファイルの名前。Windows は .ico、ほかは 1024 の png
+# 動いている間のアイコンの表：(OS, キャラクターか) → ファイルの名前。Windows は .ico、Mac は余白と角丸のある画像（ピクセル風は .icns）、
+# ほかの OS は 1024 の png
 _RUNNING_FILES: Final = {
-    (True, False): BUSINESS_ICO, (True, True): CHARACTER_ICO,
-    (False, False): BUSINESS_PNG, (False, True): CHARACTER_PNG,
+    (WINDOWS, False): BUSINESS_ICO, (WINDOWS, True): CHARACTER_ICO,
+    (MAC, False): BUSINESS_ICNS, (MAC, True): CHARACTER_MAC_PNG,
 }
+_OTHER_FILES: Final = {False: BUSINESS_PNG, True: CHARACTER_PNG}
 
 
 def icon_dir() -> Path:
@@ -53,7 +61,7 @@ def icon_dir() -> Path:
 def icon_name(character: bool, platform: str | None = None) -> str:
     """動いている間のアイコンのファイルの名前。"""
     platform = sys.platform if platform is None else platform
-    return _RUNNING_FILES[(platform == WINDOWS, bool(character))]
+    return _RUNNING_FILES.get((platform, bool(character))) or _OTHER_FILES[bool(character)]
 
 
 def icon_file(character: bool, platform: str | None = None, folder: Path | None = None) -> Path:

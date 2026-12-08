@@ -124,6 +124,27 @@ def test_switching_continues_in_new_files_lifts_the_ai_stop_and_keeps_the_old_fi
     assert [r["kind"] for r in old_records] == ["connect", "send", "log_switched"] and old_raw.exists()
 
 
+def test_the_new_file_after_a_switch_uses_the_settings_passed_in_and_none_keeps_the_old_ones(rig, tmp_path: Path):
+    """設定で「行の頭に時刻を付ける」を外して、ログファイルを切り替えると、新しいファイルには時刻が付かない（2026-12-08：付いたままだった）。"""
+    _session, link, _events, logger = rig(timestamps=True, plain=False)
+    link.feed(b"before\r\n")
+    assert wait_until(lambda: logger.received_chars == len("before\r\n"))
+    assert logger.wait_idle()
+    assert logger.raw_path.read_bytes().startswith(b"[")  # 初めのファイルは時刻つき
+    logger.pause()
+    no_stamp = logger.switch_files("plain-now", tmp_path / "s", timestamps=False)
+    link.feed(b"after\r\n")
+    assert wait_until(lambda: logger.received_chars == len("before\r\nafter\r\n"))
+    assert logger.wait_idle()
+    assert no_stamp.read_bytes() == b"after\r\n"
+    logger.pause()
+    kept = logger.switch_files("kept", tmp_path / "s")  # 渡さなければ、直前の値（時刻なし）のまま
+    link.feed(b"again\r\n")
+    assert wait_until(lambda: logger.received_chars == len("before\r\nafter\r\nagain\r\n"))
+    assert logger.wait_idle()
+    assert kept.read_bytes() == b"again\r\n"
+
+
 def test_switching_while_recording_is_refused_and_nothing_moves(rig, tmp_path: Path):
     _session, _link, _events, logger = rig()
     before = logger.raw_path

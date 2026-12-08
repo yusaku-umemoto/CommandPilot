@@ -47,7 +47,7 @@ def test_the_carry_door_is_public_and_called_from_the_screen_and_the_project_doo
     assert "ai_carry_remove" in PUBLIC_NAMES and "api().ai_carry_remove(" in JS
     for gone in ("ai_project_cases", "ai_project_choose_cli", "ai_project_index", "ai_project_search", "ai_project_use", "ai_project_remove"):
         assert gone not in PUBLIC_NAMES and gone not in JS, gone
-    assert len(PUBLIC_NAMES) == 132
+    assert len(PUBLIC_NAMES) == 137
 
 
 def test_the_screen_code_puts_texts_in_with_textcontent_only():

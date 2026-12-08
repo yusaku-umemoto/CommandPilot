@@ -87,6 +87,25 @@ def _effective(devices: model.DeviceList, paths: ProtectedPaths | None) -> guard
 PARAM_SERIAL_OVERRIDE = "serial_override"
 
 
+def _stage_auto_accept(safety: guard.Effective, devices: model.DeviceList, device: Device) -> tuple[bool, ...]:
+    """SSH の段ごとの、ホスト鍵の自動許可の効く値（その段の機器自身のフォルダの値）。SSH でなければ空。"""
+    try:
+        hops = (*jump_chain(devices, device), device) if device.kind == model.KIND_SSH else ()
+    except JumpError:
+        hops = ()
+    return tuple(safety.device(hop).host_key_auto_accept for hop in hops)
+
+
+def device_marks(safety: guard.Effective, devices: model.DeviceList, device: Device) -> tuple[str, ...]:
+    """機器一覧の機器の、下げた設定の印（題と枠に出す）。接続するときと、安全の設定を保存した後の直し（開いているタブ）で同じ物を使う。"""
+    own = safety.device(device)
+    return lowered_marks(stage_auto=safety.approval_stage is ApprovalStage.AUTO, approve_off=own.must_approve_off,
+                         auto_accept=any(_stage_auto_accept(safety, devices, device)), ai_shell_env=own.ai_shell_inherit_env,
+                         ai_shell_rc=own.ai_shell_load_rc,
+                         always_count=0 if own.ai_shell_load_rc else len(own.always_approve),  # REQ-63
+                         rule_override_count=safety.rule_override_count(device.platform))  # REQ-84
+
+
 def _with_serial_override(target: Target, device: Device, override: object) -> Target:
     """［ポートを変えて再接続…］の「この接続だけ」（REQ-82 件31）：シリアルの機器の接続先のポートと速さだけを差し替える
     （機器一覧は書き換えない。フォルダの決まり・承認・名前・記録はその機器のまま）。シリアルでない機器は断る。
@@ -133,17 +152,9 @@ def request_from_device(params: dict[str, Any], devices_file: Path, book: Creden
     if PARAM_SERIAL_OVERRIDE in params:
         target = _with_serial_override(target, device, params[PARAM_SERIAL_OVERRIDE])
     safety = _effective(devices, paths)
-    own = safety.device(device)
-    off = own.must_approve_off
-    try:
-        hops = (*jump_chain(devices, device), device) if device.kind == model.KIND_SSH else ()
-    except JumpError:
-        hops = ()
-    stage_auto = tuple(safety.device(hop).host_key_auto_accept for hop in hops)  # 段ごとに、その段の機器自身のフォルダの効く値
-    marks = lowered_marks(stage_auto=safety.approval_stage is ApprovalStage.AUTO, approve_off=off,
-                          auto_accept=any(stage_auto), ai_shell_env=own.ai_shell_inherit_env, ai_shell_rc=own.ai_shell_load_rc,
-                          always_count=0 if own.ai_shell_load_rc else len(own.always_approve),  # REQ-63
-                          rule_override_count=safety.rule_override_count(device.platform))  # REQ-84
+    off = safety.device(device).must_approve_off
+    stage_auto = _stage_auto_accept(safety, devices, device)
+    marks = device_marks(safety, devices, device)
     use: CredentialUse | None = None
     if book is not None:
         read: SecretReader = book.read_secret

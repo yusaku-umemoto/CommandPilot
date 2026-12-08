@@ -46,6 +46,10 @@ def dump(value: Any) -> str:
 def part_of(prompt: str) -> str:
     """送られた文が、どの部品のものか（区切りの名前で見分ける）。"""
     sources = blocks_of(prompt)
+    if "一覧の中身" in sources:  # REQ-97：機器の一覧の読み方の部品（一覧の中身の区切りで見分ける）
+        return "device_list"
+    if "操作の一覧" in sources:  # REQ-96：アプリの操作の部品（今の部品の見分けは変えない）
+        return "app_action"
     if "利用者の文" in sources:
         return "intake"
     if "出す数の上限" in sources:
@@ -57,6 +61,17 @@ def part_of(prompt: str) -> str:
     if "調査メモ" in sources:
         return "report"
     raise AssertionError(f"知らない部品の文です: {list(sources)}")
+
+
+def empty_reading() -> dict:
+    """部品 device_list の「読み方」の、何も決めていない形（表以外の答えに入れる）。"""
+    return {"sheet": 0, "header_row": 0, "columns": [], "fill_down_columns": [], "kind_values": [], "kind_default": "", "platform_values": [],
+            "platform_default": "", "folder_plan": {"mode": "none", "fixed": "", "columns": [], "ranges": []}, "skip_rows": [], "skip_values": []}
+
+
+def device_list_reply(kind: str, *, reading: dict | None = None, rows: list[dict] | None = None, questions: list[dict] | None = None, reason: str = "") -> dict:
+    """部品 device_list の LLM の答え（kind は table・rows・ask・cannot）。使わない欄は空にする。"""
+    return {"kind": kind, "reading": reading if reading is not None else empty_reading(), "rows": rows or [], "questions": questions or [], "reason": reason}
 
 
 def plan(*commands: str, together: bool = False) -> dict:
@@ -95,6 +110,10 @@ class Brain:
         self.calls.append((part, sources))
         if part in self.respond:
             return dump(self.respond[part](prompt))
+        if part == "device_list":  # REQ-97：決めていなければ「できない」と答える（何も登録されない）
+            return dump(device_list_reply("cannot", reason="この一覧は読めません"))
+        if part == "app_action":  # REQ-96：決めていなければ「調査の依頼」と答える（今までどおり調査になる）
+            return dump({"kind": "investigate", "actions": [], "questions": [], "investigate_text": "", "reason": ""})
         if part == "intake":
             return dump({"purpose": "nginx が 502 を返す原因を調べる", "conditions": ["502 の原因が分かる", "原因を示す出力がある"], "kind": self.intake_kind})
         if part == "next_step":

@@ -81,7 +81,7 @@ def test_the_screen_checks_use_the_same_formats_size_and_name_length_as_python()
 def test_a_drop_and_a_paste_are_taken_only_from_a_real_action_and_only_the_name_and_the_content_go_to_python():
     assert "aiAskBox.addEventListener('drop'" in DROP and "aiAskBox.addEventListener('paste'" in DROP
     assert DROP.count("if (event.isTrusted !== true) return;") == 2  # 落とす・貼り付ける、のどちらも
-    assert "api().ai_attach_file(tab.gen, checked.name, data)" in DROP
+    assert "api().ai_attach_file(attachGen(tab), checked.name, data)" in DROP
     assert "path" not in DROP.replace("pathname", "")  # パスは持たない・渡さない
     assert "data.getData('text')" in DROP and "text/plain" not in DROP  # 文字だけの貼り付けは触らない（文字として貼る）
     assert "if (files.length === 0) return;" in DROP  # ファイルが無ければ何もしない
@@ -123,7 +123,7 @@ def test_the_list_is_read_in_the_background_when_the_window_opens_and_an_old_ans
 def test_the_doors_of_the_folder_dialog_are_public_and_called_from_the_screen():
     for name in ("rag_cases", "rag_index", "ai_attach_file"):
         assert name in PUBLIC_NAMES and f"api().{name}(" in JS, name
-    assert len(PUBLIC_NAMES) == 132
+    assert len(PUBLIC_NAMES) == 137
 
 
 def test_the_progress_line_of_a_search_goes_to_the_notice_list_as_text():

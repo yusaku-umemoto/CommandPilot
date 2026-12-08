@@ -31,7 +31,7 @@ rc = load("release_common.py", "release_common")
 PICTURES = {"splash.png", "welcome.png", "progress_sheet.png", "progress.png", "success_motion.png", "success.png", "warning.png", "confirm.png",
             "CommandPilot_05_icon.png"}
 ICON_FILES = {"CommandPilot_Business.icns", "CommandPilot_Business.ico", "CommandPilot_Business_1024.png", "CommandPilot_Character.ico",
-              "CommandPilot_Character_1024.png"}
+              "CommandPilot_Character_1024.png", "CommandPilot_Character_Mac_1024.png"}
 
 
 def sha(path: Path) -> str:

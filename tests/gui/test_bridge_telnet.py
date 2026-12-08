@@ -251,7 +251,7 @@ def test_open_log_folder_uses_the_folder_opener_and_reports_failure(rig):
 def test_only_the_decided_names_are_public():
     """pywebview は `_` で始まらない名前を画面に出す。公開は決めた49だけ（REQ-31 でクリップボードの貼り付けとログの一時停止・再開・切り替えの6つを足した。REQ-30 でフォルダを移す口と使い勝手の保存の2つを足した。REQ-28 で機器一覧の編集の7つを足した。REQ-27 でキーの判断と表示とキーの保存の2つを足した。REQ-26 で登録コマンドの7つを足した。REQ-23 で資格情報の5つと特権のパスワードの答えを足し、REQ-25 で受け入れ直し・設定の窓・フォルダの設定・変更の計画と実行の5つを足した）。"""
     public = sorted(name for name in dir(Api) if not name.startswith("_"))
-    assert public == sorted(PUBLIC_NAMES) and len(PUBLIC_NAMES) == 132
+    assert public == sorted(PUBLIC_NAMES) and len(PUBLIC_NAMES) == 137
     api = Api(known_hosts=Path("k"), log_settings=LogSettings(Path("l")), notifier=ScreenNotifier(lambda s: None))
     assert [name for name in vars(api) if not name.startswith("_")] == []  # 中の値も `_` で始まる
 

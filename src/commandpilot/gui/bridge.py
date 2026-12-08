@@ -5,7 +5,7 @@
 - Python → 画面：`ScreenNotifier`（notifier.py）の1本のスレッドから `window.commandpilot.receive(event)` だけ
 
 pywebview は読まない（画面を開かずにテストできる）。pywebview は js_api の `_` で始まらない属性を画面に出すので、
-**公開するのは `PUBLIC_NAMES` の132だけ**にして、中の値と関数はすべて `_` で始める。
+**公開するのは `PUBLIC_NAMES` の137だけ**にして、中の値と関数はすべて `_` で始める。
 
 **セッションの ID とタブ（REQ-20）**：接続するたびに振る通し番号（`gen`）を、そのままセッションの ID にする。窓の中で重ならず、
 つなぎ直すと新しい番号になる。Python が知っているのは「番号 → 開いた端末」の表だけで、どのタブがどの番号かは画面が覚える。
@@ -67,6 +67,11 @@ AI に頼む欄（REQ-45）：依頼の確かめ（`ai_options`）・始める�
 再起動の後の記録（`ai_unfinished`・`ai_record_close`）・報告の書き出し（`ai_report_export`）の8つの口を持つ（中身は gui/ai_pane.py・ai_asker.py・ai_view.py）。
 **承認を受ける口は `ai_answer` だけ**：そのタブの、画面に出した問いの ID と一致する答え（承認はさらに照合値が一致するもの）だけを受ける。
 LLM が機器へ直接打つことはなく、機器へ送るのは送信ゲートを通したものだけ。切断・タブを閉じる・アプリを閉じるとき、そのタブの AI を取り消す。
+AI にアプリの操作を頼む（REQ-96。ADR-0046）：接続していないタブでも AI の欄を使える。**欄の番号**（接続の通し番号と同じ数え方で `ai_app_options` が振る。重ならない）で呼ぶ3つの口
+（`ai_app_options`＝選べるプロファイル・送り先と欄の番号、`ai_app_start`＝依頼を始める、`ai_app_forget`＝タブを閉じた・つないだときに番号を捨てる）。接続中のタブは、今の `ai_start` が、
+操作らしい言葉があるときだけアプリの操作かを見分ける（部品 `app_action` を1回）。操作は、画面のボタンと同じ処理を通す（ログは今の口の中身。タブの切り替え・絞り込み・接続・再接続は知らせ `ai_app_do` で
+画面の今の関数に頼み、接続の結果は接続の呼び出しに付いた頼みの印 `app_request` で受ける。印は接続の設定には渡さない）。接続の一覧への答えも、承認と同じ `ai_answer`（別の種類の問い `connect_pick`）で受ける
+（**承認の答えとしては使えない**）。`ai_answer`・`ai_stop` は欄の番号も受ける。
 AI の欄の音声入力（REQ-59。ADR-0032）：`voice_open`（AI の欄を開いたとき。PartsPilot の `voice-serve` を窓に1つ起こす）・`voice_start`・`voice_stop`・
 `voice_cancel`・`voice_view`・`voice_settings_save`（設定の窓の「音声入力」タブ）の6つの口を持つ（中身は gui/voice.py）。**文字は入力欄に入れるだけで送らない**
 （依頼を始めるのは `ai_start` で、音声入力からは呼ばない）。部品から来た文は信用しないデータ。LLM で直すときは関所を通し、その AI の欄の主のプロファイルだけに送る。
@@ -101,8 +106,10 @@ from typing import Any, Final
 
 from commandpilot import __version__
 from commandpilot.gui import ai_view
-from commandpilot.gui.ai_pane import ATTENTION_APPROVAL, ATTENTION_QUESTION, ATTENTION_STOPPED, AiHooks, AiPanes
+from commandpilot.gui.ai_pane import ATTENTION_APPROVAL, ATTENTION_QUESTION, ATTENTION_STOPPED, AiHooks, AiPanes, AppPaneTarget
+from commandpilot.flows.app_action import TabInfo
 from commandpilot.gui.ai_tabs import AiTabs
+from commandpilot.gui.app_actions import AppHost
 from commandpilot.gui.asker import ANSWER_TIMEOUT_SECONDS, PromptBroker
 from commandpilot.gui.character import CHARACTER_NAME
 from commandpilot.gui.clipboard import read_clipboard_text
@@ -112,6 +119,7 @@ from commandpilot.gui.config_transfer import bad_request as _config_bad_request
 from commandpilot.gui.credential_use import wrap_prompts
 from commandpilot.gui.device_import import DeviceImport
 from commandpilot.gui.device_request import (
+    device_marks,
     PARAM_DEVICE_NAME,
     PARAM_SERIAL_OVERRIDE,
     is_device_request,
@@ -127,6 +135,7 @@ from commandpilot.gui.rag_folder import RagFolderOps
 from commandpilot.pilot_call.rag import RagService
 from commandpilot.gui.title import AUTO_ACCEPTED_MARK, approve_off_text, lowered_marks, lowered_text, make_title, window_title
 from commandpilot.safety.audit import AuditError, AuditLog
+from commandpilot.safety.audit.kinds import REQUESTED_BY_AI
 from commandpilot.safety.classify.loader import SUPPORTED_OS
 from commandpilot.safety.hostkeys import operations as hostkeys_ops
 from commandpilot.safety.protected import change, describe, guard, operations, placement, values
@@ -148,7 +157,9 @@ from commandpilot.settings.config import (
     Gui,
     default_font_families,
     font_stack,
+    load_config,
 )
+from commandpilot.flows import app_settings as app_settings_flow
 from commandpilot.settings.credentials.book import Credential, CredentialBook, CredentialsInputError
 from commandpilot.settings.credentials.errors import CredentialError, SecretValueRejected
 from commandpilot.settings.credential_text import SECRET_KIND_LABELS, SECRET_UNKNOWN_NOTE, credential_text, secret_state_label
@@ -161,7 +172,7 @@ from commandpilot.tasks.archive import archive_name, task_arcname
 from commandpilot.tasks.in_use import InUseMarker
 from commandpilot.settings import comfort_edit
 from commandpilot.settings import llm_profile_editor
-from commandpilot.settings.devices import editing
+from commandpilot.settings.devices import editing, importer
 from commandpilot.settings.devices.listing import TreeFolder
 from commandpilot.settings.devices.listing import device_tree as build_device_tree
 from commandpilot.settings.devices import model as devices_model
@@ -273,6 +284,7 @@ PUBLIC_NAMES: Final = (
     "folder_remove",
     "folder_move",
     "devices_import_choose_file",
+    "devices_template_save",
     "devices_import_preview",
     "devices_import",
     "comfort_extra_save",
@@ -351,6 +363,10 @@ PUBLIC_NAMES: Final = (
     "voice_view",
     "voice_settings_save",
     "ai_tab_cancel",
+    "ai_app_options",  # REQ-96：接続していないタブの AI の欄（アプリの操作を頼む）。選べるプロファイルと、欄の番号
+    "ai_app_start",
+    "ai_app_forget",
+    "ai_app_undo",  # REQ-97：登録を戻す［元に戻す］（欄の番号・接続の通し番号のどちらも受ける。戻す物を見せるカードを出す）
     "rag_cases",
     "rag_index",
     "update_check",  # REQ-89：新しい版の確認（設定の「更新」タブ）
@@ -669,6 +685,7 @@ class _Live:
     # REQ-80：接続欄から直接つないだシリアルのポートと速さ（機器一覧から開いた接続・SSH・Telnet は空と 0。AI の欄が「シリアル」フォルダの決まりで使えるタブの目印）
     serial_port: str = ""
     serial_baud: int = 0
+    resize_follows_global: bool = False  # 窓の大きさの知らせを全体の設定で決めた接続（機器の列が空・その場で打った接続）。全体の設定を保存すると、開いているタブにもすぐ効かせる
 
     @property
     def device_name(self) -> str:
@@ -705,6 +722,7 @@ class Api:
                  locations: Locations | None = None, text_saver: TextSaver | None = None,
                  ai_hooks: AiHooks | None = None, cli_chooser: Callable[[str], "str | None"] | None = None,
                  table_chooser: Callable[[str], "str | None"] | None = None,
+                 template_chooser: Callable[[str], "str | None"] | None = None,
                  profiles_file_chooser: Callable[[str], "str | None"] | None = None,
                  place_opener: PlaceOpener = open_existing_folder, voice_hooks: VoiceHooks | None = None,
                  font_lister: Callable[[], list[str]] = monospace_font_choices,
@@ -743,9 +761,25 @@ class Api:
         # フォルダの設定の窓の案件の一覧・索引の更新（``RagFolderOps``）は窓に1つ。AI が検索する作業は、作業のたびに ``RagService`` を1つ作る（AiPanes の中）
         self._rag = (getattr(ai_hooks, 'rag', None) if ai_hooks is not None else None) or RagService(lambda: self._comfort.voice_partspilot_cli)
         self._rag_ops = RagFolderOps(self._rag)
+        self._app_panes: set[int] = set()  # REQ-96：接続していないタブの AI の欄の番号（接続の通し番号と同じ数え方で振る。重ならない）
         self._ai = AiPanes(notifier.event, locations, audit_file, ai_hooks, rag_cli=lambda: self._comfort.voice_partspilot_cli,
                            book_provider=lambda: self._book,  # 乗り込みの自動ログインも、画面の保管庫を使う（REQ-65）
-                           tabs_provider=lambda: self._ai_tabs)  # 経路 A（AI が新しいタブを開く）の口（REQ-67）
+                           tabs_provider=lambda: self._ai_tabs,  # 経路 A（AI が新しいタブを開く）の口（REQ-67）
+                           app_host=AppHost(  # REQ-96：AI の欄から頼むアプリの操作が通る、画面のボタンと同じ処理への口（ログの口の中身はそのまま呼ぶ）
+                               tabs=self._app_tabs, devices=self._app_devices, log_pause=self.log_pause, log_resume=self.log_resume,
+                               log_switch_defaults=self.log_switch_defaults, log_switch=self.log_switch, open_log_file=self.open_log_file,
+                               open_log_folder=self.open_log_folder, blocked=self._app_blocked,
+                               # REQ-97：機器の一括登録・戻し。登録は画面の取り込みと別の確認待ち（AI 用）を使い、どちらも出どころ import・requested_by ai で共通の流れへ渡す
+                               device_list=self._app_device_list, defaults=self._import_defaults, known_credentials=self._app_known_credentials,
+                               known_secrets=self._app_known_secrets,  # REQ-101：作業記録・監査ログ・LLM の答えの記録の伏せ字に使う、資格情報ストアの値（送る一覧には効かせない）
+                               devices_import=lambda: self._ai_device_import,
+                               edit_devices=lambda operate: self._edit_devices(operate, placement.SOURCE_SCREEN, REQUESTED_BY_AI),
+                               after_confirm=self._after_confirm,
+                               # REQ-98：今ある機器・フォルダの編集・戻し。試しの計画（札を作らない）と、最後に保存した値を引く口（どちらも内部の口。画面からは呼べない）
+                               preview_edit=self._app_preview_edit, saved_lookup=self._app_saved_lookup,
+                               # REQ-99：登録コマンド・表示・接続とログの既定値。今の設定を読み直す口と、画面の保存と同じ3つの口（内部の口。画面の JS からは呼べない）
+                               settings_state=self._app_settings_state, commands_save=self.commands_save, comfort_save=self.comfort_save,
+                               comfort_extra_save=self.comfort_extra_save))
         self._ai_tabs = AiTabs(notifier.event, live_of=self._live_of, candidates=self._device_lives, close_live=self._close_live,
                                pane_running=self._pane_running)
         # REQ-31：クリップボードを Python の側で読む関数（テストでは偽物）と、ログの置き場所を選ぶ窓（pywebview。launch.py が渡す）
@@ -820,7 +854,12 @@ class Api:
         # REQ-78：機器一覧の取り込み（UnisonPilot の台帳の CSV を含む）。ファイルを選ぶ窓（launch.py が渡す）・確認・取り込みの3つの口
         self._device_import = DeviceImport(
             devices_file=devices_file, credentials_file=credentials_file, defaults=self._import_defaults,
-            table_chooser=table_chooser, edit_devices=lambda operate: self._edit_devices(operate, placement.SOURCE_IMPORT))
+            table_chooser=table_chooser, template_chooser=template_chooser, edit_devices=lambda operate: self._edit_devices(operate, placement.SOURCE_IMPORT))
+        # REQ-97：AI の欄の一括登録が使う取り込みの口（確認待ちは、画面の取り込みとは別に1つ。書くときの出どころは import、requested_by は ai。ファイルを選ぶ窓は持たない）
+        self._ai_device_import = DeviceImport(
+            devices_file=devices_file, credentials_file=credentials_file, defaults=self._import_defaults, table_chooser=None,
+            edit_devices=lambda operate: self._edit_devices(operate, placement.SOURCE_IMPORT, REQUESTED_BY_AI))
+        self._plan_hooks: dict[str, Callable[[dict[str, Any]], None]] = {}  # 確認の窓で書けたときに呼ぶ処理（確認の札 → 処理。AI の登録・戻しが、書けたことを覚えるため）
         self._remove_ask: tuple[str, str] | None = None  # 消す確認の（名前, 合言葉）。1件だけ
         self._asker = PromptBroker(notifier.event, timeout=answer_timeout)
         self._lock = threading.Lock()
@@ -936,7 +975,7 @@ class Api:
         """設定の窓の「接続」「端末ログ」のタブと、機器一覧の幅の保存（REQ-30）。`values` は default_legacy_ssh・default_encoding・
         default_enter・default_backspace・terminal_log_dir・terminal_log_timestamp・terminal_log_omit_pager・devices_pane_width のうち、
         保存する欄。渡された欄だけを確かめ、config.toml のその欄だけを書き換える（安全の欄と表示とキーは、ファイルにある値のまま）。
-        保存できたら手元の設定をすぐ入れ替え、端末ログの設定は次の接続から効かせる（開いている接続のログは変えない）。新しい値（`comfort_extra`）を返す。
+        保存できたら手元の設定をすぐ入れ替え、端末ログの設定は次の接続から効かせる（開いている接続のログは変えない。ログファイルを切り替えたときは、新しいファイルから効く）。新しい値（`comfort_extra`）を返す。
         知らない欄（表示とキー・安全の欄を含む）・誤った値・設定ファイルの場所が無い・ファイルが読めない・書けないときは、ファイルを書かずに誤りを返す。
         保護された設定ではないので、監査ログには書かない。"""
         try:  # 保存の処理は settings/comfort_edit.py（CLI の config set と共有。REQ-34）
@@ -947,6 +986,12 @@ class Api:
         if "paste_line_delay_ms" in parsed or "paste_char_delay_ms" in parsed:  # 次の貼り付けから効く
             self._paste_line_delay_ms = self._comfort.paste_line_delay_ms
             self._paste_char_delay_ms = self._comfort.paste_char_delay_ms
+        if "resize_notice_after_connect" in parsed:  # 「すべての接続に適用される設定」：開いているタブにも、次の窓の大きさの変更から効かせる（機器の列で決めた接続は、その列のまま）
+            with self._lock:
+                sessions = [live.opened.session for live in self._live.values()
+                            if live.resize_follows_global and live.opened is not None and not live.closed]
+            for session in sessions:
+                session.set_notify_resize(self._comfort.resize_notice_after_connect)
         if any(key.startswith("terminal_log_") for key in parsed):
             comfort = self._comfort
             self._log_settings = replace(self._log_settings, directory=self._resolve_log_directory(comfort.terminal_log_dir),
@@ -1144,7 +1189,8 @@ class Api:
         return {"environ": hooks.environ, "key_loader": hooks.key_loader, "client_factory": hooks.client_factory, "places": hooks.places}
 
     def log_switch_defaults(self, gen: int) -> dict[str, Any]:
-        """ログのファイルの切り替えの窓の初めの値：新しい名前（切り替える時刻の ``日時_機器名_方式``）と、今の置き場所。止めているときだけ。"""
+        """ログのファイルの切り替えの窓の初めの値：新しい名前（今の設定のファイル名の形式で、切り替える時刻のもの）と、今の設定の保存先
+        （接続した後に設定で変えていれば、変えた先。2026-12-08）。止めているときだけ。"""
         target = self._log_target(gen)
         if isinstance(target, dict):
             return target
@@ -1157,7 +1203,7 @@ class Api:
         except ValueError:
             suggested = log_stem(local_now(), info.device_name, info.host, info.kind)
         return {"ok": True, "name": suggested,
-                "directory": str(opened.log.directory)}
+                "directory": str(self._log_settings.directory)}
 
     def log_switch(self, gen: int, name: str, directory: str) -> dict[str, Any]:
         """止めている間に、新しい①②へ切り替えて再開する。`name` は新しいファイルの名前（拡張子なし。使えない文字は ``_`` に直す）、
@@ -1173,7 +1219,8 @@ class Api:
         if not chosen.is_absolute():
             return failure("invalid_input", "保存先は絶対パスで入力してください")
         try:
-            opened.log.switch_files(name, chosen)
+            settings = self._log_settings  # 新しいファイルは、今の設定（時刻・プレーンテキスト・ページャ）で書く
+            opened.log.switch_files(name, chosen, timestamps=settings.timestamps, plain=settings.plain, omit_pager=settings.omit_pager)
         except LogSwitchError as exc:
             return failure("log_switch_failed", exc.message)
         except TimeoutError as exc:
@@ -1782,9 +1829,17 @@ class Api:
             return failure(exc.code, exc.message)
         result: dict[str, Any] = {"ok": True, "applied": True, "items": applied.items}
         self._announce_stage()  # REQ-86：承認モードが変わっていたら、開いている全部のタブの枠とタイトルの印・AI の欄の選択を直させる
+        self._refresh_marks()  # 下げた設定の印（必ず承認オフ・AI シェル・常に承認・分類ルールの上書きなど）も、開いているタブの題と枠で直す
         if plan.edit is not None:  # 機器一覧の画面の直し（REQ-28）：開いているタブに知らせる
             result.update(operations.edit_result(plan.edit))
             result["notified"] = self._notify_edit(plan.edit)
+        with self._lock:
+            hook = self._plan_hooks.pop(plan.token, None)
+        if hook is not None:  # REQ-97：AI の登録・戻しの確認の窓で人が押して、書けた
+            try:
+                hook(result)
+            except Exception:  # noqa: BLE001 - 覚えの失敗で、書けた結果を壊さない
+                pass
         return result
 
     def _read_stage(self) -> str | None:
@@ -1793,6 +1848,33 @@ class Api:
             return guard.load_effective(self._paths).approval_stage.value
         except Exception:  # noqa: BLE001 - 設定が読めないときは知らせない（画面は設定の読み出しで直す）
             return None
+
+    def _refresh_marks(self) -> None:
+        """安全の設定を書いた後：開いているタブの下げた設定の印を今効いている値で作り直し、変わったタブだけ題と枠を送り直す
+        （2026-12-08：つなぎ直すまで古い印のままだった。AI の判定は、もとから作業ごとに今の値を読む）。この接続で自動で許可した印は残す。
+        読めなければ何もしない（今の印のまま）。"""
+        try:
+            effective = guard.load_effective(self._paths)
+        except (ConfigError, DevicesFileError):
+            return
+        with self._lock:
+            lives = [live for live in self._live.values() if live.opened is not None and not live.closed]
+        for live in lives:
+            if live.in_device_list:
+                device = effective.devices.find_device(live.device_name)
+                if device is None:  # 機器一覧から消した・名前が分からない：今の印のまま
+                    continue
+                fresh = device_marks(effective, effective.devices, device)
+            else:  # その場で打った接続：全体の効く値（鍵の自動許可は SSH だけ）
+                fresh = lowered_marks(stage_auto=effective.approval_stage is ApprovalStage.AUTO,
+                                      auto_accept=live.kind == "ssh" and effective.host_key_auto_accept)
+            if live.auto_accepted:
+                fresh = (*fresh, AUTO_ACCEPTED_MARK)
+            with self._lock:
+                if fresh == live.marks:
+                    continue
+                live.marks = fresh
+            self._notifier.event({**self._title_event(live), "lowered": lowered_text(fresh)})
 
     def _announce_stage(self) -> None:
         """承認モードが前に知らせた値から変わっていたら、全タブへ ``ai_stage_changed`` を送る（gen なし。REQ-86）。実行中の作業には、
@@ -1961,11 +2043,11 @@ class Api:
         return result
 
     def _edit_devices(self, operate: Callable[[devices_model.DeviceList], editing.EditResult],
-                      source: str = placement.SOURCE_SCREEN) -> dict[str, Any]:
+                      source: str = placement.SOURCE_SCREEN, requested_by: str | None = None) -> dict[str, Any]:
         """機器一覧の直しの共通の流れ：計画（何も書かない）→ 確認が要らなければすぐ書く／要るなら札と中身を返す。
-        source は足した機器の置き場所の記録の出どころ（画面の取り込みは import。REQ-78）。"""
+        source は足した機器の置き場所の記録の出どころ（画面の取り込みは import。REQ-78）。requested_by は AI から頼まれた登録・戻しの印（ai。REQ-97）。"""
         try:
-            plan = change.plan_devices_edit(self._paths, operate, source)
+            plan = change.plan_devices_edit(self._paths, operate, source, requested_by)
         except change.ChangeError as exc:
             return failure(exc.code, exc.message, errors=exc.errors, **exc.extra)
         if not plan.devices_changed and not plan.records:
@@ -1977,6 +2059,77 @@ class Api:
             while len(self._plans) > MAX_PLANS:
                 self._plans.popitem(last=False)
         return {"ok": True, "applied": False, "confirm": True, "token": plan.token, **operations.edit_confirm_view(plan)}
+
+    def _after_confirm(self, token: str, callback: Callable[[dict[str, Any]], None]) -> None:
+        """機器一覧の直しの確認の札に、書けたときに呼ぶ処理を結ぶ（札が使われず捨てられたら、処理も捨てる。呼ぶのは ``_apply`` が書けた後だけ）。"""
+        with self._lock:
+            if token in self._plans:
+                self._plan_hooks[token] = callback
+                while len(self._plan_hooks) > MAX_PLANS:
+                    self._plan_hooks.pop(next(iter(self._plan_hooks)), None)
+
+    def _app_device_list(self) -> devices_model.DeviceList | None:
+        if self._devices_file is None:
+            return None
+        try:
+            return load_devices(self._devices_file)
+        except DevicesFileError:
+            return None
+
+    def _app_preview_edit(self, operate: Callable[[devices_model.DeviceList], editing.EditResult]) -> dict[str, Any]:
+        """REQ-98：AI の欄の機器一覧の編集の「試しの計画」（内部の口。画面の JS からは呼べない）。共通の流れの計画づくり（``plan_devices_edit``）だけを行い、
+        **札を作らず・何も書かない**。返すのは、確認の窓が出るか・LLM の許可・承認の決まりが実際に変わる機器の名前・フォルダの保護された設定が消える（戻る）か・誤りの理由。"""
+        try:
+            plan = change.plan_devices_edit(self._paths, operate, placement.SOURCE_SCREEN, REQUESTED_BY_AI)
+        except change.ChangeError as exc:
+            return failure(exc.code, exc.message)
+        changed = {move.device for move in plan.moves if move.before != move.after}
+        for item in plan.lowerings:
+            changed.update(item.devices)
+        return {"ok": True, "confirm": plan.needs_confirm, "changed_devices": sorted(changed), "folder_settings": bool(plan.folder_settings),
+                "empty": not plan.devices_changed and not plan.records}
+
+    def _app_saved_lookup(self) -> Callable[[str, str], Any] | None:
+        """REQ-98：最後に画面で保存した値（監査ログから読む。確かめ済みの値）を引く関数。消す前の値を覚え、戻すときに同じ値が効くようにするため。読めなければ None。"""
+        try:
+            return guard.load_effective(self._paths).saved.get
+        except (ConfigError, DevicesFileError):
+            return None
+
+    def _app_settings_state(self) -> app_settings_flow.SettingsState | None:
+        """REQ-99：AI の欄の設定の変更が使う「今の設定の写し」。config.toml・登録コマンド（commands.toml と devices.json のフォルダの一覧）を**読み直す**
+        （保存の処理もファイルを読み直すため。手元の値の写しは使わない）。選べるフォントの一覧と、ログの名前の例も添える。読めなければ None（内部の口。画面の JS からは呼べない）。"""
+        if self._paths.config_file is None:
+            return None
+        try:
+            comfort = load_config(self._paths.config_file).comfort
+            listed = commands_editing.list_places(self._commands_file, self._devices_file)
+        except (ConfigError, commands_editing.CommandsEditError):
+            return None
+        values = tuple((name, getattr(getattr(comfort, name), "value", getattr(comfort, name))) for name in app_settings_flow.FIELD_LABELS)
+        places = tuple(app_settings_flow.CommandPlace(item.place, ORIGIN_GLOBAL if not item.place else item.label, item.commands,
+                                                      devices_model.parse_folder_path(item.place) if item.place else ()) for item in listed)
+        return app_settings_flow.SettingsState(values, places, tuple(self._font_choices_view()), _log_name_example)
+
+    def _app_known_credentials(self) -> tuple[str, ...] | None:
+        return importer.registered_credential_names(self._credentials_file)
+
+    def _app_known_secrets(self) -> tuple[str, ...]:
+        """資格情報ストアにある、全部の秘密の値（パスワード・パスフレーズ・特権のパスワード。読めた分だけ。読めなければ空）。
+        一括登録の依頼のときだけ読む（REQ-101）。作業記録・監査ログ・LLM の答えの記録の伏せ字に使う。送る一覧の文には使わない（一覧は伏せずに送る）。"""
+        book = self._book
+        if book is None:
+            return ()
+        try:
+            names = [item.name for item in book.list()]
+        except CredentialError:
+            return ()
+        found: list[str] = []
+        for name in names:
+            for value in book.known_secrets(name):
+                if value not in found:
+                    found.append(value)
+        return tuple(found)
 
     def _notify_edit(self, edit: editing.EditChange) -> int:
         """直した・移した・消した機器につないでいるタブに、帯で知らせる（つないだままの接続・題・枠は変えない）。名前を変えたときは、
@@ -2022,8 +2175,14 @@ class Api:
         """取り込む表のファイル（.csv・.tsv・.xlsx）を選ぶ窓。選ばなければ `path: null`。窓が開けないときは `code: unavailable`（パスを直接入力する）。"""
         return self._device_import.choose_file(current)
 
+    def devices_template_save(self) -> dict[str, Any]:
+        """取り込みの窓の［ひな形を保存…］（REQ-95）。保存先を選ぶ窓を Python が開き、見出しと今の機器一覧を入れた表（.xlsx か .csv）を書く。
+        保存先のパスは Python の中だけで持つ（画面から渡す口は無い）。選ばずに閉じたら `path: null`。同じ名前のファイルは、ダイアログで置き換えを選んだときだけ置き換わる。
+        窓が開けないときは `code: unavailable`。"""
+        return self._device_import.save_template()
+
     def devices_import_preview(self, request: dict[str, Any]) -> dict[str, Any]:
-        """取り込みの確認（何も書かない）。`request` は `{file, folder, platforms}`（取り込む先のフォルダ。機種が分からない行の機種の選び方は 行の番号 → linux か cisco-ios）。
+        """取り込みの確認（何も書かない）。`request` は `{file, folder, platforms}`（機器一覧の登録先フォルダ。機種が分からない行の機種の選び方は 行の番号 → linux か cisco-ios）。
         何台入るか・入らない行と理由・使わない列・無い認証情報・作るフォルダ・エラーを返す。エラーが無く足すものがあるときだけ札を返す。"""
         return self._device_import.preview(request)
 
@@ -2163,10 +2322,21 @@ class Api:
         """このタブで AI に頼めるか（頼めないときは理由）と、選べる LLM のプロファイル・送り先の接続先。何も送らない。"""
         return self._ai.options(self._ai_live(gen))
 
+    def _attach_target(self, gen: object) -> Any:
+        """資料の添付の口が受ける番号：つないでいるタブは接続の通し番号、接続していないタブは、ブリッジが振った欄の番号（REQ-97。振っていない番号は受けない）。"""
+        live = self._ai_live(gen)
+        if live is not None:
+            return live
+        if self._is_app_pane(gen):
+            assert isinstance(gen, int)
+            return AppPaneTarget(gen)
+        return None
+
     def ai_attach_file(self, gen: int, name: str, data: str) -> dict[str, Any]:
         """依頼の欄へドラッグ・貼り付けされたファイル1つを、添付の一覧へ足す（REQ-75）。画面の JS が読んだ名前と中身（base64 の文字）だけを受ける
-        （**パスは受けない**。形式・大きさ・名前は、中身を戻す前に Python が確かめる）。足せたかは `results` の1行目。画面へ返すのは、要約と縮小画像だけ。"""
-        return self._ai.attach_file(self._ai_live(gen), name, data)
+        （**パスは受けない**。形式・大きさ・名前は、中身を戻す前に Python が確かめる）。足せたかは `results` の1行目。画面へ返すのは、要約と縮小画像だけ。
+        接続していないタブは、欄の番号でも受ける（REQ-97。機器の一覧を渡して登録を頼むため）。"""
+        return self._ai.attach_file(self._attach_target(gen), name, data)
 
     def rag_cases(self) -> dict[str, Any]:
         """フォルダの設定の窓の「RAG で検索する案件」：PartsPilot から案件の一覧を読む（索引が古い・未索引・読めない資料があるの印つき。時間の上限 30 秒）。
@@ -2178,8 +2348,8 @@ class Api:
         return self._rag_ops.index(case)
 
     def ai_attach_remove(self, gen: int, item_id: int) -> dict[str, Any]:
-        """添付の一覧から1つ外す。"""
-        return self._ai.attach_remove(self._ai_live(gen), item_id)
+        """添付の一覧から1つ外す。接続していないタブは、欄の番号でも受ける（REQ-97）。"""
+        return self._ai.attach_remove(self._attach_target(gen), item_id)
 
     def ai_attach_options(self, gen: int, item_id: int, options: dict[str, Any]) -> dict[str, Any]:
         """範囲の指定（PDF は文字を読むページと画像にするページ、xlsx はシートとセルの範囲、テキスト系は行の範囲）を変えて読み直す。"""
@@ -2221,8 +2391,101 @@ class Api:
         return {"ok": True, "cancelled": self._ai_tabs.cancel(request_id)}
 
     def ai_stop(self, gen: int) -> dict[str, Any]:
-        """中止：待っている問いを取り消し、その1手の結果を受け取ってから止める。端末へ Ctrl+C は送らない。"""
-        return self._ai.stop(gen) if self._ai_live(gen) is not None else failure("not_connected", "接続していません")
+        """中止：待っている問いを取り消し、その1手の結果を受け取ってから止める。端末へ Ctrl+C は送らない。接続していないタブの欄の番号（REQ-96）も受ける。"""
+        return self._ai.stop(gen) if self._ai_live(gen) is not None or self._is_app_pane(gen) else failure("not_connected", "接続していません")
+
+    # ---- 接続していないタブの AI の欄（REQ-96。ADR-0046 決定5）
+
+    def _is_app_pane(self, pane_id: object) -> bool:
+        if isinstance(pane_id, bool) or not isinstance(pane_id, int):
+            return False
+        with self._lock:
+            return pane_id in self._app_panes
+
+    def ai_app_options(self, pane_id: int = 0) -> dict[str, Any]:
+        """接続していないタブの AI の欄：選べるプロファイル（全部。初めは「今使う設定」）と、送り先の名前・接続先（送る前から欄に見せる）。何も送らない。
+        欄の番号を 0 で渡すと、番号を振る（接続の通し番号と同じ数え方なので、接続の番号と重ならない）。渡した番号は、振ったものだけ受ける。"""
+        if isinstance(pane_id, bool) or not isinstance(pane_id, int):
+            return _bad_request("pane_id")
+        result = self._ai.app_options()
+        if not result.get("ok"):
+            return result
+        with self._lock:
+            if pane_id == 0:
+                self._generation += 1
+                pane_id = self._generation
+                self._app_panes.add(pane_id)
+            elif pane_id not in self._app_panes:
+                return failure("no_tab", "このタブは開いていません")
+        return {**result, "pane": pane_id}
+
+    def ai_app_start(self, pane_id: int, ask: str, profile_id: str | None = None) -> dict[str, Any]:
+        """接続していないタブから、アプリの操作（接続・ログ・タブの切り替え・機器一覧の絞り込み）を頼む。機器の調査は頼めない（接続してから）。
+        送る先のプロファイルは、人が欄で選んだもの。送る前の確かめ・関所（伏せ字・上限・作業記録）・監査ログは、接続中のタブと同じ。"""
+        if not self._is_app_pane(pane_id):
+            return failure("no_tab", "このタブは開いていません")
+        result = self._ai.app_start(pane_id, ask, profile_id)
+        if result.get("ok"):
+            self._refresh_in_use()
+        return result
+
+    def ai_app_undo(self, gen: int) -> dict[str, Any]:
+        """［元に戻す］（REQ-97）：直前の AI からの登録を戻す。接続していないタブの欄の番号と、接続の通し番号のどちらも受ける（ブリッジが振った・開いている番号だけ）。
+        戻す物を見せるカードが AI の欄に出て、人が［元に戻す］を押してから、機器・フォルダの削除をまとめた1回の直しとして共通の流れ（監査ログが先）で戻す。
+        戻せる登録（直前の1回だけ・アプリを終えると消える）が無ければ、何もせずに理由を返す。LLM は使わない。"""
+        if self._ai_live(gen) is None and not self._is_app_pane(gen):
+            return failure("no_tab", "このタブは開いていません")
+        assert isinstance(gen, int)
+        result = self._ai.app_undo(gen)
+        if result.get("ok"):
+            self._refresh_in_use()
+        return result
+
+    def ai_app_forget(self, pane_id: int) -> dict[str, Any]:
+        """タブを閉じた・つないだとき、欄の番号を捨てる（動いていれば、先に取り消す）。"""
+        if not self._is_app_pane(pane_id):
+            return {"ok": True, "forgot": False}
+        self._ai.forget(pane_id)
+        with self._lock:
+            self._app_panes.discard(pane_id)
+        return {"ok": True, "forgot": True}
+
+    # ---- AI の欄から頼むアプリの操作が使う、画面と同じ処理への口（AppHost。REQ-96）
+
+    def _app_tabs(self) -> list[TabInfo]:
+        with self._lock:
+            lives = list(self._live.values())
+        tabs: list[TabInfo] = []
+        for live in lives:
+            opened = live.opened
+            connected = opened is not None and not live.closed
+            state = str(opened.log.state) if connected and opened is not None else ""
+            tabs.append(TabInfo(live.gen, live.device_name if live.in_device_list else "", state, connected))
+        return tabs
+
+    def _app_devices(self) -> list[devices_model.Device] | None:
+        if self._devices_file is None:
+            return None
+        try:
+            return list(load_devices(self._devices_file).devices)
+        except DevicesFileError:
+            return None
+
+    def _app_blocked(self, gen: int, origin: int) -> str:
+        """再接続・もう1つ開くを断る理由（行えるなら空）：AI の作業中・別の作業が使用中・人の番・AI の番のタブ。頼んだ欄のタブ自身は、自分の作業を数えない。"""
+        live = self._live_of(gen)
+        if live is None or live.opened is None or live.closed:
+            return "そのタブは閉じられたか、接続していません"
+        pane = self._ai.pane(gen)
+        if gen != origin and pane is not None and (pane.running or pane.reserved):
+            return "そのタブでは AI の作業が動いています。終わってから頼んでください"
+        if live.borrowed or self._ai_tabs.is_borrowed(gen):
+            return "そのタブは、別の AI の作業が使用中です"
+        if gen != origin and pane is not None and (pane.human_waiting or pane.waiting_for_human):
+            return "そのタブは、人の番（承認や質問の待ち）です。先に答えてください"
+        if live.ai_turn:
+            return "そのタブは、AI が操作中です"
+        return ""
 
     def ai_manual(self, gen: int) -> dict[str, Any]:
         """［手動で操作］（REQ-86）：人に渡し（AI の番を外す）、作業は終わらせず「人の番」で待つ（``ai_human_turn`` の start が届く）。
@@ -2284,7 +2547,7 @@ class Api:
         一致する答えだけを受ける（違う ID・古い ID・選べない答えは断る）。承認は、画面に出した中身の照合値が、問いの照合値と一致するときだけ受け、
         違えば断って、新しい ID で出し直す。AI の質問（REQ-73）への答えは、文字ではなく、問いごとに選んだもの（`{"choice": 番号}` か `{"other": 文}`）の並びで、
         AI の質問のときだけ受ける（承認などほかの問いに並びの答えを渡したら断る。確かめは gui/ai_asker.py）。"""
-        if self._ai_live(gen) is None:
+        if self._ai_live(gen) is None and not self._is_app_pane(gen):  # 接続していないタブの欄の番号（REQ-96）も受ける
             return failure("not_connected", "接続していません")
         return self._ai.answer(gen, question_id, answer, binding_hash)
 
@@ -2656,12 +2919,20 @@ class Api:
         # REQ-67：AI が開いたタブの接続（頼みの番号つき）。**接続の準備の前に**頼みを受け付ける（準備での失敗も、待っている頼みに答えるため）。
         # 待っている頼みに当たるときだけ、TCP の待ちを5秒にして、結果を AI の作業へ答える
         ai_request = self._ai_tabs.claim(params.get("ai_request"), params.get(PARAM_DEVICE_NAME))
+        # REQ-96：AI の欄から頼まれた接続（頼みの印 app_request つき）。結果は、頼みの印で待っている作業へ答える（印は接続の設定には渡さない）
+        app = self._ai.app
+        app_request = app.claim(params.get("app_request"), params.get(PARAM_DEVICE_NAME)) if app is not None else None
         try:
-            return self._connect_with(params, accept, ai_request)
+            result = self._connect_with(params, accept, ai_request)
         except BaseException as exc:
             if ai_request is not None:  # 想定外の誤りでも、AI の作業を5分待たせない
                 self._ai_tabs.failed(ai_request, reach_module.OTHER, f"接続の準備で想定外の誤りが起きました（{type(exc).__name__}）")
+            if app is not None and app_request is not None:
+                app.connect_failed(app_request, f"接続の準備で想定外の誤りが起きました（{type(exc).__name__}）")
             raise
+        if app is not None and app_request is not None:
+            app.connect_result(app_request, result)
+        return result
 
     def _connect_with(self, params: dict[str, Any], accept: tuple[str, str] | None, ai_request: str | None) -> dict[str, Any]:
         if self._config_error:
@@ -2846,7 +3117,8 @@ class Api:
                 live = _Live(generation, _kind_of(request.target), request.name, marks, auto_accepted=tuple(auto_labels),
                              in_device_list=request.in_device_list, label=request.label,
                              serial_port=request.target.device if direct_serial else "",
-                             serial_baud=request.target.baudrate if direct_serial else 0)
+                             serial_baud=request.target.baudrate if direct_serial else 0,
+                             resize_follows_global=request.no_resize_notice is None)
                 try:
                     opened = self._opener(
                         request.target, log_settings=self._log_settings, known_hosts=self._known_hosts, password=password,

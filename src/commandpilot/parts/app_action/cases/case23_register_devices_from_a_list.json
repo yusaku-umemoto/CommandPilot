@@ -1,0 +1,35 @@
+{
+  "input": {
+    "request": "登録して",
+    "connected": false,
+    "current_tab": null,
+    "tabs": [],
+    "devices": [
+      {
+        "number": 1,
+        "name": "core-sw01",
+        "folder": "東京/本社",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.11"
+      }
+    ],
+    "devices_omitted": 0
+  },
+  "fake_response": {
+    "kind": "actions",
+    "actions": [
+      {
+        "op": "register_devices",
+        "values": []
+      }
+    ],
+    "questions": [],
+    "investigate_text": "",
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "register_devices"
+    ]
+  }
+}

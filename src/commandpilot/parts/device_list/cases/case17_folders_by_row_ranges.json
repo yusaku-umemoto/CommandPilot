@@ -1,0 +1,85 @@
+{
+  "input": {
+    "request": "上の3台は東京、下の2台は大阪にして登録して",
+    "form": "table",
+    "list_name": "devices.xlsx",
+    "list_text": "シート 1「機器」（列の数 2）\n行 1: 機器名 | ホスト\n行 2: a1 | 192.0.2.1\n行 3: a2 | 192.0.2.2\n行 4: a3 | 192.0.2.3\n行 5: b1 | 198.51.100.1\n行 6: b2 | 198.51.100.2",
+    "sheets": [
+      {
+        "number": 1,
+        "name": "機器",
+        "column_count": 2,
+        "row_numbers": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "rows_total": 6
+      }
+    ],
+    "line_count": 0,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "table",
+    "reading": {
+      "sheet": 1,
+      "header_row": 1,
+      "columns": [
+        {
+          "role": "name",
+          "column": 1
+        },
+        {
+          "role": "host",
+          "column": 2
+        }
+      ],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "ssh",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "rows",
+        "fixed": "",
+        "columns": [],
+        "ranges": [
+          {
+            "first_row": 2,
+            "last_row": 4,
+            "folder": "東京"
+          },
+          {
+            "first_row": 5,
+            "last_row": 6,
+            "folder": "大阪"
+          }
+        ]
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "table",
+      "東京",
+      "大阪"
+    ]
+  }
+}

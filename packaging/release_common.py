@@ -50,9 +50,28 @@ ICON_SHA256: Final = {
     APP_ICON_WINDOWS: "4ff09b861ece6f3bc3345a16ab904c577c2934bf4813f08146aa43f731db9f59",
     APP_ICON_PNG: "dfb8a727496f5b8becfa50ebdc726ec7fdfab43d59ab7f525e17e83069ef1362",
 }
-# 動いている間に使うアイコン（配る物の中の commandpilot/gui/icons/ に入っているはずのもの）
-RUNNING_ICON_FILES: Final = (APP_ICON_PNG, APP_ICON_WINDOWS, "CommandPilot_Character_1024.png", "CommandPilot_Character.ico")
+# 動いている間に使うアイコン（配る物の中の commandpilot/gui/icons/ に入っているはずのもの）。
+# REQ-95 件42：Mac の Dock は画像に余白と角丸をつけないので、Mac で動いている間は、ピクセル風は .icns（.app のアイコンと同じ物。読むだけ）、
+# キャラクター版は新しい Mac 用の png（packaging/mac_running_icon.py が、元の絵から .icns と同じ余白と角丸で作った物）を使う
+RUNNING_ICON_CHARACTER_PNG: Final = "CommandPilot_Character_1024.png"
+RUNNING_ICON_CHARACTER_ICO: Final = "CommandPilot_Character.ico"
+RUNNING_ICON_CHARACTER_MAC: Final = "CommandPilot_Character_Mac_1024.png"
+RUNNING_ICON_FILES: Final = (APP_ICON_PNG, APP_ICON_WINDOWS, APP_ICON_MAC, RUNNING_ICON_CHARACTER_PNG, RUNNING_ICON_CHARACTER_ICO,
+                             RUNNING_ICON_CHARACTER_MAC)
+# 動いている間に使うアイコンの SHA-256（REQ-95。配る物のアイコンの表 ICON_SHA256 とは別。build.py が PyInstaller の前に、check_dist.py が配る物の中で照らす）。
+# Business の3つは ICON_SHA256 と同じ値（DesignSheet の物）。キャラクター版の3つは、リポジトリに入れた物のバイト
+RUNNING_ICON_SHA256: Final = {
+    APP_ICON_PNG: ICON_SHA256[APP_ICON_PNG],
+    APP_ICON_WINDOWS: ICON_SHA256[APP_ICON_WINDOWS],
+    APP_ICON_MAC: ICON_SHA256[APP_ICON_MAC],
+    RUNNING_ICON_CHARACTER_PNG: "fc9133da21e32f095cfb440d0227ea551993aeea3c76cc4e78a6952182776a14",
+    RUNNING_ICON_CHARACTER_ICO: "6b57ca92663b5af1d90a592bce9ed6033260913078c84840a0b8d94aec0e8024",
+    RUNNING_ICON_CHARACTER_MAC: "b75d983531e253b57c3fecb5bff00352667f90eac1a4da4c202e87e9bc03fd4e",
+}
 ICON_PACKAGE_PATH: Final = "commandpilot/gui/icons"  # 配る物の中の、アイコンのフォルダ（Mac は Contents/Resources/、Windows は _internal/ の下）
+# REQ-99：使い方の説明（guide）。AI の欄の「使い方の質問」が、配る物の中のこのフォルダから読む（``flows/usage_guide.py``）。ファイルの名前は、リポジトリの ``guide/ja/`` と同じ（試験が見張る）
+GUIDE_PACKAGE_PATH: Final = "commandpilot/guide/ja"
+GUIDE_FILES: Final = ("basics.md", "cli.md", "settings.md")
 
 _VERSION_PATTERN: Final = re.compile(r'^__version__\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 

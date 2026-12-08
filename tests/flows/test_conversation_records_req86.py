@@ -74,10 +74,12 @@ def test_a_conversation_is_read_back_with_answer_lines_and_a_report(tmp_path):
     assert view is not None and view.device == "core1" and [turn.ask for turn in view.turns] == ["ディスクの空きは？", "メモリは？"]
     first, second = view.turns
     assert first.has_report and first.end_kind == "completed"
-    assert len(first.answer_lines) == 3
-    assert first.answer_lines[0] == "ディスクの空きは 15G です。使用率は 25% でした。"  # 結論の初めの2文
-    assert first.answer_lines[1] == "調べたこと：コマンド 1 個（core1・core9）・事実 1 件"
-    assert first.answer_lines[2] == "完了条件：一部達成（1/2）"
+    # 決定者 2026-12-08：結論は全文・わかったこと・まだ分からないこと・次にできることも出す
+    assert first.answer_lines[0] == "ディスクの空きは 15G です。使用率は 25% でした。余裕があります。"
+    assert first.answer_lines[1:5] == ("わかったこと：", "・空きは 15G", "まだ分からないこと：", "・原因は不明")
+    assert first.answer_lines[5] == "次にできること："
+    assert first.answer_lines[-2] == "調べたこと：コマンド 1 個（core1・core9）・事実 1 件"
+    assert first.answer_lines[-1] == "完了条件：一部達成（1/2）"
     assert not second.has_report and second.end_kind == "interrupted"
     assert second.answer_lines == (conv.END_TEXTS["interrupted"], conv.NO_REASON_TEXT)  # 報告が無い終わり方は、終わり方の文と理由の2行
     report = read_report(TaskRecord(tmp_path, "T20261130-100000-aa01"))  # 詳しいレポートは、記録から読み直せる
@@ -96,7 +98,7 @@ def test_answer_lines_add_the_stop_reason_when_the_work_did_not_complete():
         made_by = "llm"
 
     lines = conv.answer_lines(Report(), end_kind="limit", end_text=conv.END_TEXTS["limit"], reason="呼び出しの上限", commands=3, devices=("core1",), facts=2)
-    assert len(lines) == 3 and len(lines[0]) <= conv.SUMMARY_CHARS and lines[0].endswith("…")
+    assert len(lines) == 3 and len(lines[0]) == 300 and not lines[0].endswith("…")  # 結論は全文（1200 文字まで）
     assert lines[2] == "完了条件：達成（1/1）。止めた理由：呼び出しの上限"
 
 
@@ -146,3 +148,12 @@ def test_reading_does_not_write_anything(tmp_path):
     conv.build_handoff(tmp_path, "T20261130-100000-aa01")
     assert TaskRecord(tmp_path, "T20261130-100000-aa01").path.read_bytes() == before
     assert sorted(path.name for path in (tmp_path / "tasks").iterdir() if path.suffix == ".jsonl") == ["T20261130-100000-aa01.jsonl"]
+
+
+def test_a_dot_inside_an_address_is_not_the_end_of_a_sentence_and_the_whole_conclusion_is_shown():
+    from types import SimpleNamespace
+    report = SimpleNamespace(conclusion="Ubuntu002 は今インターネットに接続できています。既定経路が 192.0.2.1 で、8.8.8.8 への ping が通りました。名前の解決もできました。",
+                             evidence=(), unknowns=(), next_steps=(), criteria_results=())
+    assert conv._first_sentences(report.conclusion) == "Ubuntu002 は今インターネットに接続できています。既定経路が 192.0.2.1 で、8.8.8.8 への ping が通りました。"
+    lines = conv.answer_lines(report, end_kind="completed", end_text="", commands=1, devices=("Ubuntu002",), facts=1)
+    assert lines[0] == report.conclusion

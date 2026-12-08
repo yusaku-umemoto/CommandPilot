@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from commandpilot.safety.audit import AuditLog
 from commandpilot.safety.classify.overrides import CATEGORY_KEYS, RuleOverride, find_ref
@@ -489,16 +489,47 @@ def edit_confirm_view(plan: ChangePlan, *, all_prompts: bool = False) -> dict[st
         for item in plan.folder_prompt_changes:  # フォルダの聞く形：前と後は、そのフォルダで効く形（引き継ぎを計算した値。出所と影響する機器つき）
             if item.device not in shown:
                 prompts.append(item)
-    return {"items": [],
-            "moves": [describe.move_view(move.device, move.old_folder, move.new_folder, move.before, move.after)
-                      for move in plan.moves],
-            "folder_moves": [describe.folder_move_view(old, new, count) for old, new, count in plan.folder_moves],
-            "move_note": (describe.FOLDER_MOVE_NOTE if plan.folder_moves else describe.MOVE_NOTE) if plan.moves or plan.folder_moves else "",
-            "lowerings": [describe.describe(item).as_dict() for item in plan.lowerings],
-            "prompts": [describe.prompt_view(item.device, item.before.username, item.after.username,
-                                             item.before.password, item.after.password, before_source=item.before_source,
-                                             after_source=item.after_source, devices=item.devices) for item in prompts],
-            "prompt_warning": describe.LOGIN_PROMPT_WARNING if prompts else ""}
+    view: dict[str, Any] = {
+        "items": [],
+        "moves": [describe.move_view(move.device, move.old_folder, move.new_folder, move.before, move.after)
+                  for move in plan.moves],
+        "folder_moves": [describe.folder_move_view(old, new, count) for old, new, count in plan.folder_moves],
+        "move_note": (describe.FOLDER_MOVE_NOTE if plan.folder_moves else describe.MOVE_NOTE) if plan.moves or plan.folder_moves else "",
+        "lowerings": [describe.describe(item).as_dict() for item in plan.lowerings],
+        "prompts": [describe.prompt_view(item.device, item.before.username, item.after.username,
+                                         item.before.password, item.after.password, before_source=item.before_source,
+                                         after_source=item.after_source, devices=item.devices) for item in prompts],
+        "prompt_warning": describe.LOGIN_PROMPT_WARNING if prompts else ""}
+    if plan.folder_settings:  # REQ-98：AI から頼まれた、中身ごとのフォルダの削除・その戻し。題・説明・ボタンの文字は、今の取り込みの確認と同じく Python が渡す
+        view.update(deleted_folder_settings_view(plan.folder_settings))
+    return view
+
+
+FOLDER_SETTINGS_DELETE_NOTE: Final = "（フォルダごと消えます）"
+FOLDER_SETTINGS_RESTORE_NOTE: Final = "（元に戻します）"
+
+
+def deleted_folder_settings_view(items: Sequence[editing.FolderSettingsChange]) -> dict[str, Any]:
+    """REQ-98：フォルダの保護された設定が消える・戻るときの、確認の窓の中身（「名前：前 → 後」の行と、題・説明・ボタンの文字）。
+    消すときは「フォルダを中身ごと削除する確認」［削除する］、戻すときは「元に戻す変更の確認」［戻す］。"""
+    restoring = any(item.restored for item in items)
+    note = FOLDER_SETTINGS_RESTORE_NOTE if restoring else FOLDER_SETTINGS_DELETE_NOTE
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        place = values.folder_place(item.path)
+        for setting, value in item.items:
+            neutral = values.neutral_value(setting)
+            before, after = (neutral, value) if item.restored else (value, neutral)
+            row = describe.item_view(place, setting, before, after)
+            row["note"] = note
+            rows.append(row)
+    return {
+        "folder_settings": rows,
+        "title": "元に戻す変更の確認" if restoring else "フォルダを中身ごと削除する確認",
+        "intro": ("元に戻すと、フォルダの設定（LLM の許可・承認必須などの保護された設定）も戻ります。内容を確認し、問題なければ［戻す］を押してください。" if restoring
+                  else "フォルダを中身ごと削除します。フォルダの保護された設定（LLM の許可・承認必須など）も一緒に消えます。内容を確認し、問題なければ［削除する］を押してください。"),
+        "apply_text": "戻す" if restoring else "削除する",
+    }
 
 
 def edit_result(edit: editing.EditChange) -> dict[str, Any]:

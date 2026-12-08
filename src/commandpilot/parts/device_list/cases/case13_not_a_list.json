@@ -1,0 +1,49 @@
+{
+  "input": {
+    "request": "登録して",
+    "form": "text",
+    "list_name": "memo.txt",
+    "list_text": "行 1: 明日の会議は 10 時からです。",
+    "sheets": [],
+    "line_count": 1,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "cannot",
+    "reading": {
+      "sheet": 0,
+      "header_row": 0,
+      "columns": [],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "none",
+        "fixed": "",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [],
+    "questions": [],
+    "reason": "機器の一覧ではないようです。名前とホストの書かれた一覧を添付してください"
+  },
+  "expect": {
+    "all": [
+      "cannot",
+      "機器の一覧ではない"
+    ]
+  }
+}

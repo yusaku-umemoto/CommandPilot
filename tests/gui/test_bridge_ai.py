@@ -108,7 +108,7 @@ def world(tmp_path):
 def test_the_ai_doors_are_public_methods_and_nothing_else_of_the_ai_part_is_public():
     for name in AI_NAMES:
         assert name in PUBLIC_NAMES and inspect.ismethod(getattr(Api, name)) is False and callable(getattr(Api, name))
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132  # REQ-86：［AI に戻す］と会話の4つの口（一覧・開く・新しい会話・詳しいレポート）を足した
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137  # REQ-86：［AI に戻す］と会話の4つの口（一覧・開く・新しい会話・詳しいレポート）を足した
     public = {name for name in dir(Api) if not name.startswith("_") and callable(getattr(Api, name))}
     assert public == set(PUBLIC_NAMES)  # 公開は、PUBLIC_NAMES のとおりだけ（AI の部品は _ で始まる）
     assert "approve" not in " ".join(name for name in PUBLIC_NAMES if name.startswith("ai_"))  # 承認だけを通す口は無い（ai_answer の照合を通る）

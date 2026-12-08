@@ -743,6 +743,7 @@ fieldset.cp-devices-edit > legend { font-size: var(--pilot-font-size-small); pad
 .cp-ai-turn { display: flex; flex-direction: column; gap: var(--pilot-space-2); }
 .cp-ai-bubble[hidden], .cp-ai-answer[hidden] { display: none; }
 .cp-ai-bubble { overflow-wrap: anywhere; white-space: pre-wrap; max-width: 100%; box-sizing: border-box; }
+.cp-ai-bubble.pilot-bubble--me { max-height: 40vh; overflow-y: auto; }   /* REQ-105：送った文は切り詰めず、長いときは吹き出しの中でスクロールして全部見られる */
 .cp-ai-answer { white-space: normal; gap: var(--pilot-space-1); }
 .cp-ai-answer-lines p, .cp-ai-answer-line { margin: 0 0 var(--pilot-space-1); }
 .cp-ai-answer-line--first { font-weight: 600; }
@@ -750,6 +751,58 @@ fieldset.cp-devices-edit > legend { font-size: var(--pilot-font-size-small); pad
 .cp-ai-notes:empty { display: none; }
 .cp-ai-notes p { margin: 0; }
 .cp-ai-note-line { color: var(--pilot-color-text-muted); }
+/* アプリの操作の依頼（REQ-96）：行った操作を1行ずつ。断った・つながらなかったは色と文字で分ける（色だけに頼らない） */
+.cp-ai-app-lines { display: flex; flex-direction: column; gap: var(--pilot-space-1); font-size: var(--pilot-font-size-small); }
+.cp-ai-app-lines[hidden] { display: none; }
+.cp-ai-app-line { margin: 0; overflow-wrap: anywhere; }
+.cp-ai-app-line--warning { color: var(--pilot-color-text-muted); font-style: italic; }
+.cp-ai-app-line--error { color: var(--pilot-color-error-text); font-weight: 600; }
+/* 接続する機器のチェックの一覧（REQ-96）：機器名・フォルダ・ホストを1行に。長い名前は折り返す */
+.cp-ai-pick-list { display: flex; flex-direction: column; gap: var(--pilot-space-1); max-height: 14em; overflow-y: auto; }
+.cp-ai-pick-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--pilot-space-2); overflow-wrap: anywhere; }
+.cp-ai-pick-name { font-weight: 600; }
+.cp-ai-pick-folder, .cp-ai-pick-host { color: var(--pilot-color-text-muted); font-size: var(--pilot-font-size-small); }
+/* 機器の一覧を渡して一括登録するときのカード（REQ-97）：LLM に送る文・読んだ表・元に戻す確認・登録したことの知らせ。長い文字は折り返し、表は中だけ横に送る。注意の行は印の文字でも分かる（色だけに頼らない） */
+.cp-ai-ask--register { display: flex; flex-direction: column; gap: var(--pilot-space-2); overflow-wrap: anywhere; }
+.cp-ai-register-section { display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-register-title { margin: 0; font-weight: 600; }
+.cp-ai-register-line, .cp-ai-register-fact { margin: 0; font-size: var(--pilot-font-size-small); }
+.cp-ai-register-fact { color: var(--pilot-color-text-muted); }
+.cp-ai-register-fact.cp-ai-register-warning { color: var(--pilot-color-warning-text, #b8860b); font-weight: 600; }
+.cp-ai-register-text { margin: 0; max-height: 14em; overflow: auto; white-space: pre-wrap; font-family: var(--pilot-font-mono, monospace); font-size: var(--pilot-font-size-small); border: 1px solid var(--pilot-color-border); padding: var(--pilot-space-1); }
+.cp-ai-register-table { font-size: var(--pilot-font-size-small); }
+.cp-ai-ask--register-table .pilot-table-wrap { max-height: 16em; overflow: auto; }
+.cp-ai-register-row--flagged td { font-weight: 600; }
+.cp-ai-register-columns { margin-bottom: var(--pilot-space-1); }
+.cp-ai-ask--register .pilot-table-wrap { max-height: 14em; overflow: auto; }
+.cp-ai-register-image-box { display: flex; flex-direction: column; gap: var(--pilot-space-1); margin: var(--pilot-space-1) 0; }
+.cp-ai-register-image { max-width: 100%; max-height: 18em; object-fit: contain; align-self: flex-start; border: 1px solid var(--pilot-color-border); }
+.cp-ai-register-platform { margin-left: var(--pilot-space-2); }
+/* 選べば登録できる行の、名前つきの選ぶ欄（「機種 [ ]」「フォルダ [ ]」）。行の文の下に、1つずつ並べる */
+.cp-ai-register-picks { display: flex; flex-wrap: wrap; gap: var(--pilot-space-1) var(--pilot-space-3, 12px); margin-top: var(--pilot-space-1); }
+.cp-ai-register-pick { display: inline-flex; align-items: center; gap: var(--pilot-space-1); flex-wrap: wrap; }
+.cp-ai-register-pick-name { font-weight: 600; }
+.cp-ai-register-pick .cp-ai-register-platform { margin-left: 0; }
+.cp-ai-register-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pilot-space-1); }
+.cp-ai-register-revise { display: flex; flex-direction: column; gap: var(--pilot-space-1); }
+.cp-ai-register-revise-text { width: 100%; box-sizing: border-box; resize: vertical; }
+.cp-ai-registered { display: flex; flex-direction: column; align-items: flex-start; gap: var(--pilot-space-1); overflow-wrap: anywhere; }
+.cp-ai-registered p { margin: 0; font-size: var(--pilot-font-size-small); }
+.cp-ai-registered-count { font-weight: 600; }
+.cp-ai-registered-note, .cp-ai-registered-undo-note { color: var(--pilot-color-text-muted); }
+.cp-ai-registered-message[hidden] { display: none; }
+/* 機器一覧の編集の確かめの表（REQ-98）：行ごとの変わる所（今 → 新）・中身ごと消える注意・LLM の決まりが変わる印。印・注意は文字でも分かる（色だけに頼らない） */
+.cp-ai-edit-rows { display: flex; flex-direction: column; gap: var(--pilot-space-1); max-height: 20em; overflow: auto; }
+.cp-ai-edit-row { display: flex; flex-direction: column; gap: 2px; padding: var(--pilot-space-1); border: 1px solid var(--pilot-color-border); }
+.cp-ai-edit-row--error { opacity: 0.75; }
+.cp-ai-edit-head { font-weight: 600; }
+.cp-ai-edit-line, .cp-ai-edit-detail { margin: 0; font-size: var(--pilot-font-size-small); padding-left: var(--pilot-space-3, 1.5em); }
+.cp-ai-edit-whole { font-size: var(--pilot-font-size-base, 1em); }
+.cp-ai-edit-dest { display: flex; align-items: center; gap: var(--pilot-space-1); }
+.cp-ai-registered-line { color: var(--pilot-color-text-muted); }
+/* REQ-99：使い方の質問の答え（文字だけ。改行を残して見せる） */
+.cp-ai-answer-text { white-space: pre-wrap; }
+.cp-ai-answer-text--not-written { color: var(--pilot-color-text-muted); }
 .cp-ai-previous-list { list-style: none; margin: var(--pilot-space-1) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--pilot-space-1); }
 .cp-ai-previous-list[hidden] { display: none; }
 .cp-ai-previous-pick { width: 100%; text-align: left; white-space: normal; }
@@ -768,3 +821,50 @@ fieldset.cp-devices-edit > legend { font-size: var(--pilot-font-size-small); pad
 .cp-ai-running-buttons[hidden], #ai-resume[hidden], #ai-manual[hidden] { display: none; }
 /* 詳しいレポートの窓：状況（状況の行から外した値）→ レポート → 進捗の全部の行 */
 .cp-ai-report-status { display: flex; flex-direction: column; gap: 2px; margin-bottom: var(--pilot-space-2); padding-bottom: var(--pilot-space-1); border-bottom: 1px solid var(--pilot-color-border); }
+
+/* 端末を広く表示（REQ-95）：上の帯と機器一覧を隠す（hidden が display の指定に負けないように、ここでも決める）。窓の大きさは変えない */
+.cp-top[hidden] { display: none; }
+#devices-pane[hidden], #devices-splitter[hidden] { display: none; }
+.cp-wide-toggle { flex: none; align-self: center; margin-left: auto; padding: var(--pilot-space-1) var(--pilot-space-2); line-height: 1; }
+.cp-wide-icon {
+  display: block;
+  width: 1.2em;
+  height: 1.2em;
+  background-color: currentColor;
+  -webkit-mask: var(--cp-wide-icon) center / contain no-repeat;
+  mask: var(--cp-wide-icon) center / contain no-repeat;
+  /* 広げる：四隅へ向かう矢印 */
+  --cp-wide-icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.6%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M9.5 2.5h4v4M13.5 2.5l-4.5 4.5M6.5 13.5h-4v-4M2.5 13.5l4.5-4.5%27/%3E%3C/svg%3E");
+}
+/* 戻す：中へ向かう矢印 */
+.cp-wide-toggle[aria-pressed="true"] .cp-wide-icon {
+  --cp-wide-icon: url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27 fill=%27none%27 stroke=%27black%27 stroke-width=%271.6%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M13.5 6.5h-4v-4M9.5 6.5l4-4M2.5 9.5h4v4M6.5 9.5l-4 4%27/%3E%3C/svg%3E");
+}
+.cp-wide-toggle[aria-pressed="true"] { background: var(--pilot-color-selection); color: var(--pilot-color-selection-text); }
+/* 機器一覧の［＋］（REQ-95）：［?］の隣 */
+.cp-devices-add {
+  flex: none;
+  min-width: 1.6em;
+  height: 1.6em;
+  padding: 0 var(--pilot-space-1);
+  border: 1px solid var(--pilot-color-border);
+  border-radius: 4px;
+  background: none;
+  color: var(--pilot-color-text, inherit);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.cp-devices-add:hover, .cp-devices-add[aria-expanded="true"] { background: var(--pilot-color-selection); color: var(--pilot-color-selection-text); }
+.cp-devices-add:focus-visible { outline: 2px solid var(--pilot-color-accent); outline-offset: 1px; }
+
+/* REQ-106：押せない 1 秒の間の文は出さない（空の欄は場所を取らない） */
+.cp-ai-ask-delay:empty { display: none; }
+/* AI が動いている間の送信ボタン（中止ボタン）：止める色。印（■）でも分かる（色だけに頼らない） */
+.pilot-chat-send.pilot-chat-send--stop:not(:disabled) { background: var(--pilot-color-danger, #c0392b); border-color: var(--pilot-color-danger, #c0392b); color: #fff; }
+/* 承認の画面（決定者 2026-12-09）：承認が要る理由を一番上に、枠で目立たせる。承認が要る行は太い左の線と文字の印（色だけに頼らない） */
+.cp-ai-need { border-left: 3px solid var(--pilot-color-warning-text, #b8860b); padding: var(--pilot-space-1) var(--pilot-space-2); margin: var(--pilot-space-1) 0; }
+.cp-ai-need p { margin: 0; }
+.cp-ai-need-title { font-weight: 600; }
+.cp-ai-cmd-row--need { border-left: 3px solid var(--pilot-color-warning-text, #b8860b); padding-left: var(--pilot-space-1); }
+.cp-ai-cmd-need { font-weight: 600; color: var(--pilot-color-warning-text, #b8860b); }

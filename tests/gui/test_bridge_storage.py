@@ -94,7 +94,7 @@ def file_request(path: Path, **overrides) -> dict:
 def test_the_nine_storage_doors_are_public_and_nothing_else_is_added():
     for name in STORAGE_NAMES:
         assert name in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
 
 
 def test_app_info_tells_the_storage_state_and_the_default_is_persistent(setup):

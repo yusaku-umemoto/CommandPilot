@@ -191,7 +191,7 @@ def test_a_wrong_password_is_login_failed_with_the_tried_methods_only(made, tmp_
     exc = caught.value
     assert exc.kind == "auth" and isinstance(exc, StageLoginFailed)
     assert (exc.stage.index, exc.stage.count) == (1, 1)
-    assert "試した方式：password" in str(exc) and "core1" in str(exc)
+    assert "試した方式：password" in str(exc) and "段目" not in str(exc)  # 踏み台なし：段は付けない（どの機器かは画面が「接続先：」で出す）
     assert_no_secret(exc)
 
 

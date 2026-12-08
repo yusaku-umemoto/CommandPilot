@@ -44,6 +44,7 @@ class NeedReason:
 
     code: str
     text: str
+    line: int = 0  # 理由のもとになった行（1 から。行に依らない理由は 0）。承認の画面で、承認が要る行に印を付ける
 
 
 @dataclass(frozen=True)
@@ -148,7 +149,7 @@ def decide(
         for number, line in enumerate(lines, start=1):
             for found in line_reasons(stage, line, must_approve, ai_shell_reason):
                 text = f"{number}行目：{found.text}" if many else found.text
-                reasons.append(NeedReason(found.code, text))
+                reasons.append(NeedReason(found.code, text, number))
     effective, note = effective_unit(unit)
     return ApprovalNeed(
         required=bool(reasons),

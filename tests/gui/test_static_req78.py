@@ -21,7 +21,7 @@ def test_the_three_names_are_public_once_and_terminal_js_uses_each():
     for name in NEW_NAMES:
         assert PUBLIC_NAMES.count(name) == 1, name
         assert f"api().{name}(" in JS, name
-    assert len(PUBLIC_NAMES) == 132
+    assert len(PUBLIC_NAMES) == 137
 
 
 def test_each_new_element_exists_once_and_the_menu_item_has_its_text():
@@ -35,8 +35,8 @@ def test_each_new_element_exists_once_and_the_menu_item_has_its_text():
 def test_the_dialog_texts_say_what_will_happen():
     dialog = HTML[HTML.index('<dialog id="import-dialog"'):]
     dialog = dialog[: dialog.index("</dialog>")]
-    for text in ("機器一覧を取り込む", "取り込むファイル（.csv・.tsv・.xlsx）", "ファイルを選ぶ…", "取り込む先のフォルダ", "確認する", "取り込む", "閉じる",
-                 "unclassified", "まだ無いフォルダは作ります"):
+    for text in ("機器一覧を取り込む", "取り込むファイル（.csv・.tsv・.xlsx）", "ファイルを選ぶ…", "機器一覧の登録先フォルダ", "確認する", "取り込む", "閉じる",
+                 "が空の機器を入れるフォルダです", "まだ無いフォルダは作ります"):
         assert text in dialog, text
     assert "設定変更" not in dialog  # 画面に使わない語
 

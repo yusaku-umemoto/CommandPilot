@@ -16,27 +16,27 @@ from tests.gui.test_launch import Exited, fake_webview, locations_in, stop_notif
 
 def test_the_icon_files_exist_in_the_package():
     folder = Path(launch.__file__).parent / "icons"
-    for name in ("CommandPilot_Business.ico", "CommandPilot_Business_1024.png", "CommandPilot_Business.icns", "CommandPilot_Character.ico", "CommandPilot_Character_1024.png"):
+    for name in ("CommandPilot_Business.ico", "CommandPilot_Business_1024.png", "CommandPilot_Business.icns", "CommandPilot_Character.ico", "CommandPilot_Character_1024.png", "CommandPilot_Character_Mac_1024.png"):
         assert (folder / name).is_file() and (folder / name).stat().st_size > 0, name
 
 
-def test_the_mac_icon_is_a_png_of_1024_by_1024():
-    data = launch.icon_path("darwin").read_bytes()[:24]
+def test_the_icon_for_other_systems_is_a_png_of_1024_by_1024():
+    data = launch.icon_path("linux").read_bytes()[:24]
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     width, height = struct.unpack(">II", data[16:24])  # IHDR の幅と高さ
     assert (width, height) == (1024, 1024)
 
 
-def test_windows_gets_the_ico_and_mac_and_others_get_the_png():
+def test_windows_gets_the_ico_mac_gets_the_icns_and_others_get_the_png():
     assert launch.icon_path("win32").name == "CommandPilot_Business.ico"
-    assert launch.icon_path("darwin").name == "CommandPilot_Business_1024.png"
+    assert launch.icon_path("darwin").name == "CommandPilot_Business.icns"  # REQ-95：Mac は余白と角丸のある .icns（読むだけ）
     assert launch.icon_path("linux").suffix == ".png"
     for platform in ("win32", "darwin", "linux"):
         assert launch.icon_path(platform).is_file() and launch.icon_path(platform).is_absolute()
     assert launch.icon_path().name == launch.icon_path(sys.platform).name  # 引数なしは、起動している OS のもの
 
 
-@pytest.mark.parametrize("platform, name", [("win32", "CommandPilot_Business.ico"), ("darwin", "CommandPilot_Business_1024.png")])
+@pytest.mark.parametrize("platform, name", [("win32", "CommandPilot_Business.ico"), ("darwin", "CommandPilot_Business.icns")])
 def test_the_window_is_opened_with_the_icon_of_the_os(tmp_path, monkeypatch, platform, name):
     calls: dict = {}
     monkeypatch.setitem(sys.modules, "webview", fake_webview(calls))

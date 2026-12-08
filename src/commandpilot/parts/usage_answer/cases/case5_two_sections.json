@@ -1,0 +1,36 @@
+{
+  "input": {
+    "question": "ログの名前の形式と、保存先を変えるにはどうするの？",
+    "sections": [
+      {
+        "number": 1,
+        "file": "basics.md",
+        "title": "basics.md ＞ 端末ログ ＞ ファイル名の形式",
+        "body": "ファイル名の形式は、strftime の書式と {device}・{host}・{kind} で決めます。例：%Y%m%d_{device}。"
+      },
+      {
+        "number": 2,
+        "file": "basics.md",
+        "title": "basics.md ＞ 端末ログ ＞ 保存先",
+        "body": "保存先は、設定の［端末ログ］の保存先の欄に書きます。変えると、次の接続から効きます。"
+      },
+      {
+        "number": 3,
+        "file": "cli.md",
+        "title": "cli.md ＞ 設定",
+        "body": "コマンドラインから設定を見るには config show を使います。"
+      }
+    ]
+  },
+  "fake_response": {
+    "kind": "answer",
+    "answer": "ファイル名の形式は、strftime の書式と {device}・{host}・{kind} で決めます（例：%Y%m%d_{device}）。保存先は、設定の［端末ログ］の保存先の欄に書きます。どちらも次の接続から効きます。",
+    "sections": [2, 1]
+  },
+  "expect": {
+    "all": [
+      "%Y%m%d_{device}",
+      "保存先の欄"
+    ]
+  }
+}

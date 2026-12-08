@@ -94,4 +94,4 @@ def test_the_screen_code_for_the_drop_and_the_folder_cases_has_no_innerhtml_and_
     folder = SOURCE[SOURCE.index("// ---- RAG で検索する案件（REQ-75"): SOURCE.index("const renderFolder = result")]
     for part in (block, folder):
         assert "innerHTML" not in part and "outerHTML" not in part and "insertAdjacentHTML" not in part
-    assert "api().ai_attach_file(tab.gen, checked.name, data)" in block and "path" not in block.replace("pathname", "")
+    assert "api().ai_attach_file(attachGen(tab), checked.name, data)" in block and "path" not in block.replace("pathname", "")

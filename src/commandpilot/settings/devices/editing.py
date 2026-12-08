@@ -73,6 +73,20 @@ Path = tuple[str, ...]
 
 
 @dataclass(frozen=True)
+class FolderSettingsChange:
+    """REQ-98：AI から頼まれた「フォルダを中身ごと消す」・その戻しで、フォルダの保護された設定（LLM の許可・承認必須・自動許可・許可リスト・AI のシェル・案件・聞く形のうち、
+    「引き継ぐ」以外の値のもの）が消える・戻る印。画面と CLI の操作は、この欄を作らない（確認の窓が出る・出ないは変わらない）。
+
+    ``items`` は見せる（設定の名前, 値）。``restored`` が真なら戻す側（フォルダを元の形で戻す）。``saved`` は戻すときだけ：消す前に保存した値（監査ログで確かめ済みの値）で、
+    戻すときに「引き継ぐ」に戻す記録の後に、この値へ戻す記録を書くための（設定の名前, 値）。"""
+
+    path: Path
+    items: tuple[tuple[str, Any], ...] = ()
+    restored: bool = False
+    saved: tuple[tuple[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
 class EditChange:
     """何が起きたかの記述。名前の対応は（古い, 新しい）。"""
 
@@ -91,12 +105,17 @@ class EditChange:
     jump_rewritten: tuple[str, ...] = ()  # 踏み台の名前を書き換えた機器
     # REQ-34：フォルダのプロンプトのパターンが変わった（フォルダのパス, 前, 後）。前・後が None なら「親を引き継ぐ」
     folder_prompts: tuple[tuple[Path, LoginPrompts | None, LoginPrompts | None], ...] = ()
+    # REQ-98：AI から頼まれた、中身ごとのフォルダの削除・その戻しだけが作る欄（画面・CLI の直しは作らない）
+    folder_settings: tuple[FolderSettingsChange, ...] = ()
+    # 戻した機器のうち、消す前の置き場所が「確かめ待ち」だったもの（機器の名前, 消す前に保存した置き場所の値。記録が無かったときは None）。
+    # ``added`` には入れない（足した機器の置き場所の記録は、確かめ済みにしてしまうため）。消す前に保存した値へ戻す記録だけを書く
+    restored_devices: tuple[tuple[str, Any], ...] = ()
 
     @property
     def empty(self) -> bool:
         return not any((self.added, self.removed, self.renamed, self.moved, self.edited, self.folders_added,
                         self.folders_removed, self.folders_renamed, self.folders_moved, self.prompts, self.jump_rewritten,
-                        self.folder_prompts))
+                        self.folder_prompts, self.folder_settings, self.restored_devices))
 
 
 @dataclass(frozen=True)
@@ -555,3 +574,83 @@ def remove_folder(devices: DeviceList, path: Sequence[str]) -> EditResult:
     siblings = parent.children if parent is not None else new.roots
     siblings[:] = [sibling for sibling in siblings if sibling.name != target[-1]]
     return EditResult(_checked(new), EditChange(folders_removed=(target,)))
+
+
+# ---- REQ-98：AI から頼まれた、中身ごとのフォルダの削除と、その戻し（AI の流れからだけ呼ぶ。画面の ``remove_folder`` は、中身があれば今までどおり断る）----
+def folder_tree_paths(devices: DeviceList, path: Sequence[str]) -> tuple[Path, ...]:
+    """そのフォルダと、下のすべてのフォルダのパス（深いフォルダが先）。"""
+    prefix = tuple(path)
+    return tuple(sorted((sub for sub in devices.folder_paths() if sub[: len(prefix)] == prefix), key=lambda item: (-len(item), item)))
+
+
+def devices_in_folder(devices: DeviceList, path: Sequence[str]) -> tuple[Device, ...]:
+    """そのフォルダの下（下のフォルダの中も含む）にある機器。"""
+    prefix = tuple(path)
+    return tuple(device for device in devices.devices if device.folder[: len(prefix)] == prefix)
+
+
+def remove_folder_tree(devices: DeviceList, path: Sequence[str]) -> EditResult:
+    """フォルダを、中の機器・下のフォルダ・登録コマンドごと消す（人が確かめた後だけ。画面のフォルダ削除の決まりへの、AI 経由でだけの例外）。
+    「シリアル」フォルダは断る。中の機器が、外の機器の踏み台に使われているときも断る（画面の機器の削除と同じ文）。
+    消す順は、中の機器 → 下のフォルダ（深い方から）→ そのフォルダ。登録コマンドはフォルダと一緒に消える。"""
+    target = tuple(path)
+    if not target or devices.folder(target) is None:
+        raise EditError("not_found", "そのフォルダが機器一覧にありません（一覧を読み直してください）")
+    _refuse_fixed(target)
+    inside = devices_in_folder(devices, target)
+    inside_keys = {model.name_key(device.name) for device in inside}
+    for device in inside:
+        users = tuple(user for user in jump_users(devices, device.name) if model.name_key(user) not in inside_keys)
+        if users:
+            raise EditError(
+                "in_use",
+                f"機器「{device.name}」は次の機器の踏み台に指定されているため削除できません：{'、'.join(users)}。"
+                "先に踏み台の設定を変更してください（外すと、踏み台を経由せず直接接続することになるため、自動では外しません）",
+                used_by=list(users))
+    new = _copy(devices)
+    new.devices[:] = [device for device in new.devices if model.name_key(device.name) not in inside_keys]
+    parent = new.folder(target[:-1]) if len(target) > 1 else None
+    siblings = parent.children if parent is not None else new.roots
+    siblings[:] = [sibling for sibling in siblings if sibling.name != target[-1]]
+    prompts = tuple(PromptChange(device.name, device.login_prompts, LoginPrompts()) for device in inside if device.login_prompts)
+    change = EditChange(removed=tuple(device.name for device in inside), edited=tuple((device.name, None) for device in inside), prompts=prompts,
+                        folders_removed=folder_tree_paths(devices, target))
+    return EditResult(_checked(new), change)
+
+
+def restore_folder_tree(devices: DeviceList, parent: Sequence[str], tree: Folder) -> EditResult:
+    """消したフォルダを、設定・登録コマンド・下のフォルダごと、元の親の下へ戻す（機器は ``restore_devices`` が戻す）。
+    親のフォルダが無い・同じ名前のフォルダが既にあるときは断る。"""
+    parent_path = tuple(parent)
+    new = _copy(devices)
+    if parent_path:
+        holder = new.folder(parent_path)
+        if holder is None:
+            raise EditError("not_found", "親のフォルダが機器一覧にありません（一覧を読み直してください）")
+        siblings = holder.children
+    else:
+        siblings = new.roots
+    if any(sibling.name == tree.name for sibling in siblings):
+        raise EditError("duplicate", "同じフォルダの中に、同じ名前のフォルダがあります", {"name": "同じフォルダの中に、同じ名前のフォルダがあります"})
+    holder_copy = copy.deepcopy(tree)
+    siblings.append(holder_copy)
+    scratch = DeviceList(roots=[holder_copy], devices=[])
+    added = tuple((*parent_path, *sub) for sub in sorted(scratch.folder_paths(), key=lambda item: (len(item), item)))
+    return EditResult(_checked(new), EditChange(folders_added=added))
+
+
+def restore_devices(devices: DeviceList, items: Sequence[Device]) -> EditResult:
+    """消した機器を、全部の欄を元のまま、元のフォルダへ戻す。同じ名前の機器が既にある・フォルダが無いときは断る。"""
+    new = _copy(devices)
+    added: list[str] = []
+    prompts: list[PromptChange] = []
+    for device in items:
+        if any(model.name_key(other.name) == model.name_key(device.name) for other in new.devices):
+            raise EditError("duplicate", f"同じ名前の機器があります：{device.name}（大文字・小文字は区別しません）", {"name": "同じ名前の機器があります"})
+        if new.chain(device.folder) is None:
+            raise EditError("not_found", f"機器「{device.name}」のフォルダが機器一覧にありません：{model.folder_text(device.folder)}")
+        new.devices.append(device)
+        added.append(device.name)
+        if device.login_prompts:
+            prompts.append(PromptChange(device.name, LoginPrompts(), device.login_prompts))
+    return EditResult(_checked(new), EditChange(added=tuple(added), prompts=tuple(prompts)))

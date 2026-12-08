@@ -67,13 +67,15 @@ def test_the_screen_never_builds_the_ticket_or_the_prompt_itself():
 def test_the_start_button_goes_through_the_confirm_window_when_something_is_attached():
     assert "if (aiHasMaterials(current.ai)) openAttachConfirm(current);" in JS
     assert JS.count("api().ai_start(") == 1  # 始める口は startAi の1か所だけ
-    assert JS.count("startAi(") == 2  # 呼ぶのは、資料なしの開始（札なし）と、確認の窓の「送る」（札つき）の2か所だけ
+    # 呼ぶのは、資料なしの開始（札なし）・確認の窓の「送る」（札つき）・「先に決める」（REQ-97：機器の一覧の登録かもしれない依頼を、札なしで AI に決めさせる）の3か所だけ
+    assert JS.count("startAi(") == 3
+    assert "startAi(tab, state.token)" in JS and "closeAttachConfirm();\n        startAi(tab, null);" in JS
 
 
 def test_the_api_doors_of_the_attachment_part_are_listed_and_the_csp_still_allows_data_images_only_for_images():
     for name in ("ai_attach_file", "ai_attach_remove", "ai_attach_options", "ai_attach_preview", "ai_attach_cancel"):
         assert name in PUBLIC_NAMES and f"api().{name}(" in JS
-    assert len(PUBLIC_NAMES) == 132
+    assert len(PUBLIC_NAMES) == 137
     csp = re.search(r'Content-Security-Policy"\s+content="([^"]+)"', HTML)
     assert csp is not None and "img-src" in csp.group(1) and "data:" in csp.group(1)
     assert "unsafe-inline" not in csp.group(1).split("script-src")[1].split(";")[0]  # CSP は変えない

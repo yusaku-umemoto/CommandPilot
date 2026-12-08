@@ -84,7 +84,7 @@ def _request(source: Path, folder: str = "本社", **extra) -> dict:
 
 def test_the_three_new_names_are_public_and_nothing_else_leaks():
     assert {"devices_import_choose_file", "devices_import_preview", "devices_import"} <= set(PUBLIC_NAMES)
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
 
 
 def test_preview_then_import_writes_devices_json_and_the_audit_log(rig, tmp_path):
@@ -229,7 +229,7 @@ def test_the_destination_decides_the_unclassified_rows(rig, tmp_path):
     r = rig()
     source = _ledger(tmp_path / "u.csv", [_row("u1", "192.0.2.80")])
     top = r.api.devices_import_preview(_request(source, folder=""))
-    assert top["can_import"] is False and "取り込む先のフォルダ" in top["errors"][0]["message"] and "--folder" not in top["errors"][0]["message"]
+    assert top["can_import"] is False and "機器一覧の登録先フォルダ" in top["errors"][0]["message"] and "--folder" not in top["errors"][0]["message"]
     inside = r.api.devices_import_preview(_request(source, folder="本社/新規"))
     assert inside["add"][0]["folder"] == "本社/新規" and inside["new_folders"] == ["本社/新規"]
 

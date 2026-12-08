@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -56,6 +57,26 @@ class AttachmentMark:
 
     name: str
     raw: bool = False
+
+
+@dataclass(frozen=True)
+class ConfirmedDeviceList:
+    """確認の画面で人に見せた、機器の一覧の文の全文（REQ-101。ADR-0046 決定3・4 の変更）。
+
+    **一括登録の流れだけが作って、``Gateway.ask_device_list_unmasked`` にだけ渡す。** 関所はこの文と、依頼の中の資料の区切りの中身が同じことを確かめ、
+    同じときに限り、その区切りの中身にだけ伏せ字をかけずに送る（人が全部見て、送るかどうかを決めた文だから）。ほかの区切り・依頼の文は今までどおり伏せる。
+    text は、区切りの印の無害化（``prompt.neutralize``）をかけても変わらない文（人に見せた文と、送る文を同じにするため）。
+
+    image_sha256（REQ-102）は、確認の画面で見せた画像1枚の SHA-256（メタデータを除き縮めて作り直した後のバイト列のもの）。空でなければ、依頼の画像がちょうど1枚で、
+    その SHA-256・画像が持つ SHA-256・バイト列から計算し直した SHA-256 がすべてこれと同じときだけ送る。空なら、依頼に画像が1枚も無いときだけ送る。
+    """
+
+    text: str
+    image_sha256: str = ""
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)

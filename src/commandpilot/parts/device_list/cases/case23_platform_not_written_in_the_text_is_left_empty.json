@@ -1,0 +1,66 @@
+{
+  "input": {
+    "request": "登録して。接続は ssh、本社のフォルダに入れて",
+    "form": "text",
+    "list_name": "memo.txt",
+    "list_text": "行 1: 本社のコアは core-sw20（192.0.2.20）です。\n行 2: 支社の web-a03 は 192.0.2.63、Linux です。",
+    "sheets": [],
+    "line_count": 2,
+    "omitted_rows": 0,
+    "folders": [
+      "東京",
+      "東京/本社",
+      "大阪"
+    ],
+    "user_answers": [],
+    "revisions": [],
+    "can_ask": true
+  },
+  "fake_response": {
+    "kind": "rows",
+    "reading": {
+      "sheet": 0,
+      "header_row": 0,
+      "columns": [],
+      "fill_down_columns": [],
+      "kind_values": [],
+      "kind_default": "",
+      "platform_values": [],
+      "platform_default": "",
+      "folder_plan": {
+        "mode": "none",
+        "fixed": "",
+        "columns": [],
+        "ranges": []
+      },
+      "skip_rows": [],
+      "skip_values": []
+    },
+    "rows": [
+      {
+        "name": "core-sw20",
+        "host": "192.0.2.20",
+        "kind": "ssh",
+        "platform": "",
+        "folder": "東京/本社"
+      },
+      {
+        "name": "web-a03",
+        "host": "192.0.2.63",
+        "kind": "ssh",
+        "platform": "linux",
+        "folder": "東京/本社"
+      }
+    ],
+    "questions": [],
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "rows",
+      "core-sw20",
+      "192.0.2.20",
+      "web-a03"
+    ]
+  }
+}

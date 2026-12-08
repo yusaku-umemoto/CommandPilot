@@ -166,7 +166,7 @@ module.exports = async h => {
   a.equal(h.el('ai-attach-send').disabled, true);   // 作り直したので、また 1 秒は送れない
   h.advance(500);
   a.equal(h.el('ai-attach-send').disabled, true);
-  a.ok(text('ai-attach-wait').includes('秒で操作できます'));
+  a.ok(!text('ai-attach-wait').includes('秒で操作できます'));   // REQ-106：残りの秒は出さない
   h.el('ai-attach-send').humanClick();
   await h.settle();
   a.equal(called(calls, 'ai_start').length, 0);

@@ -40,7 +40,7 @@ def run_and_get(tmp_path, monkeypatch, platform: str, config_text: str | None = 
     return calls, created[0]
 
 
-@pytest.mark.parametrize("platform, name", [("win32", "CommandPilot_Business.ico"), ("darwin", "CommandPilot_Business_1024.png"),
+@pytest.mark.parametrize("platform, name", [("win32", "CommandPilot_Business.ico"), ("darwin", "CommandPilot_Business.icns"),
                                             ("linux", "CommandPilot_Business_1024.png")])
 def test_by_default_the_pixel_icon_is_given_to_the_window(tmp_path, monkeypatch, platform, name):
     calls, api = run_and_get(tmp_path, monkeypatch, platform)
@@ -49,7 +49,7 @@ def test_by_default_the_pixel_icon_is_given_to_the_window(tmp_path, monkeypatch,
     api._shutdown()
 
 
-@pytest.mark.parametrize("platform, name", [("win32", "CommandPilot_Character.ico"), ("darwin", "CommandPilot_Character_1024.png")])
+@pytest.mark.parametrize("platform, name", [("win32", "CommandPilot_Character.ico"), ("darwin", "CommandPilot_Character_Mac_1024.png")])
 def test_with_the_character_on_in_config_toml_the_character_icon_is_given_to_the_window(tmp_path, monkeypatch, platform, name):
     calls, api = run_and_get(tmp_path, monkeypatch, platform, ON)
     _args, start_kwargs = calls["start"]
@@ -60,7 +60,7 @@ def test_with_the_character_on_in_config_toml_the_character_icon_is_given_to_the
 def test_with_a_broken_config_file_the_default_is_off_and_the_pixel_icon_is_used(tmp_path, monkeypatch):
     calls, api = run_and_get(tmp_path, monkeypatch, "darwin", "this is = not [valid toml")
     _args, start_kwargs = calls["start"]
-    assert Path(start_kwargs["icon"]).name == "CommandPilot_Business_1024.png"
+    assert Path(start_kwargs["icon"]).name == "CommandPilot_Business.icns"
     assert launch.prepare(locations_in(tmp_path / "other")).gui == Gui(character=False)
     api._shutdown()
 
@@ -87,5 +87,5 @@ def test_the_api_gets_the_setting_and_a_function_that_switches_the_running_icon_
 
 def test_icon_path_is_the_pixel_icon_for_each_os():
     assert launch.icon_path("win32").name == "CommandPilot_Business.ico"
-    assert launch.icon_path("darwin").name == "CommandPilot_Business_1024.png"
+    assert launch.icon_path("darwin").name == "CommandPilot_Business.icns"
     assert launch.icon_path("linux").name == "CommandPilot_Business_1024.png"

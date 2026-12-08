@@ -1,0 +1,87 @@
+{
+  "input": {
+    "request": "ログの名前を 日付_機器名 にして",
+    "connected": true,
+    "current_tab": 1,
+    "tabs": [
+      {
+        "number": 1,
+        "device": "core-sw01",
+        "log_state": "recording"
+      }
+    ],
+    "devices": [
+      {
+        "number": 1,
+        "name": "core-sw01",
+        "folder": "東京/本社",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.11"
+      },
+      {
+        "number": 2,
+        "name": "core-sw02",
+        "folder": "東京/本社",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.12"
+      },
+      {
+        "number": 3,
+        "name": "web01",
+        "folder": "大阪",
+        "platform": "Linux",
+        "host": "198.51.100.21"
+      },
+      {
+        "number": 4,
+        "name": "web02",
+        "folder": "大阪",
+        "platform": "Linux",
+        "host": "198.51.100.22"
+      }
+    ],
+    "devices_omitted": 0,
+    "folders": [
+      {
+        "number": 1,
+        "path": "大阪"
+      },
+      {
+        "number": 2,
+        "path": "検証"
+      },
+      {
+        "number": 3,
+        "path": "東京"
+      },
+      {
+        "number": 4,
+        "path": "東京/本社"
+      }
+    ],
+    "folders_omitted": 0
+  },
+  "fake_response": {
+    "kind": "actions",
+    "actions": [
+      {
+        "op": "set_log_defaults",
+        "values": [
+          {
+            "key": "name_format",
+            "value": "%Y%m%d_{device}"
+          }
+        ]
+      }
+    ],
+    "questions": [],
+    "investigate_text": "",
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "set_log_defaults",
+      "{device}"
+    ]
+  }
+}

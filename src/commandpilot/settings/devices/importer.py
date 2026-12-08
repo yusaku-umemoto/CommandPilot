@@ -176,6 +176,8 @@ class LoadedSource:
 
     table: Table | None = None
     ledger: ledger_mod.LedgerTable | None = None
+    # REQ-97：CommandPilot の表でも、足りない認証情報（CommandPilot に同じ名前が無い）を確認に出す（AI の欄の一括登録。台帳は常に出す）
+    check_credentials: bool = False
 
 
 def load_source(source: Path) -> LoadedSource:
@@ -238,7 +240,7 @@ def plan_loaded(
 
     ``platforms``：台帳で機種が分からない行を、行の番号 → 機種（linux・cisco-ios）で選ぶ。選ばれない行は取り込まない。
     ``known_credentials``：CommandPilot に登録された認証情報の名前。None なら照らし合わせない（台帳だけ）。
-    ``folder_label``：取り込む先の欄の呼び名（CLI は ``--folder``、画面は「取り込む先のフォルダ」）。"""
+    ``folder_label``：取り込む先の欄の呼び名（CLI は ``--folder``、画面は「機器一覧の登録先フォルダ」）。"""
     errors: list[ImportIssue] = []
     is_ledger = loaded.ledger is not None
 
@@ -327,8 +329,8 @@ def plan_loaded(
                     moved=have.folder != device.folder,
                 )
             )
-    checked = loaded.ledger is not None and known_credentials is not None
-    missing = _missing_credentials(add, known_credentials) if loaded.ledger is not None and known_credentials is not None else ()
+    checked = (loaded.ledger is not None or loaded.check_credentials) and known_credentials is not None
+    missing = _missing_credentials(add, known_credentials) if checked else ()
     return ImportPlan(
         new_folders=_new_folders(current, [d.folder for d in add]),
         add=tuple(add),

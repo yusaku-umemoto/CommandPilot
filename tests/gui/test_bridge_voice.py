@@ -94,7 +94,7 @@ def world(tmp_path):
 def test_the_six_voice_doors_are_public_methods_and_the_total_is_94():
     for name in VOICE_NAMES:
         assert name in PUBLIC_NAMES and callable(getattr(Api, name)) and not inspect.ismethod(getattr(Api, name))
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
     assert not any(name.startswith("voice") and name not in VOICE_NAMES for name in PUBLIC_NAMES)
     assert not [name for name in vars(Api) if name.startswith("voice") and not name.startswith("_") and name not in VOICE_NAMES]
     assert "voice" in bridge.__doc__ or "音声入力" in bridge.__doc__

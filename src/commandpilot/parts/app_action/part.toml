@@ -1,0 +1,6 @@
+name = "app_action"
+version = 7
+input = "AppActionInput"
+output = "AppActionOutput"
+model = "fast"
+fragments = {}

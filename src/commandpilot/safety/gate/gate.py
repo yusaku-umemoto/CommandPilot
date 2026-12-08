@@ -417,6 +417,7 @@ class SendGate:
             lines=tuple(_view(line, self._rules.os_kind) for line in lines),
             send_views=tuple(build_send_view(send.raw, send.text, send.marker_id) for send in sends),
             need_reasons=tuple(reason.text for reason in need.reasons),
+            need_lines=tuple(sorted({reason.line for reason in need.reasons if reason.line > 0})),
             heavy_read=need.heavy_read,
             must_off=need.must_off,
             batch=step.batch,

@@ -77,10 +77,13 @@ class Events:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.items: list[dict] = []
+        self.reactions: list[Callable[[dict], None]] = []  # REQ-96：知らせが来たときに呼ぶ（画面の代わりに、ai_app_do へ答える）
 
     def __call__(self, event: dict) -> None:
         with self._lock:
             self.items.append(event)
+        for reaction in list(self.reactions):
+            reaction(event)
 
     def of(self, kind: str, gen: int | None = None) -> list[dict]:
         with self._lock:
@@ -145,6 +148,8 @@ def make_ai_rig(
     start_thread: bool = True,
     serial_folder: object = "absent",
     serial_edit: Callable[[Folder], None] | None = None,
+    device_list: model.DeviceList | None = None,  # REQ-96：機器一覧を決める（既定は devices_with）
+    app_host: Any = None,  # REQ-96：アプリの操作の口（AppHost）。渡すと、AiPanes がアプリの操作を使える
 ) -> AiRig:
     root = tmp_path / "root"
     root.mkdir(parents=True, exist_ok=True)
@@ -155,7 +160,7 @@ def make_ai_rig(
     world.audit_file = root / "data" / "audit" / "audit.jsonl"
     world.paths = ProtectedPaths(world.config_file, world.devices_file, world.audit_file)
     world.write_config(Config(safety=Safety(approval_stage=stage), comfort=Comfort(stall_seconds=FAST_STALL, stall_seconds_serial=FAST_STALL)))
-    devices = devices_with(profile_ids)
+    devices = device_list if device_list is not None else devices_with(profile_ids)
     if serial_folder != "absent":  # REQ-80：「シリアル」フォルダを足す。serial_folder は、LLM を許すプロファイルの並び（None なら許可なし。"inherit" なら引き継ぐ）。既定は足さない（今までの試験のまま）
         permission = (model.PERMISSION_INHERIT if serial_folder == "inherit" else model.PERMISSION_NONE if serial_folder is None
                       else model.LlmPermission(model.LIST_MODE, tuple(serial_folder)))
@@ -181,5 +186,5 @@ def make_ai_rig(
         start_thread=start_thread, ask_clock=StepClock(),
     )
     events = Events()
-    panes = AiPanes(events, locations, audit_log_path(locations), hooks)
+    panes = AiPanes(events, locations, audit_log_path(locations), hooks, app_host=app_host)
     return AiRig(root, locations, brain, client, events, panes, hooks=hooks)

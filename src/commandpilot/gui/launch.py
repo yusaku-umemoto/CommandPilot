@@ -113,7 +113,7 @@ def page_url() -> str:
 
 
 def icon_path(platform: str | None = None) -> Path:
-    """窓のアイコンの既定のファイル（ピクセル風。REQ-76。パッケージの中の gui/icons）。Windows は .ico、Mac とそのほかは png。
+    """窓のアイコンの既定のファイル（ピクセル風。REQ-76。パッケージの中の gui/icons）。Windows は .ico、Mac は .icns（余白と角丸入り。REQ-95）、そのほかは png。
     キャラクターがオンのときの切り替えは ``app_icon.RunningIcon``。"""
     return app_icon.icon_file(False, platform)
 
@@ -193,6 +193,7 @@ MENU_IMPORT: Final = "設定をインポート…"
 CONFIG_FILE_TYPES: Final = ("設定ファイル (*.cpconf)", "すべてのファイル (*.*)")
 REPORT_FILE_TYPES: Final = ("テキスト (*.txt)", "すべてのファイル (*.*)")
 TABLE_FILE_TYPES: Final = ("機器一覧 (*.csv;*.tsv;*.xlsx)", "すべてのファイル (*.*)")  # REQ-78：機器一覧の取り込み
+TEMPLATE_FILE_TYPES: Final = ("Excel (*.xlsx)", "CSV (*.csv)")  # REQ-95：取り込み用のひな形の保存先。最初が既定の形
 PROFILE_FILE_TYPES: Final = ("JSON (*.json)", "すべてのファイル (*.*)")  # REQ-91：LLM のプロファイルの書き出し・取り込み
 PROFILE_FILE_DEFAULT_NAME: Final = "commandpilot-llm-profiles.json"
 
@@ -268,6 +269,15 @@ def run(startup: Startup, environ: Mapping[str, str] | None = None, *,
             return None
         return str(chosen if isinstance(chosen, str) else chosen[0])
 
+    def choose_template(default_name: str) -> str | None:
+        """取り込み用のひな形の保存先を決める窓を開く（REQ-95）。選ばずに閉じたら None。場所は Python の中だけで持つ。"""
+        file_dialog = getattr(webview, "FileDialog", None)
+        dialog = getattr(file_dialog, "SAVE", None) if file_dialog is not None else getattr(webview, "SAVE_DIALOG")
+        chosen = holder[0].create_file_dialog(dialog, save_filename=default_name, file_types=TEMPLATE_FILE_TYPES)
+        if not chosen:
+            return None
+        return str(chosen if isinstance(chosen, str) else chosen[0])
+
     def choose_profiles_file(mode: str) -> str | None:
         """LLM のプロファイルの書き出し先（"save"）・取り込むファイル（"open"）を選ぶ窓を開く（REQ-91）。選ばずに閉じたら None。
         場所は Python の中だけで持つ（画面から好きなパスを渡せる口は無い）。"""
@@ -307,7 +317,7 @@ def run(startup: Startup, environ: Mapping[str, str] | None = None, *,
               folder_chooser=choose_folder, file_chooser=choose_file,
               secret_store=startup.secret_store, storage_session=startup.storage_session,
               window_closer=lambda: holder[0].destroy(), locations=startup.locations, text_saver=save_text, cli_chooser=choose_cli,
-              table_chooser=choose_table, profiles_file_chooser=choose_profiles_file,
+              table_chooser=choose_table, template_chooser=choose_template, profiles_file_chooser=choose_profiles_file,
               log_directory=lambda configured: terminal_log_directory(startup.locations, configured),  # REQ-30：端末ログの置き場所を保存したら次の接続から
               gui=startup.gui, icon_follow=follow_icon,
               update_started=update_launch.started if update_launch is not None else None,

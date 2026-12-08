@@ -30,7 +30,7 @@ class Calls:
 
 
 @pytest.mark.parametrize("platform, character, name", [
-    ("darwin", False, "CommandPilot_Business_1024.png"), ("darwin", True, "CommandPilot_Character_1024.png"),
+    ("darwin", False, "CommandPilot_Business.icns"), ("darwin", True, "CommandPilot_Character_Mac_1024.png"),
     ("win32", False, "CommandPilot_Business.ico"), ("win32", True, "CommandPilot_Character.ico"),
     ("linux", False, "CommandPilot_Business_1024.png"), ("linux", True, "CommandPilot_Character_1024.png"),
 ])
@@ -44,17 +44,34 @@ def test_without_a_platform_the_running_os_decides():
     assert icon_name(False) == icon_name(False, sys.platform) and icon_file(True) == icon_file(True, sys.platform)
 
 
-def test_the_mac_app_file_icon_is_never_chosen_for_the_running_icon():
-    """.app のファイルのアイコン（.icns）は動いている間に書き換えない。動いている間に使うのは png と ico だけ。"""
-    for platform in ("darwin", "win32", "linux"):
-        for character in (False, True):
-            assert icon_name(character, platform).endswith((".png", ".ico"))
+def test_windows_keeps_the_ico_and_other_systems_keep_the_1024_png():
+    """REQ-95：Mac だけ表が変わった。Windows は今の .ico のまま、ほかの OS は今の 1024 の png のまま。"""
+    assert [icon_name(c, "win32") for c in (False, True)] == ["CommandPilot_Business.ico", "CommandPilot_Character.ico"]
+    for platform in ("linux", "freebsd", "cygwin"):
+        assert [icon_name(c, platform) for c in (False, True)] == ["CommandPilot_Business_1024.png", "CommandPilot_Character_1024.png"]
+    assert app_icon.BUSINESS_PNG == "CommandPilot_Business_1024.png" and app_icon.CHARACTER_PNG == "CommandPilot_Character_1024.png"
+
+
+def test_mac_uses_the_icns_but_the_module_never_writes_into_the_app():
+    """REQ-95：Mac のピクセル風は .app の .icns を使う。ただし読むだけ（起動したあとに .app の中のファイルを書き換えない決まりは変えない）。"""
+    import ast
+
+    assert icon_name(False, "darwin") == app_icon.BUSINESS_ICNS
+    source = Path(app_icon.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    called = {node.func.attr for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+    called |= {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert not called & {"write_bytes", "write_text", "unlink", "rename", "replace", "copy", "copy2", "copyfile", "move", "rmtree", "remove", "touch", "save"}
+    for node in ast.walk(tree):  # open() も書く形（"w"・"a"・"x"・"+"）では呼ばない
+        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "open":
+            modes = [a.value for a in node.args[1:2] if isinstance(a, ast.Constant)] + [k.value.value for k in node.keywords if k.arg == "mode"]
+            assert all(not set(str(m)) & set("wax+") for m in modes)
 
 
 def test_startup_returns_the_path_for_the_setting_and_remembers_it():
     calls = Calls()
     icon = calls.icon("darwin")
-    assert Path(icon.startup(False)).name == "CommandPilot_Business_1024.png"
+    assert Path(icon.startup(False)).name == "CommandPilot_Business.icns"
     assert Path(RunningIcon(platform="win32").startup(True)).name == "CommandPilot_Character.ico"
     assert calls.mac == [] and calls.windows == []  # 起動のときは口を呼ばない（webview.start(icon=…) に渡すだけ）
     icon.follow(False)  # 起動のときと同じ値なら、何も呼ばない
@@ -66,9 +83,9 @@ def test_on_switches_to_the_character_and_off_switches_back_on_mac():
     icon = calls.icon("darwin")
     icon.startup(False)
     icon.follow(True)
-    assert [Path(p).name for p in calls.mac] == ["CommandPilot_Character_1024.png"]
+    assert [Path(p).name for p in calls.mac] == ["CommandPilot_Character_Mac_1024.png"]
     icon.follow(False)
-    assert [Path(p).name for p in calls.mac] == ["CommandPilot_Character_1024.png", "CommandPilot_Business_1024.png"]
+    assert [Path(p).name for p in calls.mac] == ["CommandPilot_Character_Mac_1024.png", "CommandPilot_Business.icns"]
     assert calls.windows == []
 
 

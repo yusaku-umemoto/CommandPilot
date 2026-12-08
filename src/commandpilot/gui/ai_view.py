@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import base64
+from collections.abc import Sequence
 from typing import Any, Final
 
 from commandpilot.flows import progress as pg
+from commandpilot.flows.device_register import PASTED_NAME
 from commandpilot.flows.human import AiQuestionSet, ContinueQuestion, LimitQuestion
 from commandpilot.flows.investigate import InvestigateOutcome, Report, StepRecord
 from commandpilot.flows.report_layout import STATUS_MET, STATUS_NOT_MET, STATUS_UNVERIFIED, achievement, build_layout, layout_text
@@ -30,7 +33,7 @@ from commandpilot.safety.gate.port import (
     TargetMismatchQuestion,
 )
 from commandpilot.safety.gate.send_view import SendView
-from commandpilot.safety.gate.texts import HANDOVER_DEFAULT, HANDOVER_TEXTS, SCENE_DEFAULT, SCENE_TEXTS, safe, unit_text
+from commandpilot.safety.gate.texts import HANDOVER_DEFAULT, HANDOVER_TEXTS, SCENE_DEFAULT, SCENE_TEXTS, category_plain, decision_plain, safe, unit_text
 from commandpilot.safety.protected.describe import STAGE_LABELS
 from commandpilot.settings.config import ApprovalUnit
 from commandpilot.settings.llm_limits import tokens_text, usage_line
@@ -49,6 +52,7 @@ KIND_HANDOVER: Final = "handover"
 KIND_LIMIT: Final = "limit"
 KIND_CONTINUE: Final = "continue"
 KIND_AI_QUESTION: Final = "ai_question"  # AI が作った選択肢つきの問い／進み具合の知らせ（REQ-73。ADR-0038）
+KIND_CONNECT_PICK: Final = "connect_pick"  # 接続する機器をチェックの一覧で選ぶ問い（REQ-96。承認とは別の種類。答えは選んだ番号の並びか「やめる」だけ）
 KIND_SUBSTITUTED: Final = "substituted"  # 進み具合の知らせ：主のプロファイルで代わりに呼んだ（REQ-57）
 KIND_NOTICE: Final = "notice"  # 進み具合の知らせ：会話の欄に出す知らせ（承認モードの変更・人が打ったコマンドの引き渡し・会話の引き継ぎ。REQ-86）
 KIND_RAG: Final = "rag"  # 進み具合の知らせ：AI が案件資料を検索した・検索の様子（REQ-75。ADR-0039）
@@ -166,8 +170,12 @@ def shown_own(text: object, limit: int = MAX_TEXT_CHARS) -> str:
 
     文を全角の空白で分け、分けた各部分に safe を当ててからつなぎ直す。幅のない空白（U+200B）・向きを変える文字（U+202E）・NBSP・改行などの制御文字は、
     今までどおり \uNNNN・\xNN になる。機器・LLM から来た文、承認の画面の文字は、これを使わず shown・full（safe のまま）。
-    利用者が バックスラッシュ・u・3000 という文字を打っても、本物の全角の空白にはならない（分けるのは本物の U+3000 だけ）。"""
-    return IDEOGRAPHIC_SPACE.join(safe(part) for part in cut(text, limit).split(IDEOGRAPHIC_SPACE))
+    利用者が バックスラッシュ・u・3000 という文字を打っても、本物の全角の空白にはならない（分けるのは本物の U+3000 だけ）。
+    改行（LF。CRLF は LF にそろえる）とタブも、そのまま残す（2026-12-08：一覧と見なされなかった複数行の頼みの吹き出しが ``\x0a`` でつながって見えていた。画面の ownText と同じ）。"""
+    def own(part: str) -> str:
+        return IDEOGRAPHIC_SPACE.join(safe(piece) for piece in part.split(IDEOGRAPHIC_SPACE))
+
+    return "\n".join("\t".join(own(cell) for cell in line.split("\t")) for line in cut(text, limit).replace("\r\n", "\n").split("\n"))
 
 
 def shown_text(text: object, limit: int = MAX_REPORT_CHARS) -> str:
@@ -207,6 +215,8 @@ def _line_view(line: LineView) -> dict[str, Any]:
         "reasons": [shown(text) for text in line.reasons],
         # REQ-84：分類を決めたもの（ラベル「変更・パターン」の後ろ半分）と、「パターン」ボタンが指す一覧の項目（画面は OS と識別子だけを返す）
         "decision": line.decision, "decision_label": shown(line.decision_label),
+        # 決定者 2026-12-09：画面に出す判定の言葉（「読むだけ（参照系）」）と、決めたものの文（「分類ルールの型に当たりました」）
+        "plain": category_plain(line.category_label), "decision_text": decision_plain(line.decision),
         "patterns": [{"os": shown(pattern.os), "ident": shown(pattern.ident), "name": shown(pattern.name)} for pattern in line.patterns],
     }
 
@@ -259,6 +269,7 @@ def approval_view(question: ApprovalQuestion) -> dict[str, Any]:
         "lines": [_line_view(line) for line in question.lines],
         "heavy_read": bool(question.heavy_read),
         "need_reasons": [shown(text) for text in question.need_reasons],
+        "need_lines": [int(number) for number in getattr(question, "need_lines", ())],  # 承認が要る行（1 から）。画面はその行に印を付ける
         "must_off": [shown(item) for item in question.must_off],
         "batch": bool(question.batch),
         "binding_hash": question.binding_hash,
@@ -382,11 +393,241 @@ def continue_view(question: ContinueQuestion) -> dict[str, Any]:
     }
 
 
-def ai_question_view(question: AiQuestionSet) -> dict[str, Any]:
+CONNECT_PICK_CANCEL: Final = "cancel"  # 接続の一覧の答え「やめる」（これ以外の文字は受けない）
+
+
+def connect_pick_view(rows: Sequence[dict[str, str]], preselected: Sequence[int], *, many: bool) -> dict[str, Any]:
+    """接続する機器のチェックの一覧のカード（REQ-96）。各行は機器名・フォルダ・ホスト（呼ぶ側が ``shown`` を通した文字）。初めに選んでおく番号（0から）は
+    ``preselected``（1台を頼まれて候補が複数なら空、複数を頼まれたなら全部）。画面は textContent だけで入れる（HTML にしない）。
+    答えは、選んだ機器の番号（1から）の並び（``[{"device": 番号}]``）か、文字 ``cancel``（やめる）だけ（確かめは ``ai_asker``）。押すまで、接続の処理は呼ばれない。"""
+    return {
+        "kind": KIND_CONNECT_PICK,
+        "title": "接続する機器を選んでください",
+        "note": "複数の機器を頼まれたので、接続する機器を選んでください" if many else (
+            "候補が1台見つかりました。接続する機器か確認してください" if len(rows) == 1 else "候補が複数見つかりました。接続する機器を選んでください"),
+        "items": [{"name": row["name"], "folder": row["folder"], "host": row["host"]} for row in rows],
+        "preselected": [int(index) for index in preselected if isinstance(index, int) and 0 <= index < len(rows)],
+        "select_all_label": "すべて選ぶ",
+        "connect_label": "{n} 台に接続",
+        "cancel_label": "やめる",
+        "cancel_value": CONNECT_PICK_CANCEL,
+    }
+
+
+# ---- 機器の一覧の一括登録（REQ-97。ADR-0047）。承認とは別の種類の問い：答えは決まった文字か、決まった形の dict だけ（確かめは ``ai_asker``）。押すまで、何も送らない・何も書かない
+KIND_REGISTER_SEND: Final = "register_send"  # LLM へ送る文と送り先の確認（出すのは1つの頼みで1回）
+KIND_REGISTER_TABLE: Final = "register_table"  # 読んだ表の確認（登録する行のチェック・機種を選ぶ・直してもらう・やめる）
+KIND_UNDO_CONFIRM: Final = "undo_confirm"  # 登録を元に戻す確認
+REGISTER_SEND_VALUE: Final = "send"
+REGISTER_CANCEL_VALUE: Final = "cancel"
+UNDO_VALUE: Final = "undo"
+MAX_REVISE_CHARS: Final = 500  # 「直してもらう」の文の長さ（画面も同じ上限）
+
+
+def shown_lines(text: object) -> str:
+    """複数行の文を、切らずに（全文）画面に出す文字：改行は残し、1行ずつ、見えない文字を直す。人が確かめる「実際に送る文」に使う。"""
+    value = text if isinstance(text, str) else ("" if text is None else str(text))
+    return "\n".join(safe(line) for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+
+
+REGISTER_COLUMNS_ACTION: Final = "columns"  # 送る前の確認の答え：送る列の選び直し（`{"action": "columns", "excluded": [[シート, 列], ...]}`。確かめは ``ai_asker``）
+IMAGE_WARNING: Final = "画像には伏せ字が効きません。画像に写っているものはそのまま送ります"
+IMAGE_ROWS_NOTE: Final = "画像から読んだ行です。名前・ホストを画像と見比べてください"
+SEND_NOTE_TABLE: Final = "選んだ列は伏せずにそのまま送ります。送りたくない列は、チェックを外してください"
+SEND_NOTE_OTHER: Final = "一覧は伏せずにそのまま送ります。送りたくない列があれば、［やめる］を押し、その列を消して渡し直してください"
+IMAGE_MIMES: Final = {"image/png": "png", "image/jpeg": "jpeg"}
+
+
+def register_warning_text(words: Sequence[str], *, table: bool = False) -> str:
+    """送る文の中にパスワード・ユーザー名・鍵・コミュニティなどらしい語があるときの注意の1行（語が無ければ空）。送る文は変えない（注意を出すだけ）。
+    表のとき（REQ-102）は、列のチェックを外せば送らないので、そう案内する。"""
+    shown_words = "・".join(shown(word, 40) for word in words if word)
+    if not shown_words:
+        return ""
+    tail = "送りたくない列は、チェックを外してください" if table else "送りたくなければ、［やめる］を押し、その列を消して渡し直してください"
+    return f"パスワード・ユーザー名などらしい語があります（{shown_words}）。伏せずにそのまま送ります。{tail}"
+
+
+def register_column_item(*, column: int, header: str, example: str, selected: bool, warning_words: Sequence[str]) -> dict[str, Any]:
+    """送る前の確認の、列1つ（REQ-102）。注意の印（``warning``）は、パスワード・ユーザー名・鍵・コミュニティなどらしい列のとき、1行の説明つきで付く（外すかどうかは使う人が決める）。"""
+    words = "・".join(shown(word, 40) for word in warning_words if word)
+    return {"column": int(column), "header": shown(header, 80), "example": shown(example, 80), "selected": bool(selected),
+            "warning": f"パスワード・ユーザー名などらしい列です（{words}）。送りたくなければ、チェックを外してください" if words else ""}
+
+
+def image_data_url(mime: str, data: bytes) -> str:
+    """確認の画面に出す画像の data: の URL（PNG・JPEG だけ。ほかは空）。送る画像と同じバイト列。"""
+    kind = IMAGE_MIMES.get(mime)
+    if kind is None or not data:
+        return ""
+    return f"data:image/{kind};base64," + base64.b64encode(data).decode("ascii")
+
+
+def register_image_view(*, name: str, mime: str, data: bytes, width: int, height: int, sha256: str) -> dict[str, Any]:
+    """送る画像1枚の見せ方（REQ-102）。``data_url`` は、確認の画面で見せるバイト列そのもの（メタデータを除き縮めて作り直した後のもの）。"""
+    return {"name": shown(name, 255), "data_url": image_data_url(mime, data), "width": int(width), "height": int(height), "bytes": len(data),
+            "sha256": shown(sha256, 64), "warning": IMAGE_WARNING}
+
+
+def register_send_view(*, list_name: str, profile: str, model: str, destination: str, text: str, warning_words: Sequence[str],
+                       omitted_rows: int, binding: str, columns: Sequence[dict[str, Any]] | None = None, image: dict[str, Any] | None = None,
+                       reason: str = "") -> dict[str, Any]:
+    """LLM に送る文と送り先の確認のカード（REQ-101・102）。``text`` は、実際に送る一覧の部分の全文（**伏せ字なし。何も捨てない。** 人が確かめるものと送るものは同じで、
+    関所は、同じときだけ送る）。``warning_words`` があれば、注意の1行（``warning``）を出す（送る文は変えない）。
+    ［送る］のときだけ、見せた内容の照合値（``binding``）を答えに付ける。送るかどうかは使う人が決める（［やめる］で何も送らない）。
+    ``columns``（表のとき。シートごとの列の一覧）があれば、列のチェックを出す。チェックを変えると `{"action": "columns", "excluded": [[シート, 列], ...]}` を答えとして返し、
+    本体が文・注意・照合値を作り直したカードを出し直す（選び直したら、［送る］は出し直した後のカードでだけ押せる）。``image``（画像のとき）は送る画像1枚。
+    ``reason`` があるとき（送る列が1つも無いなど）は、送れない理由を出し、［送る］は押せない（``binding`` は空）。"""
+    table = columns is not None
+    return {
+        "kind": KIND_REGISTER_SEND,
+        "title": "機器の一覧を LLM に送ります",
+        "note": "確認するまで、一覧の中身は送りません。次の文だけを、伏せずにそのまま送ります（1回の頼みで、この確認は1回です）",
+        "list_name": shown(list_name, 255),
+        "profile": shown(profile, 200),
+        "model": shown(model, 200),
+        "destination": shown(destination, 300),
+        "text": shown_lines(text),
+        "warning": register_warning_text(warning_words, table=table),
+        "omitted_rows": int(omitted_rows),
+        "send_note": SEND_NOTE_TABLE if table else SEND_NOTE_OTHER,
+        "columns": [dict(sheet) for sheet in columns] if columns is not None else [],
+        "columns_title": "送る列（チェックを外した列は、見出しも値も送りません。登録の値にも使いません）",
+        "columns_action": REGISTER_COLUMNS_ACTION,
+        "image": dict(image) if image is not None else None,
+        "reason": shown(reason, 400),
+        "send_label": "送る",
+        "send_value": REGISTER_SEND_VALUE,
+        "cancel_label": "やめる",
+        "cancel_value": REGISTER_CANCEL_VALUE,
+        "binding": binding,
+    }
+
+
+REGISTER_TABLE_NOTE: Final = "チェックを付けた機器だけを登録します（［登録］を押すまで、何も書きません）"
+
+
+def _register_note(list_name: str) -> str:
+    """確かめの表の説明。貼り付けた一覧は名前を出さない（人が自分で貼ったので、「一覧「貼り付けた一覧」を読みました」は要らない。画面で試して見つけた）。添えたファイルは名前を出す。"""
+    if list_name == PASTED_NAME or list_name.strip() == "":
+        return REGISTER_TABLE_NOTE
+    return f"ファイル「{shown(list_name, 100)}」を読みました。{REGISTER_TABLE_NOTE}"
+
+
+def register_table_view(*, list_name: str, rows: Sequence[dict[str, Any]], new_folders: Sequence[str], not_imported: Sequence[dict[str, Any]],
+                        existing: Sequence[dict[str, Any]], missing_credentials: Sequence[dict[str, Any]], secret_columns: Sequence[str], omitted_rows: int,
+                        revisions_left: int, undo_note: str, note: str = "", image: dict[str, Any] | None = None, blank_rows: int = 0,
+                        folder_choices: Sequence[str] = (), blank_folder_rows: int = 0) -> dict[str, Any]:
+    """読んだ表の確認のカード。各行の文字は、呼ぶ側が ``shown`` を通した文字。画面は textContent だけで入れる（HTML にしない）。
+    答えは ``cancel`` か、`{"action": "register", "rows": [行の番号]}`・`{"action": "platform", "row": 行, "platform": "linux"|"cisco-ios"|""}`・
+    `{"action": "platform_all", "platform": "linux"|"cisco-ios"}`（機種が空の行に、まとめて入れる。REQ-103。``blank_rows`` が1以上のときだけ ``bulk_platform`` を出す）・
+    `{"action": "folder", "row": 行, "folder": "東京/本社"|""}`・`{"action": "folder_all", "folder": "東京/本社"}`（REQ-106：入れるフォルダが決まらない行に、
+    今あるフォルダ（``folder_choices``）か新しいフォルダの名前を入れる。``blank_folder_rows`` が1以上のときだけ ``bulk_folder`` を出す）・
+    `{"action": "revise", "text": 文}`（確かめは ``ai_asker``）。注意の印の付いた行（``flagged``）は、初めは選ばない。"""
+    view: dict[str, Any] = {
+        "kind": KIND_REGISTER_TABLE,
+        "title": "登録する機器を確認してください",
+        "note": note or _register_note(list_name),
+        "rows": list(rows),
+        "new_folders": list(new_folders),
+        "not_imported": list(not_imported),
+        "existing": list(existing),
+        "missing_credentials": list(missing_credentials),
+        "secret_columns": [shown(name, 100) for name in secret_columns],
+        "omitted_rows": int(omitted_rows),
+        "revisions_left": int(revisions_left),
+        "revise_placeholder": "例：大阪は別のフォルダにして／fw で始まる機器は除いて",
+        "revise_label": "直してもらう",
+        "register_label": "{n} 台を登録",
+        "cancel_label": "やめる",
+        "undo_note": undo_note,
+        "image": dict(image) if image is not None else None,  # 画像から読んだ行のとき（REQ-102）：表のそばに出す画像（送ったものと同じバイト列）
+        "image_note": IMAGE_ROWS_NOTE if image is not None else "",
+    }
+    if blank_rows > 1:  # REQ-103（1行だけのときは行の欄で選べば足りるので出さない。画面で試して見つけた：同じ選ぶ欄が上下に2つ出て分かりにくかった）：機種が空の行が1つ以上あるときだけ、「登録しない行」の上に、まとめて機種を入れる欄を出す
+        view["bulk_platform"] = {"count": int(blank_rows), "label": f"まとめて機種を指定（機種が空の {int(blank_rows)} 行）："}
+    view["folder_choices"] = list(folder_choices)  # REQ-106：選べる今のフォルダ（「東京/本社」の形）。新しいフォルダの名前は、画面で書いて選ぶ
+    view["new_folder_label"] = "（新しいフォルダの名前を書く）"
+    view["new_folder_placeholder"] = "例：東京/本社"
+    if blank_folder_rows > 1:  # REQ-106（1行だけのときは出さない）：フォルダが決まらない行が1つ以上あるときだけ、まとめてフォルダを入れる欄を出す
+        view["bulk_folder"] = {"count": int(blank_folder_rows), "label": f"まとめてフォルダを指定（フォルダが決まらない {int(blank_folder_rows)} 行）："}
+    return view
+
+
+def undo_confirm_view(*, devices: Sequence[str], folders: Sequence[str], keep: Sequence[str], lines: Sequence[str] = (), title: str = "") -> dict[str, Any]:
+    """登録を元に戻す確認のカード。戻す物（機器・フォルダ）と、残す物（理由つき）を見せる。［元に戻す］を押すまで、何も消さない。
+    REQ-98：直前の AI からの機器一覧の変更（編集・複製・移動・削除・フォルダの操作）を戻すときは、``lines``（戻す変更の行。例：「sw1 のホスト 192.0.2.21 → 192.0.2.11」）と
+    ``title``（「さっきの変更を元に戻します」）を渡す（``lines`` があるときは、戻す物の見出しも変わる）。今の欄はそのまま。"""
+    view = {
+        "kind": KIND_UNDO_CONFIRM,
+        "title": shown(title, 200) if title else "さっきの登録を元に戻します",
+        "note": "次の変更を戻します。それ以外の変更は戻しません" if lines else "次の物を、機器一覧から消します。それ以外の変更は戻しません",
+        "devices": [shown(name, 200) for name in devices],
+        "folders": [shown(path, 300) for path in folders],
+        "keep": [shown(text, 400) for text in keep],
+        "note_session": "元に戻せるのは、この1回だけです。アプリを終えると戻せなくなります",
+        "undo_label": "元に戻す",
+        "undo_value": UNDO_VALUE,
+        "cancel_label": "やめる",
+        "cancel_value": REGISTER_CANCEL_VALUE,
+    }
+    if lines:
+        view["lines"] = [shown(text, 400) for text in lines]
+    return view
+
+
+# ---- 機器一覧の編集の確かめの表（REQ-98）。承認とは別の種類の問い：答えは決まった文字か、決まった形の dict だけ（確かめは ``ai_asker``）。押すまで、devices.json に何も書かない
+KIND_EDIT_TABLE: Final = "edit_table"
+EDIT_CANCEL_VALUE: Final = "cancel"
+
+
+def edit_table_view(*, op: str, title: str, note: str, rows: Sequence[dict[str, Any]], exclusive: bool, dests: Sequence[str], dest_label: str, dest_chosen: int | None,
+                    problem: str, run_label: str, confirm_note: str, undo_note: str, whole_delete: bool, notes: Sequence[str] = ()) -> dict[str, Any]:
+    """機器一覧の編集の確かめの表のカード。各行（``rows``）は、題・変わる欄（見出し・今の値・新しい値）・中身の行・印・理由・チェックの状態を持ち、文字は呼ぶ側が ``shown`` を通した文字。
+    画面は textContent だけで入れる（HTML にしない）。答えは ``cancel`` か、`{"action": "select"|"run", "rows": [行の番号（0から）], "dest": 番号か null}`
+    （``select`` は、チェック・移す先を選び直した知らせ。本体が表を作り直して出し直す。確かめは ``ai_asker``）。``run_label`` の ``{n}`` は、選んだ行の数に画面が直す。
+    ``exclusive`` なら行は1つだけ選べる（フォルダの候補）。``whole_delete`` は、中身のあるフォルダを中身ごと消す表（「中身ごと消えます」を目立たせる）。"""
+    return {
+        "kind": KIND_EDIT_TABLE,
+        "op": op,
+        "title": shown(title, 200),
+        "note": shown(note, 400),
+        "rows": list(rows),
+        "exclusive": bool(exclusive),
+        "dests": [shown(text, 300) for text in dests],
+        "dest_label": shown(dest_label, 100),
+        "dest_chosen": dest_chosen if isinstance(dest_chosen, int) and 0 <= dest_chosen < len(dests) else None,
+        "problem": shown(problem, 400),
+        "run_label": shown(run_label, 200),
+        "cancel_label": "やめる",
+        "cancel_value": EDIT_CANCEL_VALUE,
+        "confirm_note": shown(confirm_note, 400),
+        "undo_note": shown(undo_note, 400),
+        "whole_delete": bool(whole_delete),
+        "notes": [shown(text, 400) for text in notes],
+    }
+
+
+def edit_row_item(*, index: int, title: str, lines: Sequence[tuple[str, str, str]], details: Sequence[str], note: str, error: str, mark: str, checked: bool) -> dict[str, Any]:
+    """確かめの表の行1つ（文字は ``shown`` を通す）。error があれば選べない（``selectable`` が偽）。mark は、LLM の許可・承認の決まりが変わる行の印。"""
+    return {
+        "index": int(index),
+        "title": shown(title, 300),
+        "lines": [{"label": shown(label, 60), "before": shown(before, 300), "after": shown(after, 300)} for label, before, after in lines],
+        "details": [shown(text, 400) for text in details],
+        "note": shown(note, 200),
+        "error": shown(error, 600),
+        "mark": shown(mark, 200),
+        "checked": bool(checked) and not error,
+        "selectable": not error,
+    }
+
+
+def ai_question_view(question: AiQuestionSet, *, app: bool = False) -> dict[str, Any]:
     """AI の質問のカード（REQ-73。ADR-0038）。問いと選択肢は LLM が作った文なので、見えない文字を直し、上限（問い200・選択肢100）で切る。
     画面は textContent だけで入れる（HTML にしない）。「その他（自由に書く）」と「（おすすめ）」の文はここで渡す（AI の答えには入れない）。
     選んだ状態の既定は作らない（おすすめも、選ばれていない状態で出す）。答えは、問いごとの `{"choice": 番号}` か `{"other": 文}` の並び（``ai_answer``）。"""
-    return {
+    view: dict[str, Any] = {
         "kind": KIND_AI_QUESTION,
         "title": "AI からの質問",
         "phase": question.phase,
@@ -402,6 +643,9 @@ def ai_question_view(question: AiQuestionSet) -> dict[str, Any]:
         "other_label": OTHER_LABEL,
         "recommended_mark": RECOMMENDED_MARK,
     }
+    if app:  # アプリの操作についての質問（REQ-96。画面が「調べる前の質問」の文を出さない）。調査の質問の形は今のまま（この欄は足さない）
+        view["app"] = True
+    return view
 
 
 # ---------------------------------------------------------------- 進み具合の知らせ
@@ -741,8 +985,12 @@ def unfinished_view(task: UnfinishedTask) -> dict[str, Any]:
 __all__ = [
     "KIND_APPROVAL",
     "KIND_CONTINUE",
+    "KIND_EDIT_TABLE",
     "KIND_HANDOVER",
     "KIND_LIMIT",
+    "KIND_REGISTER_SEND",
+    "KIND_REGISTER_TABLE",
+    "KIND_UNDO_CONFIRM",
     "KIND_SEND_UNKNOWN",
     "KIND_STALL",
     "KIND_TARGET",
@@ -750,17 +998,25 @@ __all__ = [
     "continue_view",
     "cost_text",
     "cut",
+    "edit_row_item",
+    "edit_table_view",
     "handover_view",
     "limit_guidance",
     "limit_view",
     "long_stall_view",
     "outcome_view",
     "progress_view",
+    "image_data_url",
+    "register_column_item",
+    "register_image_view",
+    "register_send_view",
+    "register_table_view",
     "report_text",
     "send_unknown_view",
     "shown",
     "state_view",
     "step_view",
     "target_mismatch_view",
+    "undo_confirm_view",
     "unfinished_view",
 ]

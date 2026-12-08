@@ -37,9 +37,15 @@ def test_zero_width_and_direction_characters_are_escaped_even_in_the_users_own_t
 def test_other_spaces_and_control_characters_are_escaped_as_before():
     assert ai_view.shown_own("a\u00a0b") == "a" + BACKSLASH + "xa0b"  # NBSP
     assert ai_view.shown_own("a\u2003b") == "a" + BACKSLASH + "u2003b"  # EM SPACE
-    assert ai_view.shown_own("a\nb") == ai_view.shown("a\nb")
     assert ai_view.shown_own("a\x1bb") == ai_view.shown("a\x1bb")
-    assert ai_view.shown_own("a\tb") == ai_view.shown("a\tb")
+    assert ai_view.shown_own("a\rb") == ai_view.shown("a\rb")  # CR だけ（CRLF でない）は今までどおり
+
+
+def test_newlines_and_tabs_in_the_users_own_text_are_kept_as_they_are():
+    """2026-12-08：一覧と見なされなかった複数行の頼みの吹き出しが \\x0a でつながって見えていた。REQ-105 の画面（ownText）と同じく、改行・タブは残す。"""
+    assert ai_view.shown_own("a\nb\tc") == "a\nb\tc"
+    assert ai_view.shown_own("a\r\nb") == "a\nb"
+    assert ai_view.shown_own("a\n\u200bb") == "a\n" + BACKSLASH + "u200bb"
 
 
 def test_a_typed_backslash_u3000_does_not_turn_into_a_real_full_width_space():

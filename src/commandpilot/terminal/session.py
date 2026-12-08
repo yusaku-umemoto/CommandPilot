@@ -450,6 +450,10 @@ class TerminalSession:
         """接続した後の窓の大きさの変更を機器へ知らせるか。"""
         return self._notify_resize
 
+    def set_notify_resize(self, enabled: bool) -> None:
+        """接続した後の窓の大きさの変更を機器へ知らせるかを切り替える（次の大きさの変更から。設定の画面で全体の設定を保存したとき）。"""
+        self._notify_resize = bool(enabled)
+
     @property
     def enter(self) -> str:
         return self._sendport.enter

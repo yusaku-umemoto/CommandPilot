@@ -20,7 +20,7 @@ def test_the_sent_ask_is_cleared_and_an_empty_ask_cannot_be_sent():
     ("line", "broken"),
     [
         ("if (ai.draft.startsWith(sent)) ai.draft", "if (false) ai.draft"),
-        ("$('ai-start').disabled = ai.draft.trim() === '' ||", "$('ai-start').disabled ="),
+        ("      : ai.draft.trim() === '' || ai.busy", "      : ai.busy"),
     ],
 )
 def test_breaking_a_rule_is_noticed(tmp_path: Path, line: str, broken: str):

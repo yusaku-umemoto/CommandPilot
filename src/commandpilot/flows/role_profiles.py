@@ -43,9 +43,12 @@ PART_LABELS: Final = {
     "next_step": "次のコマンドの選定",
     "report": "レポート作成",
     "log_name_rule": "ログファイル名の作成",
+    "app_action": "アプリの操作の判定",
+    "device_list": "機器一覧の読み方",
+    "usage_answer": "使い方の質問への答え",
 }
 # 機器に関係しない処理だけで使うパーツ（役割の設定を当てない。画面の「詳細設定（パーツごと）」にも出さない）
-NON_DEVICE_PARTS: Final = frozenset({"log_name_rule"})
+NON_DEVICE_PARTS: Final = frozenset({"log_name_rule", "app_action", "device_list", "usage_answer"})  # device_list（REQ-97。機器の一覧の読み方）・usage_answer（REQ-99。使い方の質問への答え）も同じ。app_action（REQ-96）は、AI の欄で選んだプロファイル（接続中のタブはフォルダが許可したもの）に送る
 
 EVENT_SUBSTITUTED: Final = "profile_substituted"  # 作業記録の出来事の名前
 

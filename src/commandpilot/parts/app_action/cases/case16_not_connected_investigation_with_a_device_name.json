@@ -1,0 +1,66 @@
+{
+  "input": {
+    "request": "core-sw01 のログの残り容量を調べて",
+    "connected": false,
+    "current_tab": null,
+    "tabs": [],
+    "devices": [
+      {
+        "number": 1,
+        "name": "core-sw01",
+        "folder": "東京/本社",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.11"
+      },
+      {
+        "number": 2,
+        "name": "core-sw02",
+        "folder": "東京/本社",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.12"
+      },
+      {
+        "number": 3,
+        "name": "ap-tokyo-01",
+        "folder": "東京/支社",
+        "platform": "Linux",
+        "host": "192.0.2.21"
+      },
+      {
+        "number": 4,
+        "name": "fw-osaka-01",
+        "folder": "大阪",
+        "platform": "Linux",
+        "host": "198.51.100.31"
+      }
+    ],
+    "devices_omitted": 0
+  },
+  "fake_response": {
+    "kind": "actions",
+    "actions": [
+      {
+        "op": "connect",
+        "values": [
+          {
+            "key": "devices",
+            "value": "1"
+          },
+          {
+            "key": "count",
+            "value": "one"
+          }
+        ]
+      }
+    ],
+    "questions": [],
+    "investigate_text": "ログの残り容量を調べてください",
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "connect",
+      "ログの残り容量を調べてください"
+    ]
+  }
+}

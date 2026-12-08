@@ -46,7 +46,9 @@ def test_the_answer_is_still_sent_from_exactly_one_place_and_the_card_uses_it():
     assert SOURCE.count("api().ai_answer(") == 1
     assert "answerAi(tab, a, aiQuestionAnswerValue(a))" in card_source()
     # 承認の照合値は承認のときだけ付く（AI の質問の答えには付けない）
-    assert "ask.kind === 'approval' ? ask.binding_hash : null" in SOURCE
+    # （REQ-97：照合値は aiAnswerBinding が決める。承認は binding_hash、LLM に送る内容の確認は［送る］だけ binding、AI の質問を含むほかの問いには付けない）
+    binding = SOURCE[SOURCE.index("const aiAnswerBinding = (ask, value) =>"): SOURCE.index("const answerAi = async")]
+    assert "if (ask.kind === 'approval') return ask.binding_hash;" in binding and "ai_question" not in binding and "return null;" in binding
 
 
 def test_the_card_never_touches_the_always_approve_or_the_binding_hash():

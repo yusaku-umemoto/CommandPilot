@@ -28,7 +28,13 @@ class StageInfo:
         return self.index == self.count
 
     def label(self) -> str:
+        if self.count == 1:  # 踏み台なし：「1/1段目」は要らない（決定者が画面で見つけた 2026-12-08）
+            return self.target if self.device in ("", self.target) else f"{self.device}（{self.target}）"
         return f"{self.index}/{self.count}段目（{self.device}・{self.target}）"
+
+    def prefixed(self, message: str) -> str:
+        """段の付いた文。踏み台なしは、どの機器かを画面が別に出している（「接続先：…」）ので、段を付けない。"""
+        return message if self.count == 1 else f"{self.label()}：{message}"
 
 
 class UnknownHostKey(HostKeyMismatch):
@@ -83,7 +89,7 @@ class StageLoginFailed(LoginFailed):
 
     def __init__(self, stage: StageInfo, message: str, *, kind: str = "auth") -> None:
         self.stage = stage
-        super().__init__(f"{stage.label()}：{message}", kind=kind)
+        super().__init__(stage.prefixed(message), kind=kind)
 
 
 class StageUnreachable(Unreachable):
@@ -96,4 +102,4 @@ class StageUnreachable(Unreachable):
     def __init__(self, stage: StageInfo, reason: str, message: str = "", *, offered_kex=(), reach: Reach | None = None) -> None:
         self.stage = stage
         self.reach = reach if reach is not None else classify_reach(Unreachable(reason, message))
-        super().__init__(reason, f"{stage.label()}：{message or reason}", offered_kex=offered_kex)
+        super().__init__(reason, stage.prefixed(message or reason), offered_kex=offered_kex)

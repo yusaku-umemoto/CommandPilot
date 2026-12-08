@@ -56,7 +56,7 @@ def function_body(source: str, header: str) -> str:
 
 
 def test_there_are_71_public_names_and_the_javascript_calls_each_new_one():
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
     source = js()
     for name in AI_NAMES:
         assert name in PUBLIC_NAMES
@@ -114,7 +114,14 @@ def test_an_answer_is_sent_only_for_a_trusted_click_with_the_question_id_and_the
     body = function_body(js(), "const renderAiAsk = tab =>")
     assert "event.isTrusted !== true" in body and body.index("event.isTrusted !== true") < body.index("answerAi(tab, a, choice.value)")
     answer = function_body(js(), "const answerAi = async")
-    assert "api().ai_answer(tab.gen, ask.id, value, ask.kind === 'approval' ? ask.binding_hash : null)" in answer
+    # REQ-96：答えの宛先は、問いの知らせに付いてきた番号（接続しているタブでは tab.gen と同じ。接続していないタブでは欄の番号）
+    assert "const askGen = typeof ask.gen === 'number' ? ask.gen : tab.gen;" in answer
+    # REQ-97：照合値は aiAnswerBinding が決める（承認は binding_hash。LLM に送る内容の確認は［送る］のときだけ binding。ほかは付けない）
+    assert "api().ai_answer(askGen, ask.id, value, aiAnswerBinding(ask, value))" in answer
+    binding = function_body(js(), "const aiAnswerBinding = (ask, value) =>")
+    assert "if (ask.kind === 'approval') return ask.binding_hash;" in binding
+    assert "if (ask.kind === 'register_send' && value === ask.send_value && typeof ask.binding === 'string') return ask.binding;" in binding
+    assert binding.count("return ") == 3 and "return null;" in binding  # 照合値を返すのは、承認と［送る］だけ。そのほかは null
     assert "ask.stale" in answer and "'changed'" in answer  # 中身が変わったら、その画面は使えなくして、出し直しを待つ
     # keydown・keypress では答えない（承認の口は click だけ）
     assert not re.search(r"addEventListener\('key(down|press|up)'", body) and not re.search(r"addEventListener\('key(down|press|up)'", answer)

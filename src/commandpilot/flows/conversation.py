@@ -31,7 +31,10 @@ MAX_FACTS: Final = 40  # 引き継ぐ事実の数の上限（Claude の判断）
 MAX_FACT_CHARS: Final = 4_000  # 引き継ぐ事実の文字数の上限（調査メモの上限 8,000 文字の半分）
 LIST_LIMIT: Final = 10  # 前の会話の一覧に出す数
 TITLE_CHARS: Final = 60
-SUMMARY_CHARS: Final = 160  # 答えの1行目（結論の初めの2文）の長さ
+SUMMARY_CHARS: Final = 160  # 前の依頼の要約（結論の初めの2文）の長さ
+ANSWER_CONCLUSION_CHARS: Final = 1200  # 答えの結論（全文）の長さの上限
+ANSWER_ITEM_CHARS: Final = 300  # 答えの「わかったこと」などの1項目の長さの上限
+ANSWER_ITEMS: Final = 8  # 答えに出す「わかったこと」などの項目の数の上限（残りは［詳しいレポート］）
 
 EVENT_REQUEST: Final = "request_received"
 EVENT_FINISHED: Final = "task_finished"
@@ -63,7 +66,7 @@ END_TEXTS: Final = {
 NO_REASON_TEXT: Final = "理由の記録はありません"
 
 _TAG = re.compile(r"^\[([^\]]+)\]\s")
-_SENTENCE_END = re.compile(r"(?<=[。.!?！？])\s*")
+_SENTENCE_END = re.compile(r"(?:(?<=[。!?！？])|(?<=\.)(?=\s|$))\s*")  # 「.」は後ろが空白か終わりのときだけ文の終わり（「192.0.2.1」「8.8.8.8」の途中で切らない。決定者が画面で見つけた）
 
 
 def new_conversation_id() -> str:
@@ -333,21 +336,40 @@ def _first_sentences(text: str, count: int = 2, limit: int = SUMMARY_CHARS) -> s
     return head if len(head) <= limit else head[: limit - 1] + "…"
 
 
+def _whole(text: str, limit: int) -> str:
+    """文を全部（空白・改行を1つの空白にまとめる）。長すぎるときだけ切る。"""
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
 def answer_lines(
     report: Any | None, *, end_kind: str, end_text: str, reason: str = "", commands: int = 0, devices: tuple[str, ...] = (), facts: int = 0,
 ) -> list[str]:
-    """答えの数行（Claude の判断。3行まで。コードが報告から作る。LLM は呼ばない）。
+    """答えの行（コードが報告から作る。LLM は呼ばない）。
 
-    報告がある：1行目＝結論の初めの2文（160文字まで）・2行目＝調べたこと（コマンドの数・機器・事実の数）・3行目＝完了の条件の数（止めたときは止めた理由を添える）。
+    報告がある：結論の全文・わかったこと（根拠の事実）・まだ分からないこと・次にできること（それぞれ8項目まで）・調べたこと（コマンドの数・機器・事実の数）・
+    完了の条件の数（止めたときは止めた理由を添える）。決定者 2026-12-08 に、3行までから広げた（短すぎて分からない）。
     報告が無い終わり方（失敗・中断）：終わり方の文と理由の2行。
     """
     if report is None:
         return [end_text, reason or NO_REASON_TEXT]
     where = f"（{'・'.join(devices)}）" if devices else ""
-    lines = [
-        _first_sentences(report.conclusion) or end_text,
-        f"調べたこと：コマンド {commands} 個{where}・事実 {facts} 件",
-    ]
+    # 決定者 2026-12-08：答えが短すぎる。結論は全文、わかったこと（根拠）・まだ分からないこと・次にできることも、チャットに出す（普通のチャットの AI くらいの量）
+    lines = [_whole(report.conclusion, ANSWER_CONCLUSION_CHARS) or end_text]
+    found = [_whole(getattr(item, "statement", ""), ANSWER_ITEM_CHARS) for item in getattr(report, "evidence", ())]
+    found = [text for text in found if text]
+    if found:
+        lines.append("わかったこと：")
+        lines += [f"・{text}" for text in found[:ANSWER_ITEMS]]
+        if len(found) > ANSWER_ITEMS:
+            lines.append(f"・ほか {len(found) - ANSWER_ITEMS} 件（［詳しいレポート］）")
+    for title, items in (("まだ分からないこと：", getattr(report, "unknowns", ())), ("次にできること：", getattr(report, "next_steps", ()))):
+        texts = [_whole(text, ANSWER_ITEM_CHARS) for text in items]
+        texts = [text for text in texts if text]
+        if texts:
+            lines.append(title)
+            lines += [f"・{text}" for text in texts[:ANSWER_ITEMS]]
+    lines.append(f"調べたこと：コマンド {commands} 個{where}・事実 {facts} 件")
     criteria = f"完了条件：{achievement(report)['text'] or 'なし'}"
     if end_kind != "completed":
         stopped = reason or end_text

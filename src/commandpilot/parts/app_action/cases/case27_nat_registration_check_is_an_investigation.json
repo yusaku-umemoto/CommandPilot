@@ -1,0 +1,36 @@
+{
+  "input": {
+    "request": "NAT の登録を確認して",
+    "connected": true,
+    "current_tab": 1,
+    "tabs": [
+      {
+        "number": 1,
+        "device": "core-sw01",
+        "log_state": "recording"
+      }
+    ],
+    "devices": [
+      {
+        "number": 1,
+        "name": "core-sw01",
+        "folder": "東京/本社",
+        "platform": "Cisco IOS",
+        "host": "192.0.2.11"
+      }
+    ],
+    "devices_omitted": 0
+  },
+  "fake_response": {
+    "kind": "investigate",
+    "actions": [],
+    "questions": [],
+    "investigate_text": "",
+    "reason": ""
+  },
+  "expect": {
+    "all": [
+      "investigate"
+    ]
+  }
+}

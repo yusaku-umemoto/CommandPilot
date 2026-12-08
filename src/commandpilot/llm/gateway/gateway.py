@@ -59,6 +59,7 @@ from commandpilot.llm.gateway.prompt import GATEWAY_TEXT_VERSION, Block, neutral
 from commandpilot.llm.gateway.request import (
     Answered,
     AttachmentMark,
+    ConfirmedDeviceList,
     DataBlock,
     Failed,
     GatewayRequest,
@@ -120,6 +121,8 @@ class _Prepared:
     fingerprint: dict[str, Any]
     # 資料の区切りの印（blocks と同じ並び。資料でない区切りは None）。原文の資料の中身には伏せ字をかけていない（REQ-72）
     marks: tuple[AttachmentMark | None, ...] = ()
+    # REQ-101：一括登録の一覧（確認で見せた文）を伏せずに送る1回。真のとき、資料の区切りの中身は、長さの確認で切らない（切ると、見せた文と送る文が違ってしまう。切るなら送らない）
+    exact: bool = False
 
 
 @dataclass
@@ -311,6 +314,44 @@ class Gateway:
         permission: PermissionSource,
         task: TaskLog,
     ) -> GatewayResult:
+        return self._ask(request, profile_id=profile_id, permission=permission, task=task, exact=False)
+
+    def ask_device_list_unmasked(
+        self,
+        request: GatewayRequest,
+        *,
+        confirmed: ConfirmedDeviceList,
+        profile_id: str,
+        permission: PermissionSource,
+        task: TaskLog,
+    ) -> GatewayResult:
+        """**一括登録（部品 device_list）が、機器の一覧を伏せずに送る1回だけの口**（REQ-101。ADR-0046 決定3・4 の変更。決定者 2026-12-06）。
+
+        一覧の形はさまざまで、パスワード・ユーザー名を見つけきれないので、見つけて消す・伏せる作りをやめ、人が確認の画面で全文を見て、送るかを決める。
+        そのため、次を**全部**確かめて、外れたら送らない（``device_list_not_confirmed``）：
+        - 部品の名前が ``device_list`` であること
+        - 資料の印の付いた区切りがちょうど1つあり、その中身が ``confirmed.text``（確認の画面で見せた文）と同じで、区切りの印の無害化をかけても変わらないこと
+        - 画像（REQ-102）：``confirmed.image_sha256`` があれば、依頼の画像がちょうど1枚で、その SHA-256 が3か所（確認した値・画像が持つ値・バイト列から計算し直した値）で同じこと。
+          無ければ、依頼に画像が1枚も無いこと
+        送るときは、その1つの区切りの中身にだけ、伏せ字（既知の秘密 ``KNOWN_SECRET_MARK`` の段も）と最後の漏れの確かめをかけない。依頼の文・フォルダの一覧・直してほしいこと・
+        利用者の答え・指示文・区切りの名前は、今までどおり伏せる。一覧の区切りは、長さの確認で切らない（切るなら ``too_long`` で送らない）。
+        作業記録には、一覧の名前・文字数・SHA-256 だけを書く（中身は書かない）。LLM の答えの記録は、今までどおり伏せ字をかけた写し。
+        許可・プロファイル・接続・上限・回数・型の直し・記録の流れは ``ask`` と同じ（同じ処理を通る）。ほかの入口は、この口を呼ばない。
+        """
+        exact_request = _confirmed_request(request, confirmed)
+        if exact_request is None:
+            return NotSent(reasons.DEVICE_LIST_NOT_CONFIRMED)
+        return self._ask(exact_request, profile_id=profile_id, permission=permission, task=task, exact=True)
+
+    def _ask(
+        self,
+        request: GatewayRequest,
+        *,
+        profile_id: str,
+        permission: PermissionSource,
+        task: TaskLog,
+        exact: bool,
+    ) -> GatewayResult:
         # 1. 送ってよいかの確認
         refusal = check_permission(permission, profile_id, self._folder_permission)
         if refusal is not None:
@@ -336,6 +377,8 @@ class Gateway:
 
         # 2・3. 伏せ字と区切り
         prepared = self._prepare(request, conn)
+        if exact:
+            prepared = replace(prepared, exact=True)
         tally = _Tally()
 
         first = self._round(request, conn, prepared, task, tally, repair=None)
@@ -638,6 +681,8 @@ class Gateway:
         if isinstance(composed, str):
             return NotSent(composed, profile=conn.info)
         text, shape, fitted = composed.text, composed.shape, composed.fitted
+        if prepared.exact and any(prepared.marks[cut.index] is not None for cut in fitted.cuts if cut.index < len(prepared.marks)):
+            return NotSent(reasons.TOO_LONG, profile=conn.info)  # REQ-101：一覧の区切りを切ると、確認で見せた文と送る文が違う。切らずに送らない
 
         # 5. 呼び出しの数え上げ（作業ごと → PC 全体・月の上限額）と、7. 記録（部品を呼んだ）。
         # 作業ごとの回数を読んでから「部品を呼んだ」を追記するまでを、その作業の記録のロックの中で一体にする
@@ -867,6 +912,32 @@ def mask_response(text: str, secrets: tuple[str, ...]) -> str:
     if rewritten == text:
         return whole
     return mask_text(rewritten, secrets).text
+
+
+def _confirmed_request(request: GatewayRequest, confirmed: ConfirmedDeviceList) -> GatewayRequest | None:
+    """一括登録の一覧を、伏せずに送ってよい形か確かめ、一覧の区切りの印を「原文」にした依頼を返す（外れたら None）。
+    部品の名前が device_list・資料の印の付いた区切りがちょうど1つ・その中身が確認した文と同じ（区切りの印の無害化で変わらない）・整形の文を持たないこと。"""
+    if request.part_name != "device_list":
+        return None
+    marked = [index for index, block in enumerate(request.data) if block.attachment is not None]
+    if len(marked) != 1:
+        return None
+    index = marked[0]
+    block = request.data[index]
+    assert block.attachment is not None
+    if block.pieces is not None or block.content != confirmed.text or neutralize(confirmed.text) != confirmed.text:
+        return None
+    if confirmed.image_sha256:  # REQ-102：確認で見せた画像と同じ1枚だけ（印・画像が持つ値・バイト列から計算し直した値が、すべて同じ）
+        if len(request.images) != 1:
+            return None
+        image = request.images[0]
+        if not (image.sha256 == confirmed.image_sha256 == hashlib.sha256(image.data).hexdigest()):
+            return None
+    elif request.images:  # 画像を確認していないのに、画像が付いている
+        return None
+    data = list(request.data)
+    data[index] = replace(block, attachment=replace(block.attachment, raw=True))
+    return replace(request, data=tuple(data))
 
 
 def _prepare_request(request: GatewayRequest, secrets: tuple[str, ...], *, typed_api: bool) -> _Prepared:

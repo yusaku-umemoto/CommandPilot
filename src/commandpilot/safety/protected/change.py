@@ -127,6 +127,8 @@ class ChangePlan:
     edit: editing.EditChange | None = field(default=None, compare=False)
     # REQ-30：フォルダを別のフォルダの中へ移す（移すフォルダ自身の、前のパスと後のパス。中が空でも必ず確認が要る）と、中の機器の数
     folder_moves: tuple[tuple[str, str, int], ...] = ()
+    # REQ-98：AI から頼まれた、中身ごとのフォルダの削除・その戻しで、フォルダの保護された設定が消える・戻る（画面・CLI の直しは作らない。あれば確認の窓が要る）
+    folder_settings: tuple[editing.FolderSettingsChange, ...] = ()
     # REQ-32：設定の取り込み。保護された設定が1つでも変わる（上がるだけでも）ときは、必ず確認を通す
     import_confirm: bool = False
     # REQ-72：llm-usage.toml へ書く「PC 内の LLM」の印（プロファイルの id と値。ファイルの値が変わるものだけ）と、計画のときのファイルの印
@@ -143,7 +145,7 @@ class ChangePlan:
         """確認の窓が要るか：効く値が下がる、機器のフォルダを移す（安全側に変わる移動も。依頼書「移す前に見せて確かめる」）、
         フォルダを移す（効く設定が変わらないときも。決定者の回答 2026-11-16）、前に無かった聞く形を足す、
         設定の取り込みで保護された設定が変わる（REQ-32）。"""
-        return bool(self.lowerings or self.moves or self.prompt_adds or self.folder_moves or self.import_confirm)
+        return bool(self.lowerings or self.moves or self.prompt_adds or self.folder_moves or self.import_confirm or self.folder_settings)
 
 
 @dataclass(frozen=True)
@@ -540,13 +542,14 @@ def _lowerings(pre: Effective, post: Effective, device_map: Mapping[str, str] | 
 
 # ---- 機器一覧の画面の直し（REQ-28）----
 def plan_devices_edit(paths: ProtectedPaths, operate: Callable[[DeviceList], editing.EditResult],
-                      source: str = placement.SOURCE_SCREEN) -> ChangePlan:
+                      source: str = placement.SOURCE_SCREEN, requested_by: str | None = None) -> ChangePlan:
     """機器一覧を直す計画を作る（何も書かない）。流れは ``plan_change`` と同じ：今のファイルの印を取り、``operate``
     （settings/devices/editing.py の足す・直す・消す・複製・フォルダの操作）を今の機器一覧に当て、監査ログに書く記録を作り、
     保存した値に記録を重ねた「後」の効く値を計算する。誤りは ``ChangeError``（``errors`` に欄ごとの理由）。
 
     確認が要るのは、機器のフォルダを移すとき・前に無かった聞く形を足すとき・ほかの操作でも効く値が下がるとき。
-    記録が要る操作は、監査ログに書けない（場所が無い・鎖が切れている・読めない）ときは断る。"""
+    記録が要る操作は、監査ログに書けない（場所が無い・鎖が切れている・読めない）ときは断る。
+    ``requested_by``（REQ-97）は、AI から頼まれた登録・戻しの印（``ai``）。置き場所の記録・保護された設定の変更の記録に、省ける欄として入る。"""
     if paths.config_file is None or paths.devices_file is None:
         raise ChangeError("invalid_input", "設定ファイルの場所が決まっていません")
     pre = _load(paths)
@@ -555,7 +558,7 @@ def plan_devices_edit(paths: ProtectedPaths, operate: Callable[[DeviceList], edi
         result = operate(pre.devices)
     except editing.EditError as exc:
         raise ChangeError(exc.code, exc.message, exc.errors, **exc.extra) from None
-    records = placement.build_records(pre, result.change, result.devices, source)
+    records = placement.build_records(pre, result.change, result.devices, source, requested_by)
     if records:
         if paths.audit_file is None:
             raise ChangeError("audit_unavailable", "監査ログの場所が決まっていないので変えていません")
@@ -594,6 +597,7 @@ def plan_devices_edit(paths: ProtectedPaths, operate: Callable[[DeviceList], edi
         edit=change,
         folder_moves=folder_moves,
         folder_prompt_changes=folder_prompt_changes,
+        folder_settings=change.folder_settings,
     )
 
 

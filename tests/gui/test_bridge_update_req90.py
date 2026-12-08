@@ -170,7 +170,7 @@ def wait_event(env: Env, kind: str) -> dict:
 def test_the_four_doors_are_public_and_take_nothing_from_the_screen_but_the_answer(rig):
     for name in ("update_start", "update_cancel", "update_answer", "update_launch_notice"):
         assert name in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
     api = rig().api
     for name in ("update_start", "update_cancel", "update_launch_notice"):
         with pytest.raises(TypeError):

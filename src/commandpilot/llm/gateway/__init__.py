@@ -14,6 +14,7 @@ from commandpilot.llm.gateway.prompt import GATEWAY_TEXT_VERSION
 from commandpilot.llm.gateway.request import (
     Answered,
     AttachmentMark,
+    ConfirmedDeviceList,
     DataBlock,
     Failed,
     GatewayRequest,
@@ -44,6 +45,7 @@ __all__ = [
     "TAIL_CHARS",
     "Answered",
     "AttachmentMark",
+    "ConfirmedDeviceList",
     "ConnectionOutcome",
     "DataBlock",
     "FieldError",

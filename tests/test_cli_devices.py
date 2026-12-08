@@ -268,11 +268,11 @@ def _devices_parsers() -> dict[str, argparse.ArgumentParser]:
 
 
 def test_devices_has_the_documented_commands():
-    """REQ-34：list・import に、機器一覧の編集（add・edit・remove・copy・move・folder …・folder-settings・login-prompts）を足した。
+    """REQ-34：list・import（REQ-95 で template も）に、機器一覧の編集（add・edit・remove・copy・move・folder …・folder-settings・login-prompts）を足した。
     編集のコマンドの TTY の確かめは tests/test_cli_devices_edit.py、安全の名前を持つ引数の縛りは tests/test_protected_rules.py。"""
     parsers = _devices_parsers()
     assert set(parsers) == {"devices", "devices list", "devices import", "devices add", "devices edit", "devices remove", "devices copy",
-                            "devices move", "devices folder", "devices folder-settings", "devices login-prompts"}
+                            "devices move", "devices folder", "devices folder-settings", "devices login-prompts", "devices template"}  # REQ-95：template を足した
 
 
 def test_devices_options_are_only_the_documented_ones():

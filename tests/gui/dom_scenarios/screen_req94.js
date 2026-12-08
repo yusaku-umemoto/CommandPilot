@@ -271,9 +271,9 @@ module.exports = async h => {
   // ---- W2：未接続で会話が無ければ［新しい会話］は押せない。案内は1行
   h.fire('ai-toggle', 'click');
   await h.settle();
-  a.equal(h.el('ai-unavailable').textContent, '機器に接続すると AI を使えます');
+  a.equal(h.el('ai-unavailable').hidden, true);   // 接続していないタブも AI の欄を使える（REQ-96）
   a.equal(h.el('ai-new-conversation').disabled, true);
-  a.equal(h.el('ai-ask').getAttribute('placeholder'), '調べたいことを入力');
+  a.equal(h.el('ai-ask').getAttribute('placeholder'), '「コアスイッチに接続して」のように頼めます。機器の調査は、接続してから頼めます');
   // W5：登録コマンドが無ければ［送信内容を確認］は押せず、理由が出る
   h.fire('commands-open', 'click');
   await h.settle();

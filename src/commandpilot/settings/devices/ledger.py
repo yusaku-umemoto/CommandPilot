@@ -63,8 +63,25 @@ REASON_CONSOLE: Final = "console"
 REASON_JUMP_HOST: Final = "jump_host"
 REASON_UNKNOWN_PLATFORM: Final = "unknown_platform"
 
-_SECRET_TOKENS: Final = frozenset({"password", "passwd", "pass", "pwd", "secret", "key", "token", "community", "psk"})
-_SECRET_WORDS: Final = ("パスワード", "シークレット", "秘密")
+# REQ-97：AI へ送る前に値を捨てる列の見分けにも使う（``is_secret_header``）。足した言葉：enable・snmp・passphrase・コミュニティ・トークン・パスフレーズ・暗証・認証キー・共有キー・事前共有。
+# 「キー」だけは足さない（「キープアライブ」に当たってしまうため）。UnisonPilot の台帳でも、捨てる列が少し増える（値を捨てる側に増えるだけ）
+# REQ-100 で足した言葉（捨てる向きだけ）：pin・passcode・authkey・privkey・authpass・privpass・accesskey・鍵（SSH鍵・暗号鍵・公開鍵など）・パスコード（暗証番号は「暗証」に当たる）
+SECRET_TOKENS: Final = frozenset({"password", "passwd", "pass", "pwd", "pw", "secret", "key", "token", "community", "psk", "enable", "snmp", "passphrase",
+                                  "pin", "passcode", "authkey", "privkey", "authpass", "privpass", "accesskey"})
+_SECRET_TOKENS = SECRET_TOKENS
+# つながった形（enablePW・SSHKey など）は、語に分けられないので、そのまま含むかで見る（短い語は誤って当たるので入れない）
+_SECRET_JOINED: Final = ("password", "passwd", "passphrase", "passcode", "enablepw", "enablesecret", "secret", "community", "privatekey", "sshkey", "presharedkey", "apikey", "token",
+                         "authkey", "privkey", "authpass", "privpass", "accesskey")
+_SECRET_WORDS: Final = ("パスワード", "シークレット", "秘密", "コミュニティ", "トークン", "パスフレーズ", "パスコード", "暗証", "認証キー", "共有キー", "事前共有", "鍵", "特権パス")
+SECRET_WORDS: Final = _SECRET_WORDS
+# 強い語：ほかの語が混ざっても、数字で終わっても、パスワードの見出しと見る（機器名に使われそうにない語。捨てる向きにしか働かない）
+STRONG_SECRET_ASCII: Final = ("password", "passwd", "passphrase", "passcode")
+STRONG_SECRET_WORDS: Final = ("パスワード", "パスフレーズ", "パスコード", "暗証")
+# ユーザー名・認証情報の列の見出しの語（REQ-97。確認の画面の注意に使う。REQ-101：AI の一括登録は、この列の値も一覧のまま送る。登録に使う値はコードが元の表から写す）
+_USER_TOKENS: Final = frozenset({"user", "username", "login", "account", "userid"})
+_USER_WORDS: Final = ("ユーザー", "ユーザ", "ログイン", "アカウント")
+_CREDENTIAL_TOKENS: Final = frozenset({"credential", "credentials", "credential_ref", "cred"})
+_CREDENTIAL_WORDS: Final = ("認証情報", "資格情報", "ログインの情報", "credential")
 
 # platform の読み替え：大文字小文字を区別せず、空白と _ を - にそろえてから引く。NX-OS・IOS-XR・ASA・cisco だけは入れない
 _CISCO_IOS_WORDS: Final = frozenset({"cisco-ios", "ios", "ios-xe", "iosxe", "cisco-iosxe", "cisco-ios-xe", "cisco-xe"})
@@ -89,11 +106,61 @@ def _canonical(cell: str) -> str | None:
     return _HEADER_COLUMNS.get(header_key(cell))
 
 
-def _is_secret_header(cell: str) -> bool:
+def _tokens_of(key: str) -> list[str]:
+    return re.split(r"[\s_\-./:()（）]+", key)
+
+
+def is_secret_header(cell: str) -> bool:
+    """パスワードらしい見出しか（password・secret・key・token・community・enable・snmp・passphrase・パスワード・コミュニティ・トークンなど）。
+    見つけたら、その列の値は読んだ時点で捨てる（台帳の取り込みも、AI へ送る一覧も、この見分けを使う）。"""
     key = header_key(cell)
-    if any(token in _SECRET_TOKENS for token in re.split(r"[\s_\-./:]+", key)):
+    if any(token.rstrip("0123456789") in _SECRET_TOKENS for token in _tokens_of(key)):  # Password1・pass2・pw1 のような後ろの数字は無いものとして見る
         return True
-    return any(word in key for word in _SECRET_WORDS)
+    squeezed = re.sub(r"[\s_\-./:()（）]+", "", key)
+    if re.search(r"(?<![a-z])(?:pw|pin)\d*(?![a-z])", key):  # 日本語のすぐ後ろの PW・PIN（ログインPW・PINコード）。語の途中の pw・pin（upward・ping・spin・shipping）には当たらない
+        return True
+    if re.search(r"(?<![a-z])[a-z][a-z0-9]+pw\d*(?![a-z])", key):  # 語のすぐ後ろに続けた PW（LoginPW・AdminPW・RootPW）。upward・shipwreck には当たらない（key は monkey などの語に当たるので、ここでは見ない）
+        return True
+    return any(word in squeezed for word in _SECRET_JOINED) or any(word in key for word in _SECRET_WORDS)
+
+
+_is_secret_header = is_secret_header
+
+
+def strong_secret_word(text: str) -> str | None:
+    """強い語（password・passwd・passphrase・passcode・パスワード・パスフレーズ・パスコード・暗証）を含むとき、その語（なければ None）。
+    ほかの語が混ざっていても、数字で終わっていても当たる（「Enable Password (Tokyo)」「Password2」）。"""
+    key = header_key(text)
+    squeezed = re.sub(r"[\s_\-./:()（）]+", "", key)
+    for word in STRONG_SECRET_ASCII:
+        if word in squeezed:
+            return word
+    for word in STRONG_SECRET_WORDS:
+        if word in key:
+            return word
+    return None
+
+
+def secret_words_in_text(text: str) -> list[str]:
+    """日本語のパスワードらしい語（鍵・秘密・トークンなど）が文にあれば、その語。文の中では語に分けられないので、そのまま含むかで見る（捨てる向きだけ）。"""
+    key = header_key(text)
+    return [word for word in _SECRET_WORDS if word in key]
+
+
+def is_credential_header(cell: str) -> bool:
+    """認証情報の名前の見出しか（認証情報・資格情報・credential など。パスワードらしい見出しは先に除く）。"""
+    if is_secret_header(cell):
+        return False
+    key = header_key(cell)
+    return any(token in _CREDENTIAL_TOKENS for token in _tokens_of(key)) or any(word in key for word in _CREDENTIAL_WORDS)
+
+
+def is_username_header(cell: str) -> bool:
+    """ユーザー名の見出しか（ユーザー・ユーザ・ログイン・アカウント・user・username・login・account。パスワードらしい見出し・認証情報の見出しは先に除く）。"""
+    if is_secret_header(cell) or is_credential_header(cell):
+        return False
+    key = header_key(cell)
+    return any(token in _USER_TOKENS for token in _tokens_of(key)) or any(word in key for word in _USER_WORDS)
 
 
 def _trimmed_header(raw_rows: RawRows) -> list[str]:

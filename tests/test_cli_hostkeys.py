@@ -350,7 +350,7 @@ def test_replace_needs_the_device_name_and_leaves_a_cli_audit_record(lab: Lab):
     entry = last_audit(lab.home.world, "host_key_replaced")
     assert entry["actor"]["entrance"] == "cli"
     assert entry["payload"]["old_fingerprint"] == old and entry["payload"]["fingerprint"] == fingerprint(lab.solo)
-    assert entry["payload"]["device"] == "solo" and entry["payload"]["stage"].startswith("1/1段目")
+    assert entry["payload"]["device"] == "solo" and entry["payload"]["stage"].startswith("solo（")
     assert lab.solo.auth_log == [] and lab.solo.pty_requests == []  # ログインしない
 
 

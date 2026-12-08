@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from commandpilot import __version__
+
 import platform
 import shutil
 import subprocess
@@ -37,6 +39,10 @@ def fake_dist(dist: Path, platform: str) -> None:
         icons.mkdir(parents=True)
         for name in (*rc.RUNNING_ICON_FILES, rc.APP_ICON_WINDOWS):
             shutil.copy2(rc.ICON_DIR / name, icons / name)
+        guide = folder / "_internal" / rc.GUIDE_PACKAGE_PATH  # 使い方の説明（REQ-99。リポジトリの guide/ja と同じ名前）
+        guide.mkdir(parents=True)
+        for name in rc.GUIDE_FILES:
+            shutil.copy2(ROOT / "guide" / "ja" / name, guide / name)
         return
     macos = dist / "CommandPilot.app" / "Contents" / "MacOS"
     macos.mkdir(parents=True)
@@ -110,7 +116,7 @@ def test_the_mac_dmg_is_made_with_hdiutil_and_has_the_app_and_the_three_document
 def _icon_folder(tmp_path: Path) -> Path:
     folder = tmp_path / "icons"
     folder.mkdir()
-    for name in rc.ICON_SHA256:
+    for name in {**rc.ICON_SHA256, **rc.RUNNING_ICON_SHA256}:  # REQ-95：動いている間に使うアイコンの表の物も
         shutil.copy2(rc.ICON_DIR / name, folder / name)
     return folder
 
@@ -185,10 +191,10 @@ def test_the_real_mac_build_makes_an_app_in_a_dmg_that_starts(tmp_path: Path, mo
         pytest.skip("この環境では hdiutil で dmg を作れない（枠の中など）")
     out = build.build()
     try:
-        assert out.name == "CommandPilot-0.1.0-macos-arm64.dmg" and out.is_file()
+        assert out.name == rc.asset_name(__version__, "mac") and out.is_file()
         assert (dist / "CommandPilot-macos-arm64.dmg").read_bytes() == out.read_bytes()  # 版なしの写し
         assert (dist / "SHA256SUMS.txt").read_bytes() == rc.sums_bytes({out.name: rc.sha256_file(out)})
-        assert check_dist.check_dmg(out, "0.1.0") == []
+        assert check_dist.check_dmg(out, __version__) == []
         extracted = tmp_path / "extracted"
         extracted.mkdir()
         with check_dist.mount_dmg(out) as mounted:  # dmg から .app を写して動かす（dmg を開いてアプリケーションへ移すのと同じ）
@@ -197,11 +203,15 @@ def test_the_real_mac_build_makes_an_app_in_a_dmg_that_starts(tmp_path: Path, mo
         gui = extracted / "CommandPilot.app" / "Contents" / "MacOS" / "CommandPilot"
         assert cli.is_file() and gui.is_file()
         version = subprocess.run([str(cli), "--version"], check=True, capture_output=True, text=True, timeout=120)
-        assert version.stdout == "CommandPilot 0.1.0\n"
+        assert version.stdout == f"CommandPilot {__version__}\n"
         caps = subprocess.run([str(cli), "pilot-call", "capabilities"], check=True, capture_output=True, text=True, timeout=120)
-        assert '"version":"0.1.0"' in caps.stdout.replace(" ", "") and '"product":"CommandPilot"' in caps.stdout.replace(" ", "")
+        assert f'"version":"{__version__}"' in caps.stdout.replace(" ", "") and '"product":"CommandPilot"' in caps.stdout.replace(" ", "")
         plist = (extracted / "CommandPilot.app" / "Contents" / "Info.plist").read_bytes()
         assert rc.BUNDLE_IDENTIFIER.encode() in plist and rc.MICROPHONE_USAGE_TEXT.encode() in plist
+        # REQ-99：使い方の説明（guide）が、作ったアプリの中（commandpilot/guide/ja）に入っていて、AI の欄の「使い方の質問」が読める
+        found = [path.as_posix() for path in (extracted / "CommandPilot.app").rglob("*.md")]
+        for guide_file in rc.GUIDE_FILES:
+            assert any(path.endswith(f"/{rc.GUIDE_PACKAGE_PATH}/{guide_file}") for path in found), guide_file
         # 資料の読み取り（REQ-71）：実行ファイルの中のまとめ（PYZ）に pilot_attachments・pypdfium2・PIL が入っていること（PyInstaller の読み取り部品で見る）
         from PyInstaller.archive.readers import CArchiveReader
 

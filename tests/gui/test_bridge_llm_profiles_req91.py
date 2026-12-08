@@ -129,7 +129,7 @@ def confirm_of(result: dict) -> dict:
 
 def test_two_doors_were_added_and_no_door_takes_a_path():
     assert "llm_profiles_export" in PUBLIC_NAMES and "llm_profiles_import" in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 132 and len(set(PUBLIC_NAMES)) == 132
+    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
     for name in ("llm_profiles_export", "llm_profiles_import"):
         assert list(inspect.signature(getattr(Api, name)).parameters) == ["self", "current_id", "typed"]
     for name in PUBLIC_NAMES:
