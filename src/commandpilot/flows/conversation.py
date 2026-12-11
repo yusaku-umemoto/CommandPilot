@@ -4,7 +4,7 @@
   機器ごとの会話の一覧と1つの会話の中身は、作業記録（``data/tasks/*.jsonl``）から**毎回計算する**（状態を別に保存しない。ADR-0022 決定1）
 - **続けての質問は新しい作業**。前の作業の調査メモの事実・調べた機器・完了の条件（と満たしたか）を引き継ぐ（``Handoff``）。**LLM の生の履歴は積まない**。
   止まった作業を途中から動かすことはしない（ADR-0022 決定3）
-- **引き継ぎの長さ**（Claude の判断。決定者に未確認）：事実は 4,000 文字・40 件まで。超えたら、前の報告の根拠にした事実を先に残し、残りは新しい順に残す。
+- **引き継ぎの長さ**（Claude の判断。決定者に未確認）：事実は 4,000 文字・40 件まで（根拠のコマンドは、調査メモに見せる長さ〈80文字〉で数える）。超えたら、前の報告の根拠にした事実を先に残し、残りは新しい順に残す。
   残せなかった古い事実は捨て、「古い N 件は引き継いでいません」の注記を1件足す。LLM で要約はしない（呼び出しと費用を増やさない）。
   引き継ぐのは**直前の作業のメモだけ**（そのメモに、前の前から引き継いだ事実も入っているので、長さは伸び続けない）
 - **送り先の決まり**（ADR-0017）：事実の出元の機器のフォルダが、続けての質問で使うプロファイルを許していないときは、その事実を引き継がない（外した件数は注記に出す）
@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from commandpilot.flows.report_layout import achievement
+from commandpilot.parts.memo import command_fact_chars
 from commandpilot.tasks import unfinished
 from commandpilot.tasks.record import TASKS_DIR_NAME, TaskRecord, TaskRecordError, is_task_id, new_task_id
 
@@ -294,7 +295,10 @@ def build_handoff(
     kept: list[tuple[int, dict[str, Any]]] = []
     used = 0
     for item in sorted(candidates, key=priority):
-        size = len(_text(item[1]["statement"])) + len(_marked(_source_command(item[1])))  # 印を付けた後の長さで数える
+        # 調査メモに書き出したときの1行の長さで数える（番号・「（根拠：コマンド「…」）」の整形の文と改行を含み、印を付けた後の根拠のコマンドは
+        # メモに見せる長さ SOURCE_SHOWN_CHARS で切る）。全文で数えると、長いコマンドの事実が1件で300文字ほどを使い、18件しか引き継げなかった
+        # （決定者が NAS で試して、2026-12-09）。整形の文を数えないと、メモに入れたときに上限を超えて、引き継いだはずの事実が省かれる。全文は作業記録と報告の根拠に残る
+        size = command_fact_chars(_text(item[1]["statement"]), _marked(_source_command(item[1])), len(kept) + 1)
         if len(kept) >= max_facts or used + size > max_chars:
             continue
         kept.append(item)

@@ -67,7 +67,13 @@ def run(release: Path, key_dir: Path, *, answers: list[str] | None = None, extra
         return replies.pop(0)
 
     lines: list[str] = []
-    code = sign_release.main([str(release), "--key-dir", str(key_dir), *(extra or [])], ask=ask, out=lines.append)
+    # 組み込んだ公開の鍵の代わりに、一時の鍵の公開の鍵を「信じる鍵」として渡す（本物の鍵との照らし合わせは test_bughunt_release_keys.py）
+    trusted = [
+        serialization.load_pem_private_key(path.read_bytes(), PASSPHRASE.encode()).public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        for path in Path(key_dir).glob("*-signing-key.pem")
+    ]
+    code = sign_release.main([str(release), "--key-dir", str(key_dir), *(extra or [])], ask=ask, out=lines.append, trusted=trusted)
     return code, asked, lines
 
 
@@ -195,6 +201,17 @@ def test_it_stops_when_the_versions_are_mixed_or_there_is_nothing(release, key_d
     empty.mkdir()
     with pytest.raises(SystemExit, match="見つかりません"):
         run(empty, key_dir)
+
+
+@pytest.mark.parametrize("platform", ["windows", "mac"])
+def test_it_stops_before_asking_when_one_platform_is_missing(release, key_dir, platform):
+    (release / common.asset_name(VERSION, platform)).unlink()
+    asked: list[str] = []
+    with pytest.raises(SystemExit, match=re.escape(common.asset_name(VERSION, platform))):
+        sign_release.main([str(release), "--key-dir", str(key_dir)], ask=lambda prompt: asked.append(prompt) or PASSPHRASE,
+                          out=lambda line: None)
+    assert asked == []
+    assert not list(release.glob("SHA256SUMS*"))
 
 
 def test_a_wrong_passphrase_stops_and_writes_nothing(release, key_dir):

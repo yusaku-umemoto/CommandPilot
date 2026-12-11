@@ -3,7 +3,8 @@
 ``python packaging/build.py``（リポジトリの直下から。Mac は Mac で、Windows は Windows で動かす。手順は packaging/README.md）。
 
 順番：
-1. PyInstaller があるかを確かめる（無ければ入れ方を出して止まる）
+1. PyInstaller があるかを確かめる（無ければ入れ方を出して止まる）。入っている依存の版が固定の一覧（``packaging/constraints.txt``）と同じかを照らす
+   （決定者 2026-12-09。違えば入れ直し方を出して止まる）
 2. 依存のライセンスの一覧（THIRD_PARTY_LICENSES.txt）を作る（全文が見つからない依存があれば止まる）
 3. 配る物のアイコン（ピクセル風の ``CommandPilot_Business.icns``・``.ico``・``_1024.png``。REQ-76）が、あり、SHA-256 が期待の値と同じかを確かめる
    （spec が .icns・.ico を直接指す。作らない）
@@ -25,6 +26,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import os
 import shutil
@@ -33,6 +35,7 @@ import subprocess
 import sys
 import tomllib
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 try:
@@ -57,7 +60,48 @@ def require_pyinstaller() -> None:
     if not pyinstaller_available():
         raise BuildError(
             "PyInstaller が入っていません。次で入れてから、もう一度流してください：\n"
-            f"  {sys.executable} -m pip install -r packaging/requirements-build.txt")
+            f"  {sys.executable} -m pip install -r packaging/requirements-build.txt -c packaging/constraints.txt")
+
+
+def _installed_version(name: str) -> str | None:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def pinned_version_problems(path: Path | None = None, *, version_of: Callable[[str], str | None] = _installed_version,
+                            sys_platform: str | None = None) -> list[str]:
+    """固定の一覧（packaging/constraints.txt）のうち、この OS に当たる行について、入っている版との食い違いを文にして返す（無ければ空）。
+
+    ``version_of`` は名前から入っている版（無ければ None）を返す関数、``sys_platform`` は OS（どちらも試験で差し替える）。"""
+    problems = []
+    for pin in rc.read_constraints(rc.CONSTRAINTS_PATH if path is None else path):
+        if not pin.applies(sys_platform):
+            continue
+        found = version_of(pin.name)
+        if found is None:
+            problems.append(f"{pin.name}：入っていません（固定した版 {pin.version}）")
+        elif found != pin.version:
+            problems.append(f"{pin.name}：入っている版 {found}・固定した版 {pin.version}")
+    return problems
+
+
+def check_pinned_versions(path: Path | None = None, *, version_of: Callable[[str], str | None] = _installed_version,
+                          sys_platform: str | None = None) -> None:
+    """依存の版が固定の一覧と同じかを確かめる（決定者 2026-12-09。作るたびに中身が変わらないように）。違えば、入れ直し方を添えて ``BuildError``。"""
+    try:
+        problems = pinned_version_problems(path, version_of=version_of, sys_platform=sys_platform)
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"依存の版の固定の一覧（packaging/constraints.txt）を読めません：{exc}") from None
+    if problems:
+        raise BuildError(
+            "入っている依存の版が、固定の一覧（packaging/constraints.txt）と違います：\n"
+            + "\n".join(f"  - {p}" for p in problems)
+            + "\n次で入れ直してから、もう一度流してください（リポジトリの直下で）：\n"
+            f"  {sys.executable} -m pip install -e . -c packaging/constraints.txt\n"
+            f"  {sys.executable} -m pip install -r packaging/requirements-build.txt -c packaging/constraints.txt\n"
+            "版を上げたいときは、一覧を直してから入れ直す（一覧の先頭の説明）")
 
 
 def check_app_icons(icon_dir: Path | None = None) -> None:
@@ -223,6 +267,8 @@ def build(sys_platform: str | None = None, *, identity: str | None = None, machi
     rc.check_machine(platform, machine)
     version = rc.read_version()
     require_pyinstaller()
+    check_pinned_versions()
+    print("依存の版が、固定の一覧（packaging/constraints.txt）と同じです")
     try:
         third_party_licenses.write(rc.LICENSES_TEXT_PATH)
     except third_party_licenses.LicenseError as exc:

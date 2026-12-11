@@ -440,8 +440,8 @@ def test_req70_ctrl_v_scenario_notices_the_screen_read_a_missing_guard_and_a_stu
     # 答えが返ったあとに、印を下ろす
     assert_scenario_check_fails("ctrl_v_once", tmp_path, "if (!waitingAnswer) tab.pasting = false;", "")
     # 送信の設定のときの Ctrl+V を捨てない：Python の口へ聞く前に捨てると、押した分が機器へ届かない
-    assert_scenario_check_fails("ctrl_v_once", tmp_path, "    enqueue(tab, async () => {\n      doKeyAction(tab, await askKey(tab, key, selected), text, false, pressedWhilePasting);",
-                                "    if (pressedWhilePasting) return;\n    enqueue(tab, async () => {\n      doKeyAction(tab, await askKey(tab, key, selected), text, false, pressedWhilePasting);")
+    assert_scenario_check_fails("ctrl_v_once", tmp_path, "    enqueue(tab, async () => {\n      if (tab.gen !== gen) return;",
+                                "    if (pressedWhilePasting) return;\n    enqueue(tab, async () => {\n      if (tab.gen !== gen) return;")
 
 
 def test_req70_a_replaced_paste_confirmation_releases_the_paste_flag_of_the_other_tab(tmp_path: Path):

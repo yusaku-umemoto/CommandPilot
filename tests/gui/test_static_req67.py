@@ -20,7 +20,7 @@ def function_block(source: str, marker: str, length: int = 900) -> str:
 
 def test_the_cancel_door_is_public_and_called_from_one_helper_only():
     source = js_source()
-    assert "ai_tab_cancel" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 137
+    assert "ai_tab_cancel" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 138
     assert source.count("api().ai_tab_cancel(") == 1  # 取り消しは、1つの関数だけが呼ぶ
     helper = function_block(source, "const cancelAiRequest = tab => {", 400)
     assert "api().ai_tab_cancel(id)" in helper and "tab.aiRequest = null" in helper

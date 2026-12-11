@@ -64,7 +64,9 @@ AI の質問（REQ-73。ADR-0038。flows/ai_questions.py）：依頼の整理（
 
 from __future__ import annotations
 
+import re
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
@@ -103,8 +105,8 @@ from commandpilot.flows import conversation as conv
 from commandpilot.flows import human_hop as human_hop_module
 from commandpilot.flows import human_turn as human_turn_module
 from commandpilot.flows.hop_devices import HopDeviceList, build_hop_devices
-from commandpilot.flows.hop_route import HopRoute, skip_text
-from commandpilot.flows.hop_support import HopSupport, OpenedDevice
+from commandpilot.flows.hop_route import HopRoute, secrets_unavailable_text, skip_text
+from commandpilot.flows.hop_support import HopSecretsUnavailable, HopSupport, OpenedDevice
 from commandpilot.flows.hop_tab import TabEntry
 from commandpilot.flows.llm_scope import LlmScope
 from commandpilot.flows.read_judge_port import GatewayReadJudge
@@ -148,7 +150,7 @@ from commandpilot.safety.gate import ai_shell as ai_shell_module
 from commandpilot.safety.gate.ai_shell import AiShell
 from commandpilot.safety.gate import hop as hop_module
 from commandpilot.safety.gate.gate import SendGate
-from commandpilot.safety.gate.hop import HopEntered, HopFailed, HopSession, HopStatus
+from commandpilot.safety.gate.hop import NO_LOGIN, HopEntered, HopFailed, HopSession, HopStatus
 from commandpilot.safety.gate.hop_form import HopPlan, HopScope
 from commandpilot.safety.gate import hop_form
 from commandpilot.safety.gate.hop_route import ROUTE_IN_SESSION, ROUTE_TAB, SKIP_HUMAN, RouteInfo
@@ -232,6 +234,7 @@ WITHHELD_FACT: Final = "（LLM に渡さない出力のため入れていませ�
 WITHHELD_BY_STOP: Final = "中止のため出力の解析に送信しなかった"
 HUMAN_TURN_WITHHELD: Final = "コマンドを送った後に人の番に入ったため"  # 人の番に入る直前の手の出力を LLM に渡さない理由（REQ-86）
 WITHHELD_NOTE: Final = "このコマンドの出力は（{reason}）のため LLM に渡さなかった"
+BASE_INFO_SUMMARY: Final = "機器の基本情報"  # 基本情報のコマンドの、調査メモの要約
 NEXT_STEP_RETRY: Final = "続きを調べ直す"
 FACTS_OMITTED_NOTE: Final = "事実が20件を超えたため残りを省いた"  # 出力の読み取りの部品（parts/read_output）が、事実を切ったときに unknowns の最後に書く文（同じ文）
 
@@ -469,6 +472,14 @@ def _mask_value(value: Any, secrets: Sequence[str]) -> Any:
     return value
 
 
+_CONTROL_CHARS = re.compile("[\\x00-\\x08\\x0a-\\x1f\\x7f-\\x9f\\u2028\\u2029]")  # タブを除く制御文字と行の区切り（人が打った行の確かめ）
+
+
+def _always() -> bool:
+    """いつも真（乗り込みのログインを、始める前に取り消すときの「中止の印」）。"""
+    return True
+
+
 def _normalize(text: str) -> str:
     """前後の空白をそろえた文（同じコマンド・同じ事実の見分け方。ADR-0021 の注記）。"""
     return " ".join(text.split())
@@ -693,6 +704,13 @@ class _StepResult:
     steps: tuple[int, ...] = ()  # 実際に送った手順の番号（REQ-77。報告の根拠の事実と手順の番号を結ぶ）
 
 
+def _step_at(outcome: "_StepResult", index: int) -> int | None:
+    """送った行の index 番目の手順の番号（送った行と手順の番号の数がそろわないときは None）。"""
+    if len(outcome.steps) == len(outcome.sent) and 0 <= index < len(outcome.steps):
+        return outcome.steps[index]
+    return None
+
+
 def _withheld_reason(outcome: "_StepResult") -> str:
     """LLM に渡さなかった理由の文（調査メモに入る＝LLM に届く。今の言葉のまま）。"""
     if outcome.llm_codes:
@@ -792,6 +810,9 @@ class _Flow:
     stage_seen: Any = None  # 作業の中で最後に知った承認モード（``ApprovalStage``）。変わったかの見分けと、状況の知らせに使う
     human_seconds: float = 0.0  # 人の番で待った時間の合計（どの上限にも数えない）
     inherit_omitted: int = 0  # 引き継ぎの事実のうち、調査メモの上限で入らなかった数
+    command_reasons: dict[str, str] = field(default_factory=dict)  # 次の一手が返したコマンドごとの理由（調査メモの「手順N：要約」に使う）。鍵は「打ったコマンド」と同じ札（乗り込み中は「[行き先] コマンド」）をそろえた文
+    fact_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)  # 事実の ID → 根拠のコマンドの並び（まとめて送った手は1行ずつ。札つき・伏せ字の前）
+    basis_ids: set[str] = field(default_factory=set)  # 報告の根拠にできる事実の ID（読み取りの事実・引き継いだ事実。注記・「渡さなかった」の印は入れない）
     conversation_id: str = ""  # 作業をつなぐ会話の id（無ければ会話の記録は書かない）
 
     def _asker(self) -> AiQuestioner:
@@ -1193,7 +1214,8 @@ class _Flow:
         self._notify(pg.HopProgress(status.kind, status.source, status.dest, _mask(status.text, self.secrets), status.wait, banner, self.route_kind))
 
     def _add_dest_secrets(self, dest: Device) -> None:
-        """行き先の認証情報の秘密を、伏せ字の一覧へ足す（REQ-66）。乗り込みに失敗しても一覧に残る（伏せ字が多くなるだけの側）。"""
+        """行き先の認証情報の秘密を、伏せ字の一覧へ足す（REQ-66）。乗り込みに失敗しても一覧に残る（伏せ字が多くなるだけの側）。
+        読めなければ ``HopSecretsUnavailable`` をそのまま出す（道を選ぶ部品は何も送らずに止め、経路 A の後なら呼ぶ側が止める）。"""
         if self.hop is not None:
             self.secrets = tuple(dict.fromkeys((*self.secrets, *self.hop.secrets_for(dest))))
 
@@ -1215,7 +1237,16 @@ class _Flow:
         assert plan is not None and support is not None and self.gate is not None and route is not None and opened is not None
         dest = self.protected.devices.find_device(plan.dest)
         assert dest is not None
-        self._add_dest_secrets(dest)
+        try:
+            self._add_dest_secrets(dest)
+        except HopSecretsUnavailable:  # 伏せ字の一覧を作れない：新しい接続には何も送らずに閉じ（使い回したものは閉じない）、止める
+            try:
+                opened.close()
+            except Exception:  # noqa: BLE001 - 閉じる処理の失敗は、止める理由を変えない
+                pass
+            text = secrets_unavailable_text(plan.dest)
+            self._record("hop_secrets_unavailable", dest=plan.dest, route=ROUTE_TAB)
+            return self._hop_stop(result, text, note=text)
         self.route_kind = ROUTE_TAB
         source_link = self.link
         tab = TabEntry(
@@ -1257,18 +1288,35 @@ class _Flow:
         stall = comfort.stall_seconds_serial if self.link.kind == "serial" else comfort.stall_seconds
         # 行き先の認証情報の秘密は、ログインの部品を作る前に伏せ字の一覧へ足す（ログインのやり取りの知らせ・記録にも伏せ字を当てるため。REQ-66）。
         # 乗り込みに失敗しても一覧に残る（伏せ字が多くなるだけの側）
-        self.secrets = tuple(dict.fromkeys((*self.secrets, *support.secrets_for(dest))))
+        # 読めないとき（HopSecretsUnavailable）は、ログインせずに乗り込みのコマンドを取り消して（Ctrl+C）元へ戻り、止める
+        # （乗り込みのコマンドはもう送ってある。行き先のパスワードが伏せ字の一覧に入らないまま、行き先の出力を LLM へ送らないため）
+        try:
+            self.secrets = tuple(dict.fromkeys((*self.secrets, *support.secrets_for(dest))))
+            secrets_ok = True
+        except HopSecretsUnavailable:
+            secrets_ok = False
+            self._record("hop_secrets_unavailable", dest=plan.dest, route=ROUTE_IN_SESSION)
         route = run.route
         self.route_kind = ROUTE_IN_SESSION if route is not None else ""
-        self._note_fallback(plan, route)
+        if secrets_ok:
+            self._note_fallback(plan, route)
         session = HopSession(
             self.link, plan=plan, source_os=self.rules.os_kind, dest_os=dest.platform,
-            dest_hostname=effective_hostname(dest), login=support.login_for(dest), can_type=support.can_type, record_sink=self.task,
-            known_secrets=self.secrets, waiting=self.waiting, stall_seconds=stall, should_cancel=self._stop_requested,
-            on_status=self._on_hop_status, extra_passwords=tuple(comfort.password_prompts),
+            dest_hostname=effective_hostname(dest), login=support.login_for(dest) if secrets_ok else NO_LOGIN, can_type=support.can_type,
+            record_sink=self.task, known_secrets=self.secrets, waiting=self.waiting, stall_seconds=stall,
+            should_cancel=self._stop_requested if secrets_ok else _always, on_status=self._on_hop_status, extra_passwords=tuple(comfort.password_prompts),
             route=route.fields() if route is not None else None,
         )
         entered = session.enter()
+        if not secrets_ok:
+            text = secrets_unavailable_text(plan.dest)
+            if isinstance(entered, HopFailed):
+                if entered.banner:
+                    self._notify(pg.HopProgress("midway", plan.source, plan.dest, banner=_mask(entered.banner, self.secrets)))
+                return self._hop_stop(result, text, note=text)
+            if not session.leave().ok:  # 取り消す前に行き先のプロンプトが出ていた（ログインが要らない形）：何も打たずに戻る
+                self.hop_stuck = True
+            return self._hop_stop(result, text, note=text)
         if isinstance(entered, HopFailed):
             if entered.banner:
                 self._notify(pg.HopProgress("midway", plan.source, plan.dest, banner=_mask(entered.banner, self.secrets)))
@@ -1401,24 +1449,36 @@ class _Flow:
             condition_ids=[item.id for item in (handoff.previous.conditions if handoff.previous is not None else ())],
             unknown_commands=len(handoff.unknown_commands),
         )
+        added: list[str] = []
+        repeated = 0
         for fact in handoff.facts:
-            self._add_fact(fact.statement, fact.command, counts=False, inherited=True)
+            if self._has_fact(fact.statement):
+                repeated += 1  # 同じ文の事実がもうある（重ねて足さない。中身は入っている）
+                continue
+            fact_id = self._add_fact(fact.statement, fact.command, counts=False, inherited=True)
+            if fact_id is not None:
+                added.append(fact_id)
         for note in handoff.notes:
             self._add_fact(note, f"{conv.MARK_PREVIOUS} （引き継ぎの注記）", counts=False, note=True, inherited=True)
-        if self.inherit_omitted:
-            self._record("handoff_memo_full", omitted=self.inherit_omitted)
+        # 実際に調査メモに残った数で知らせる（足した後に、上限で古い事実として省かれた分も「引き継いでいない」に数える。同じ文の重なりは、どちらにも数えない）
+        present = {fact.id for fact in self.memo.facts}
+        kept = sum(1 for fact_id in added if fact_id in present)
+        not_in_memo = len(handoff.facts) - kept - repeated
+        if not_in_memo:
+            self._record("handoff_memo_full", omitted=not_in_memo)
+        omitted = handoff.omitted + not_in_memo
         self._notify(pg.NoticeProgress(
             pg.NOTICE_CONVERSATION,
-            f"前の依頼から事実 {len(handoff.facts) - self.inherit_omitted} 件を引き継ぎました" + (f"（上限のため {handoff.omitted + self.inherit_omitted} 件は引き継いでいません）" if handoff.omitted or self.inherit_omitted else ""),
+            f"前の依頼から事実 {kept} 件を引き継ぎました" + (f"（上限のため {omitted} 件は引き継いでいません）" if omitted else ""),
         ))
 
     def _run_base_info(self, commands: Sequence[str]) -> None:
         """基本情報のコマンドを、今いる機器へ1つずつ送る（決まった手順。LLM を使わない）。止まる結果は _set_stop で残す。調査メモの札は、乗り込み中なら「[機器名] コマンド」。"""
         for command in commands:
             outcome = self._send([command], phase="base_info", batch=False)
-            for sent in outcome.sent:
+            for index, sent in enumerate(outcome.sent):
                 try:
-                    self.memo = add_command(self.memo, sent)
+                    self.memo = add_command(self.memo, _mask(sent, self.secrets) or sent, step=_step_at(outcome, index), summary=BASE_INFO_SUMMARY)
                 except (MemoError, MemoLimitExceeded):
                     pass
             if outcome.kind in ("stop", "fatal"):
@@ -1512,7 +1572,7 @@ class _Flow:
                 notice = "前の答えが決まった形になりませんでした。決まった形で答えてください。"
                 continue
             notice = " ".join(plan.rejected)  # 案から外した理由（改行を含むコマンドなど）を、次の一手に返す
-            if plan.sufficient and not self.memo.facts and not self.sufficient_refused:
+            if plan.sufficient and not self._has_basis_fact() and not self.sufficient_refused:
                 # 調査メモに番号付きの事実が1つも無いうちの「十分」は、1回だけ断る（報告の根拠は事実からしか引けない）。基本情報は事実に入らない
                 self.sufficient_refused = True
                 self._record("sufficient_refused", round=self.rounds, reason="no_facts", condition_ids=list(plan.condition_ids))
@@ -1535,6 +1595,8 @@ class _Flow:
                 self._add_fact(f"機器 {frame.plan.source} に戻りました", f"[{frame.plan.dest}] exit", counts=False, note=True)
                 self._notify_state()
                 continue
+            # 鍵は「打ったコマンド」と同じ札にそろえる（乗り込み中は「[行き先] コマンド」で引くため。素のコマンドで覚えると要約が空になる）
+            self.command_reasons.update({_normalize(self._tag(item.command.strip())): str(getattr(item, "reason", "") or "") for item in plan.commands})
             commands, duplicates = self._without_tried(plan.commands)
             if not commands:
                 if duplicates:
@@ -1587,6 +1649,10 @@ class _Flow:
         if self.stop is not None and self.stop.kind == "limit":
             return self._finish_with_code_report(limit=True)
         return None
+
+    def _has_basis_fact(self) -> bool:
+        """報告の根拠にできる事実が調査メモに1つでもあるか（乗り込み・戻り・引き継ぎの注記と「出力を渡さなかった」の印は数えない）。"""
+        return any(fact.id in self.basis_ids for fact in self.memo.facts)
 
     def _plan(self, notice: str) -> _Plan | _Halt:
         """次の一手を呼ぶ。上限・続けられない失敗は ``_Halt``（``outcome`` があれば、流れをそこで終える）。"""
@@ -1685,10 +1751,16 @@ class _Flow:
     def _fact_numbers_of(self, tag: str) -> list[int]:
         """調査メモの事実のうち、このコマンド（行き先の印つき）を根拠にしたものの番号（AI に見せている番号）。"""
         key = _normalize(tag)
+        masked_key = _normalize(_mask(tag, self.secrets))
         found: list[int] = []
         for number, fact in enumerate(self.memo.facts, start=1):
-            command = fact.source.command
-            if command is not None and any(_normalize(part) == key for part in command.split(" ; ")):
+            sent = self.fact_commands.get(fact.id)
+            if sent is not None:  # 送ったコマンドの並びで照らす（「cd /var/log ; ls」のような、中に「 ; 」を含む1行も1つとして見る）
+                if any(_normalize(item) == key for item in sent):
+                    found.append(number)
+                continue
+            command = fact.source.command  # 並びを持たない事実（前の依頼から引き継いだもの）は、根拠の文全体で照らす（メモには伏せ字の後の文が入っている）
+            if command is not None and _normalize(command) in (key, masked_key):
                 found.append(number)
         return found
 
@@ -1897,11 +1969,16 @@ class _Flow:
         return records
 
     def _finish_steps(self, records: list[StepRecord], sent: str, result: str, run: RunResult, reason: str) -> None:
-        """記録を確定して、進み具合の知らせを流す。送った行は送った・結果つき、まとまりで送らなかった行は送らなかった。"""
-        sent_raw = {line.raw for line in run.lines if line.ticket in (TICKET_SENT, TICKET_UNKNOWN)}
+        """記録を確定して、進み具合の知らせを流す。送った行は送った・結果つき、まとまりで送らなかった行は送らなかった。
+        ゲートが送る前に止めた（断った・承認待ち・送らなかった）ときは、まとまりの全部の行が同じ扱い（ゲートはまとまりを1つとして判定し、1行も送っていない）。
+        同じコマンドがまとまりに2回あるときは、送った行の数だけ前から「送った」にする。"""
+        sent_left = Counter(_mask(line.raw, self.secrets) for line in run.lines if line.ticket in (TICKET_SENT, TICKET_UNKNOWN))
+        whole = sent in (pg.REFUSED, pg.AWAITING_APPROVAL, pg.NOT_SENT)
         log_file, log_chars = self.link.log_position()
         for record in records:
-            was_sent = len(records) == 1 or any(_mask(raw, self.secrets) == record.command for raw in sent_raw)
+            was_sent = len(records) == 1 or whole or sent_left[record.command] > 0
+            if not whole and sent_left[record.command] > 0:
+                sent_left[record.command] -= 1
             final_sent = sent if was_sent else pg.NOT_SENT
             final_result = result if was_sent else pg.RESULT_NONE
             final = StepRecord(
@@ -1950,16 +2027,18 @@ class _Flow:
         """送ったコマンドを調査メモに足し、出力を読み取りに渡す（渡せないものは渡さず、メモに書く）。"""
         if not outcome.sent:
             return
-        for command in outcome.sent:
+        for index, command in enumerate(outcome.sent):
             try:
-                self.memo = add_command(self.memo, command)
+                summary = self.command_reasons.get(_normalize(command), "")
+                # 伏せ字を当ててから入れる（メモは原文を省いたコマンドの頭・要約を切って見せる。切った後では秘密の語が切れ目をまたぐと伏せ字に当たらない）
+                self.memo = add_command(self.memo, _mask(command, self.secrets) or command, step=_step_at(outcome, index), summary=_mask(summary, self.secrets))
             except (MemoError, MemoLimitExceeded):
                 pass
         if outcome.kind == "hopped" and self.hop_frame is not None:
             # 乗り込めた：ログインのやり取りは LLM に渡さない。調査メモには、コードが作った文だけを入れる（事実に数えない）
             plan = self.hop_frame.plan
             noted = self.hop_facts[-1].entered_text() if self.hop_facts else f"機器 {plan.dest} に乗り込みました（元：{plan.source}）"
-            self._add_fact(noted, " ; ".join(outcome.sent), counts=False, note=True)
+            self._add_fact(noted, " ; ".join(outcome.sent), counts=False, note=True, commands=outcome.sent)
             return
         if self._output_not_read(outcome):
             return  # プロンプトなどが変わった・送れたか不明・終わりが確かめられない：出力は信用しない／読まない
@@ -1969,7 +2048,7 @@ class _Flow:
             if outcome.code != "human_turn":  # 人の番に入る前に、もう「渡さなかった」を記録している（_human_after_step）
                 self._record("output_withheld", command=_mask(command_text, self.secrets), reasons=list(outcome.llm_texts), phase="investigate")
                 self._mark_withheld(outcome.sent[0])
-            self._add_fact(WITHHELD_NOTE.format(reason=_mask(reason, self.secrets)), command_text, counts=False, steps=outcome.steps)
+            self._add_fact(WITHHELD_NOTE.format(reason=_mask(reason, self.secrets)), command_text, counts=False, steps=outcome.steps, commands=outcome.sent)
             return
         if self._stop_requested():  # 出力の読み取り（LLM）を呼ぶ直前にも、止めてよいかを見る
             self._withhold_for_stop(outcome)
@@ -1996,23 +2075,34 @@ class _Flow:
             if note not in self.unknowns:
                 self.unknowns.append(note)
         for fact in result.output.facts:
-            self._add_fact(fact.statement, command_text, counts=True, steps=outcome.steps)
+            self._add_fact(fact.statement, command_text, counts=True, steps=outcome.steps, commands=outcome.sent)
 
-    def _add_fact(self, text: str, command: str, *, counts: bool, note: bool = False, steps: tuple[int, ...] = (), inherited: bool = False) -> str | None:
+    def _has_fact(self, text: str) -> bool:
+        """同じ文（空白をそろえた文）の事実が、もう調査メモにあるか。"""
+        normal = _normalize(text)
+        return any(_normalize(item.text) == normal for item in self.memo.facts)
+
+    def _add_fact(
+        self, text: str, command: str, *, counts: bool, note: bool = False, steps: tuple[int, ...] = (), inherited: bool = False,
+        commands: Sequence[str] = (),
+    ) -> str | None:
         """事実を調査メモに足す。足せたらその ID を返す（足さなかったら None）。``note`` は、乗り込み・戻りの注記（REQ-66）：
         調査メモと作業記録には残すが、報告の部品へ渡すメモ・報告の根拠からは外す。``inherited``（REQ-86）は、前の依頼から引き継いだ事実・人が打ったコマンドの結果：
-        メモの上限に入らなくても「未完了」にはしない（数だけ覚える）。"""
+        メモの上限に入らなくても「未完了」にはしない（数だけ覚える）。``commands`` は、根拠の手の送ったコマンドの並び（まとめて送った手は1行ずつ。
+        前に打ったコマンドを省いたときに、結果が事実の何番にあるかを引くため）。"""
         normal = _normalize(text)
         if not normal:
             return None
-        if any(_normalize(item.text) == normal for item in self.memo.facts):
+        if self._has_fact(text):
             return None  # 重なる事実は足さない（新しい事実に数えない）
-        source = FactSource.of_command(command)
+        # 根拠のコマンドは伏せ字を当ててから調査メモに入れる。メモは手順の番号が無い事実の根拠を短く切って見せるので、切った後では
+        # 既知の秘密の語が切れ目をまたいだときに関所の伏せ字に当たらず、頭が残る（全文に伏せ字を当ててから切る。作業記録には今までどおり書く）
+        source = FactSource.of_command(_mask(command, self.secrets) or command)
         try:
             probe, probe_id = add_fact(InvestigationMemo(), text, source)  # 事実1件だけで上限を超えるなら、足さない
             if probe_id in probe.omitted_fact_ids:
                 raise MemoLimitExceeded(len(text))
-            self.memo, fact_id = add_fact(self.memo, text, source)
+            self.memo, fact_id = add_fact(self.memo, text, source, steps)
         except MemoLimitExceeded:
             if inherited:
                 self.inherit_omitted += 1
@@ -2024,8 +2114,12 @@ class _Flow:
             return None
         if steps:
             self.fact_steps[fact_id] = steps
+        if commands:
+            self.fact_commands[fact_id] = tuple(commands)
         if note:
             self.note_ids = (*self.note_ids, fact_id)
+        elif counts or inherited:
+            self.basis_ids.add(fact_id)
         if counts:
             self.new_facts += 1
         self._record("memo_added", fact_id=fact_id, statement=text, source={"command": command}, counted=counts)
@@ -2380,8 +2474,8 @@ class _Flow:
             return False
         try:
             return bool(self.should_stop())
-        except Exception:  # noqa: BLE001 - 印の見張りの誤りで、調査を止めも壊しもしない
-            return False
+        except Exception:  # noqa: BLE001 - 確かめられないときは、止める側（中止の合図を見落として、送り続けない）
+            return True
 
     def _check_stop_only(self) -> None:
         """止めてよいか（画面の「中止」）だけを見る。真なら止める（人の番には入らない）。"""
@@ -2413,14 +2507,16 @@ class _Flow:
             return False
         try:
             return bool(port.requested())
-        except Exception:  # noqa: BLE001 - 見張りの誤りで、調査を止めも壊しもしない
-            return False
+        except Exception:  # noqa: BLE001 - 確かめられないときは「押された」側（人の番の口へ回す。口も使えなければ、人の番は中断で終える）
+            return True
 
     def _human_allowed(self, command: str) -> tuple[bool, str]:
         """人が打ったコマンドの出力を LLM に渡してよいか（AI の手順と同じ決まり：秘密のファイルを読む形・フォルダの LLM の許可）。理由は LLM に届く文。"""
         device = self.protected.devices.find_device(self.cur)
         if device is None:
             return False, WITHHELD_TEXTS.get(llm_flag_module.ADHOC_CONNECTION, "機器一覧にない接続のため")
+        if _CONTROL_CHARS.search(command):  # 改行・制御文字の入った行は、1行の分類が当てにならないので渡さない（分類の側でも断る）
+            return False, "分類できなかったため"
         try:
             lines = classify_batch([command], rules=self.rules, management=self.management)
         except Exception:  # noqa: BLE001 - 分類できないものは渡さない

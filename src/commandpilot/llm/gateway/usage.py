@@ -11,7 +11,14 @@
 - 新しく作るときは、中身を書いた一時ファイルを ``os.link`` で置く（空のファイルが見える瞬間を作らない）。ハードリンクの無い場所（exFAT など）では、隣のロックの中で、まだ無いときだけ置く。
   既存のファイルが空・壊れている・数が有限でない（NaN など）ときは、新規とは扱わず ``UsageFileError``（場所付き）にして、
   呼ぶ側が送らずに知らせる。自動では作り直さない（回数と月額がゼロに戻らないように）
-- 書き直しは、先頭から書いてから長さを切る（途中で止まっても、空にはならず、次回は壊れたものとして検出される）
+- 書き直しは、先頭から書いてから長さを切る（途中で止まっても、空にはならず、次回は壊れたものとして検出される）。
+  一時ファイルに書いて置き換える形にはしない：ロックはファイルそのものに掛けているので、置き換えると、待っていた別のプロセスが
+  古いファイル（消えた側）のロックを取って古い中身を読み、数が欠けるため
+- 数えすぎ・止める側に倒す（2026-12-09 の直し）：1回のトークン数は MAX_TOKENS_PER_CALL まで（越えた値は「分からない」）、
+  1回の料金は MAX_COST_YEN で頭打ち、数が有限でない・大きすぎて読めない（OverflowError）ファイルは壊れたもの（UsageFileError）。
+  費用・トークンで縛る呼び出し（人が選んだ・確認で分かった縛り方）で使用量が分からなかったときは、関所が assume_worst で精算し、その月は上限に来たとみなす。
+  月の合計は、予約した月（送信中の記録の時刻）に足す（回数と料金が別の月に入らないように）。
+  時計が戻ったとき：未来の時刻の呼び出しは「今」に直して数え（直前の1分・1時間・1日に入る）、今より後の月の合計も今月に足して確かめる
 - 料金を保存できなかったとき：呼ぶ側が ``defer_usage`` で預ける（計数ファイルの隣の ``llm-usage.pending.jsonl`` に追記。別のプロセス・再起動の後にも残る）。預かった分は、次の確認のロックの中で足してから上限を確かめる。
   足せない間は ``UsageFileError`` になり、送らない（未保存の料金を失わない）。足した使用量には印（usage_id）を付けて計数ファイルの applied に残し、
   書き込みの後の同期の失敗などで預け直しになっても、同じ印は1回しか足さない（二重加算しない）。印は直近1,000件に切り詰めるが、
@@ -34,15 +41,17 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, Final
 
+from commandpilot.llm.clients.reply import MAX_TOKENS_PER_CALL
 from commandpilot.llm.gateway import reasons
 from commandpilot.settings import file_lock
 from commandpilot.settings.llm_usage import (
@@ -58,6 +67,8 @@ SCHEMA_VERSION = 1
 MINUTE_SECONDS = 60
 HOUR_SECONDS = 3_600
 DAY_SECONDS = 86_400
+MAX_COST_YEN: Final = 1_000_000_000_000.0  # 1回の料金の頭打ち（これを越える値はこの値として数える。数えるファイルの数を有限に保つ）
+_O_BINARY: Final = getattr(os, "O_BINARY", 0)  # Windows で改行を変えずに読み書きする（監査ログ safety/audit/audit.py と同じ書き方）
 
 
 class UsageFileError(Exception):
@@ -98,6 +109,15 @@ class MonthTotals:
 
 
 @dataclass(frozen=True)
+class UnsettledCall:
+    """精算されていない「送信中」の記録1件（このプロセスで送信中のものは含まない）。人が精算するときに見せる。"""
+
+    usage_id: str
+    when: float  # 予約した時刻
+    profile_id: str | None
+
+
+@dataclass(frozen=True)
 class _Deferred:
     """保存できなかった使用量（月の合計に足す前のもの）。"""
 
@@ -107,11 +127,11 @@ class _Deferred:
     when: float
     usage_id: str  # 月の合計に足したかを見分ける印。足した印は計数ファイルの applied に残る
     release: bool = False  # 真なら、金額を足さず「送信中」の記録を外すだけ（送ったが答えが無かった呼び出し）
-    assume_worst: bool = False  # 真なら、金額が分からないまま人が精算した呼び出し（月の上限の判定で、安全側に倒す）。預けるものではないので保存しない
+    assume_worst: bool = False  # 真なら、金額が分からないまま精算した呼び出し（人の精算、または費用・トークンで縛るのに使用量が返らなかった。月の上限の判定で、安全側に倒す）
     profile_id: str | None = None  # プロファイルごとの月の合計にも足すための印（None なら PC 全体にだけ足す。古い預かりの行）
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "id": self.usage_id,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
@@ -120,6 +140,9 @@ class _Deferred:
             "release": self.release,
             "profile_id": self.profile_id,
         }
+        if self.assume_worst:  # 預けた後も「上限に来たとみなす」を失わない（無い行は偽。古い行もそのまま読める）
+            data["assume_worst"] = True
+        return data
 
 
 # 預けた使用量を計数ファイルの隣（llm-usage.pending.jsonl）にも書けなかったときの、プロセスの中の控え。
@@ -182,7 +205,43 @@ def _is_number(value: Any) -> bool:
 
 
 def _is_finite(value: Any) -> bool:
-    return _is_number(value) and math.isfinite(value)
+    if not _is_number(value):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # float にできないほど大きな整数（壊れた・書き換えられたファイル）
+        return False
+
+
+def _clean_tokens(value: Any) -> int | None:
+    """1回のトークン数として数えてよい値（0以上 MAX_TOKENS_PER_CALL 以下の整数）。それ以外は「分からない」（None）。"""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_TOKENS_PER_CALL:
+        return value
+    return None
+
+
+def _clean_cost(value: Any) -> float | None:
+    """1回の料金として数えてよい値。負・有限でない値は「分からない」（None）、大きすぎる値は MAX_COST_YEN で頭打ち（数えすぎの側）。"""
+    if not _is_number(value):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return MAX_COST_YEN
+    if math.isnan(number) or number < 0:
+        return None
+    return min(number, MAX_COST_YEN)
+
+
+def _month_view(months: dict[str, Any], now: float) -> dict[str, Any]:
+    """上限の判定に使う今月の合計。今より後の月の記録（時計が戻った）があれば、それも足す（安全側。上限をすり抜けないように）。"""
+    current = month_key(now)
+    total = {**_empty_month(), **months.get(current, {})}
+    for name, entry in months.items():
+        if name > current and isinstance(entry, dict):
+            for key, default in _empty_month().items():
+                total[key] = total[key] + entry.get(key, default)
+    return total
 
 
 def _reject_constant(name: str) -> Any:
@@ -216,7 +275,7 @@ class UsageStore:
         temp = self._path.with_name(f".{self._path.name}.{uuid.uuid4().hex}.tmp")
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
             try:
                 os.write(fd, payload)
                 os.fsync(fd)
@@ -253,7 +312,7 @@ class UsageStore:
     def _locked(self) -> Iterator[IO[bytes]]:
         self._create_if_missing()
         try:
-            fd = os.open(self._path, os.O_RDWR)
+            fd = os.open(self._path, os.O_RDWR | _O_BINARY)
         except OSError as exc:
             raise UsageFileError(self._path, f"開けません（{exc.strerror or type(exc).__name__}）") from exc
         handle = os.fdopen(fd, "r+b")
@@ -330,7 +389,10 @@ class UsageStore:
                 raise broken(f"{where}.{key}")
 
     def _write(self, handle: IO[bytes], data: dict[str, Any]) -> None:
-        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        try:
+            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (ValueError, OverflowError, UnicodeError):  # 有限でない数など。書かずに止める（今のファイルは変えない）
+            raise UsageFileError(self._path, "書けません（数が有限でない、または文字が書けない値があります）") from None
         try:
             handle.seek(0)
             handle.write(payload)  # 先に書いてから長さを切る（途中で止まっても空にならない）
@@ -356,7 +418,7 @@ class UsageStore:
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | _O_BINARY, 0o600)
         except OSError as exc:
             raise UsageFileError(path, f"開けません（{exc.strerror or type(exc).__name__}）") from exc
         handle = os.fdopen(fd, "r+b")
@@ -392,18 +454,22 @@ class UsageStore:
                 when, usage_id = row["when"], row["id"]
                 release = row.get("release", False)
                 profile_id = row.get("profile_id")
+                worst = row.get("assume_worst", False)
                 valid = (
                     isinstance(usage_id, str)
                     and isinstance(release, bool)
+                    and isinstance(worst, bool)
                     and (profile_id is None or isinstance(profile_id, str))
                     and _is_finite(when)
                     and all(v is None or (_is_finite(v) and v >= 0) for v in (tokens_in, tokens_out, cost))
                 )
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, OverflowError):
                 valid = False
             if not valid:  # 精算前の料金が読めない：送らずに止める（自動では捨てない）
                 raise UsageFileError(path, f"{number} 行目が読めません（未精算の料金の記録が壊れています）")
-            items.append(_Deferred(tokens_in, tokens_out, cost, float(when), usage_id, release, profile_id=profile_id))
+            items.append(
+                _Deferred(tokens_in, tokens_out, cost, float(when), usage_id, release, assume_worst=worst, profile_id=profile_id)
+            )
         return items
 
     @property
@@ -428,7 +494,7 @@ class UsageStore:
         path = self._unsettled_file(item.usage_id)
         self.unsettled_dir.mkdir(parents=True, exist_ok=True)
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
         except FileExistsError:
             return  # 同じ印は、もう預けてある
         try:
@@ -472,6 +538,7 @@ class UsageStore:
         usage_id: str | None = None,
         release: bool = False,
         profile_id: str | None = None,
+        assume_worst: bool = False,
     ) -> None:
         """月の合計に足せなかった使用量を預ける。次の確認（reserve）のロックの中で足す。足せない間は送らない。
 
@@ -483,23 +550,32 @@ class UsageStore:
            （inflight）を書いてあるので、別のプロセス・再起動の後は、それが精算されないまま残っている呼び出しとして見つかり、
            送りを止められる（reserve の usage_id）
         usage_id は足したかを見分ける印（同じ印は1回しか足さない）。release が真なら、金額を足さず「送信中」の記録を外すだけ。
+        assume_worst が真なら、足すときに「上限に来たとみなす」呼び出しに数える（add_usage と同じ）。
+        トークン数・料金は add_usage と同じく、数えてよい値に直してから預ける。
         """
-        moment = self._clock() if when is None else when
+        moment = self._clock() if when is None or not _is_finite(when) else float(when)
         item = _Deferred(
-            input_tokens, output_tokens, cost_yen, moment, usage_id or uuid.uuid4().hex, release, profile_id=profile_id
+            _clean_tokens(input_tokens),
+            _clean_tokens(output_tokens),
+            _clean_cost(cost_yen),
+            moment,
+            usage_id or uuid.uuid4().hex,
+            release,
+            assume_worst=assume_worst,
+            profile_id=profile_id,
         )
-        line = self._line_of(item)
         try:
+            line = self._line_of(item)
             with self._pending_locked(create=True) as handle:
                 assert handle is not None
                 handle.seek(0, os.SEEK_END)
                 handle.write(line)
                 handle.flush()
                 os.fsync(handle.fileno())
-        except (UsageFileError, OSError):
+        except (UsageFileError, OSError, ValueError):  # ValueError：書けない文字の印など（JSON にできない）
             try:
                 self._write_unsettled(item)
-            except OSError:
+            except (OSError, ValueError):
                 with _DEFERRED_LOCK:
                     _DEFERRED.setdefault(self._key, []).append(item)
         _live_remove(item.usage_id)  # 送信は終わっている（精算が済んでいないだけ）
@@ -571,6 +647,8 @@ class UsageStore:
             if item.usage_id in applied:
                 continue
             if not item.release:
+                if isinstance(marked, dict) and _is_finite(marked.get("when")):
+                    item = replace(item, when=float(marked["when"]))  # 予約した月に足す（回数を数えた月と同じ月）
                 UsageStore._add_to_month(data["months"], item)
                 profile_id = item.profile_id
                 if profile_id is None and isinstance(marked, dict):
@@ -593,7 +671,7 @@ class UsageStore:
         if item.output_tokens is not None:
             entry["output_tokens"] += item.output_tokens
         if item.cost_yen is not None:
-            entry["cost_yen"] += item.cost_yen
+            entry["cost_yen"] = min(entry["cost_yen"] + item.cost_yen, sys.float_info.max)  # 有限のまま（数えすぎの側）
         if item.cost_yen is None and (item.input_tokens is None or item.output_tokens is None):
             entry["unknown_usage_calls"] += 1  # 料金を出せなかった（料金もトークンも分からない、またはトークンが欠けている）
         if item.assume_worst:
@@ -653,7 +731,10 @@ class UsageStore:
             self._apply(data, pending)
             if check_money:
                 self._block_on_unsettled(data)
-            calls = [float(t) for t in data["calls"] if now - t < DAY_SECONDS]
+            # 時計が戻ったとき：未来の時刻は「今」に直して書き戻す（直前の窓に数え、時間がたてば外れる。永久には数えない）
+            clamped = any(float(t) > now for t in data["calls"])
+            calls = [min(float(t), now) for t in data["calls"]]
+            calls = [t for t in calls if now - t < DAY_SECONDS]
             kind = limit_kind if limit_kind is not None else (LIMIT_YEN if check_money else None)
             if profile_id is not None and limit_kind is not None:
                 source_months = data["profile_months"].get(profile_id, {})
@@ -676,7 +757,7 @@ class UsageStore:
                     data["inflight"][usage_id] = {"when": now, "profile_id": profile_id}
                     marked = True
             data["calls"] = calls
-            if hit is None or pending:
+            if hit is None or pending or clamped:
                 try:
                     self._write(handle, data)
                 except UsageFileError:
@@ -713,7 +794,7 @@ class UsageStore:
                 return LimitHit(name, value, current)
         if kind is None or kind == LIMIT_NONE:
             return None
-        month = {**_empty_month(), **months.get(month_key(now), {})}
+        month = _month_view(months, now)
         unknown = month["unknown_settled_calls"] > 0  # 料金もトークンも分からないまま精算した呼び出しがある月は、安全側に倒して上限に来たとみなす
         if kind == LIMIT_YEN:
             cap = limits.monthly_yen if limit_value is None else limit_value
@@ -754,17 +835,29 @@ class UsageStore:
         when: float | None = None,
         usage_id: str | None = None,
         profile_id: str | None = None,
+        assume_worst: bool = False,
     ) -> None:
         """月の合計に足す（PC 全体と、profile_id があればそのプロファイルの両方）。
         トークンが分からない（None）ときは、合計に足さず「分からなかった呼び出し」を1つ足す。
+        トークン数は MAX_TOKENS_PER_CALL を越えたら「分からない」、料金は有限でなければ「分からない」・大きすぎれば MAX_COST_YEN にする。
+        assume_worst が真なら、その月の上限の判定で上限に来たとみなす（費用・トークンで縛るのに使用量が分からなかった呼び出し）。
+        月は、その呼び出しの「送信中」の記録があれば、予約した時刻の月（回数を数えた月と同じ）。
 
         その呼び出しの「送信中」の記録も、同じ書き込みで外れる。足せなければ UsageFileError（呼ぶ側が同じ usage_id で
         defer_usage に預ける）。書き込みの後の同期の失敗などで「足したのに例外」になっても、同じ usage_id は計数ファイルに
         足した印として残っているので、預け直しで二重には足さない。
         """
-        moment = self._clock() if when is None else when
+        moment = self._clock() if when is None or not _is_finite(when) else float(when)
         self._settle(
-            _Deferred(input_tokens, output_tokens, cost_yen, moment, usage_id or uuid.uuid4().hex, profile_id=profile_id)
+            _Deferred(
+                _clean_tokens(input_tokens),
+                _clean_tokens(output_tokens),
+                _clean_cost(cost_yen),
+                moment,
+                usage_id or uuid.uuid4().hex,
+                assume_worst=assume_worst,
+                profile_id=profile_id,
+            )
         )
 
     def release(self, usage_id: str, *, when: float | None = None) -> None:
@@ -783,6 +876,23 @@ class UsageStore:
             key=lambda pair: pair[1],
         )
 
+    def unsettled_details(self) -> list[UnsettledCall]:
+        """精算されていない「送信中」の記録の詳しい並び（予約した時刻の順。このプロセスで送信中のものを除く）。ファイルが無ければ空。
+
+        人が精算する画面・コマンドが見せるためのもの。精算は resolve_inflight（使用量が分かった・分からない）か
+        release（送られていなかったと確かめた）で行う。
+        """
+        if not self._path.exists():
+            return []
+        with self._locked() as handle:
+            data = self._read(handle)
+        found = [
+            UnsettledCall(usage_id, float(entry["when"]), entry.get("profile_id"))
+            for usage_id, entry in data["inflight"].items()
+            if not _is_live(usage_id)
+        ]
+        return sorted(found, key=lambda call: call.when)
+
     def resolve_inflight(
         self,
         usage_id: str,
@@ -798,8 +908,9 @@ class UsageStore:
         安全側に倒して上限に来たとみなす（金額が分からないまま、上限を越えて送らないため）。
         送られていなかったと確認できたときは、金額を足さずに外す release を使う。
         """
-        unknown = input_tokens is None and output_tokens is None and cost_yen is None
-        self._settle(_Deferred(input_tokens, output_tokens, cost_yen, self._clock(), usage_id, assume_worst=unknown))
+        tokens_in, tokens_out, cost = _clean_tokens(input_tokens), _clean_tokens(output_tokens), _clean_cost(cost_yen)
+        unknown = tokens_in is None and tokens_out is None and cost is None
+        self._settle(_Deferred(tokens_in, tokens_out, cost, self._clock(), usage_id, assume_worst=unknown))
 
     def month_totals(self, month: str | None = None, *, profile_id: str | None = None) -> MonthTotals:
         """月ごとの合計（month は "2026-11" の形。省略すると今の月）。profile_id があれば、そのプロファイルの合計。

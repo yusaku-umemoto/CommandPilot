@@ -184,7 +184,8 @@ def test_in_a_tcl_prompt_a_show_line_with_a_hidden_reload_asks_for_approval():
     for command in ("show version", "show version; reload", "show version [exec reload]"):
         gate, human = cisco_gate()
         result = evaluate(gate, command, prompt="R1(tcl)#")
-        assert result.lines[0].category.value == "unknown", command
+        # ; の後ろの reload は区切って分類するので危険（2026-12-09 のバグ調査の直し）。どちらでも承認を聞く
+        assert result.lines[0].category.value == ("danger" if ";" in command else "unknown"), command
         assert human.approvals_asked == 1, command
         assert result.lines[0].category.value != "read"
 

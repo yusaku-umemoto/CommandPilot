@@ -16,6 +16,9 @@ PartsPilot の「作業の記録の退避」（PartsPilot ADR-0075）から呼�
 本体（書き出し・消す・戻す。排他のロック ``data/records.lock`` を掛ける。一覧は何も変えないのでロックしない）→ 監査ログに1行 → ``result`` か ``error``。
 受け付けた後に断ったときも、監査ログに outcome ``rejected`` と code で1行書く（呼んだソフトと correlation_id が分かる前に断った依頼は書かない）。
 
+**戻す作業記録の中身**：ZIP の中身は信用しないデータ。作業記録は書く前に中身（UTF-8・1行ずつ JSON のオブジェクト・出来事の種類の形・
+事実の文などの型と長さ・大きさ）を確かめ、合わないものは戻さない（``skipped``）。戻した記録は続けての質問の引き継ぎとして LLM へ渡る調査メモに入るため。
+
 **ファイルの名前を出さない**：標準出力・標準エラー・誤りの文・監査ログに、ファイルの名前もパスも入れない（種類ごとの件数と大きさだけ）。
 例外は、書き出しの ``result.files`` にある ZIP のパス。
 
@@ -113,6 +116,14 @@ REASON_TRASH_UNAVAILABLE: Final = "trash_unavailable"
 _OUTSIDE_MANIFEST: Final = "outside_manifest"  # manifest に無い（組のもう片方が理由になるとき、changed として数える）
 
 _TASK_SUFFIX = archive.SUFFIX
+
+# 戻す作業記録の中身の確かめ（ZIP の中身は信用しないデータ。戻した記録は、続けての質問の引き継ぎ（memo_added の事実の文など）として
+# LLM へ渡る調査メモに入るので、形の合わない記録・大きすぎる記録は戻さない）
+MAX_TASK_IMPORT_BYTES: Final = 64 * 1024 * 1024  # 作業記録1つの大きさの上限
+MAX_TASK_LINE_CHARS: Final = 1024 * 1024  # 1行の長さの上限
+MAX_RECORD_TEXT_CHARS: Final = 8_000  # 事実の文・基本情報の中身・依頼の整理の文の長さの上限（調査メモの上限と同じ）
+MAX_RECORD_COMMAND_CHARS: Final = 16_000  # 事実の根拠のコマンドの長さの上限（まとめて送った手は「 ; 」でつないである）
+_EVENT_TYPE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _NUMBER_AT_END = re.compile(r"(?P<base>.+) \((?P<number>\d+)\)")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -984,6 +995,93 @@ def _import(
         _restore_group(places, bundle, group, data, clock)
 
 
+def _short_text(value: object, limit: int) -> bool:
+    return isinstance(value, str) and len(value) <= limit
+
+
+def _task_row_ok(row: object) -> bool:
+    """作業記録の1行が、戻してよい形か（JSON のオブジェクト・出来事の種類の形・読む側が使う欄の型と長さ）。"""
+    if not isinstance(row, dict):
+        return False
+    kind = row.get("type")
+    if not isinstance(kind, str) or _EVENT_TYPE.fullmatch(kind) is None:
+        return False
+    seq = row.get("seq")
+    if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int) or seq < 1):
+        return False
+    if kind == "memo_added":
+        if "statement" in row and not _short_text(row["statement"], MAX_RECORD_TEXT_CHARS):
+            return False
+        source = row.get("source")
+        if source is not None:
+            if not isinstance(source, dict):
+                return False
+            if "command" in source and not _short_text(source["command"], MAX_RECORD_COMMAND_CHARS):
+                return False
+            if "file" in source and not _short_text(source["file"], MAX_RECORD_TEXT_CHARS):
+                return False
+            for key in ("line_start", "line_end"):
+                if key in source and (isinstance(source[key], bool) or not isinstance(source[key], int)):
+                    return False
+    elif kind == "device_info_text":
+        items = row.get("items")
+        if items is not None:
+            if not isinstance(items, list):
+                return False
+            for item in items:
+                if not isinstance(item, dict) or not _short_text(item.get("key", ""), MAX_RECORD_TEXT_CHARS):
+                    return False
+                if not _short_text(item.get("text", ""), MAX_RECORD_TEXT_CHARS):
+                    return False
+    elif kind == "intake_done":
+        if "purpose" in row and not _short_text(row["purpose"], MAX_RECORD_TEXT_CHARS):
+            return False
+        conditions = row.get("conditions")
+        if conditions is not None:
+            if not isinstance(conditions, list):
+                return False
+            for item in conditions:
+                if not isinstance(item, dict) or not _short_text(item.get("id", ""), 64) or not _short_text(item.get("text", ""), MAX_RECORD_TEXT_CHARS):
+                    return False
+    return True
+
+
+def task_content_ok(data: bytes) -> bool:
+    """戻す作業記録の中身が、戻してよい形か（大きさ・UTF-8・行ごとの形）。合わない記録は戻さない（skipped）。"""
+    if len(data) > MAX_TASK_IMPORT_BYTES:
+        return False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if len(line) > MAX_TASK_LINE_CHARS:
+            return False
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return False
+        if not _task_row_ok(row):
+            return False
+    return True
+
+
+def _task_in_zip_ok(bundle: zipfile.ZipFile, restore: _Restore) -> bool:
+    """ZIP の中の作業記録の中身を読んで確かめる（書く前）。読めなければ偽。書くときに大きさと SHA-256 を manifest と照らすので、確かめた中身と同じものが書かれる。"""
+    if restore.entry.size > MAX_TASK_IMPORT_BYTES:
+        return False
+    try:
+        with bundle.open(restore.info) as handle:
+            data = handle.read(MAX_TASK_IMPORT_BYTES + 1)
+    except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+        return False
+    if len(data) != restore.entry.size or hashlib.sha256(data).hexdigest() != restore.entry.sha256:
+        return False
+    return task_content_ok(data)
+
+
 def _restore_group(places: Places, bundle: zipfile.ZipFile, group: list[_Restore], data: ImportData, clock: Callable[[], datetime]) -> None:
     first = group[0]
     if first.kind == KIND_AUDIT:
@@ -998,6 +1096,9 @@ def _restore_group(places: Places, bundle: zipfile.ZipFile, group: list[_Restore
         data.count(CATEGORY, "restored" if _extract(bundle, first, target) else "skipped")
         return
     states = [_state(item.directory / item.name, item.entry) for item in group]
+    if first.kind == KIND_TASK and any(state != "same" for state in states) and not _task_in_zip_ok(bundle, first):
+        data.count(CATEGORY, "skipped", len(group))  # 書く前に中身を確かめる（同じ中身がもうあるときは書かないので、確かめない）
+        return
     if "differ" not in states:
         for item, state in zip(group, states, strict=True):
             if state == "same":

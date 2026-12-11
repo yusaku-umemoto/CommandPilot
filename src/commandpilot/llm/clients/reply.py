@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from commandpilot.llm.clients.client import LLMError
+from commandpilot.llm.clients.client import LLMError, LLMResponseError
 from commandpilot.llm.clients.http_json import is_retryable
 from commandpilot.llm.clients.wire import chat_text, responses_text
 
@@ -133,8 +133,15 @@ def anthropic_format(shape: ReplyShape) -> dict[str, Any]:
 # --- 読む値 ---
 
 
+# 1回の呼び出しで数えてよいトークン数の上限（入力・出力それぞれ）。今のモデルの読める量（最大で1,000万程度）より十分に大きい。
+# これを越える値は壊れた応答とみて「分からない」（None）にする（桁の大きすぎる数で料金の計算・数えるファイルが壊れないように）
+MAX_TOKENS_PER_CALL = 100_000_000
+
+
 def _count(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_TOKENS_PER_CALL:
+        return value
+    return None
 
 
 def _usage(data: dict[str, Any], input_name: str, output_name: str) -> tuple[int | None, int | None]:
@@ -199,6 +206,127 @@ def anthropic_reply(data: Any) -> Reply | None:
     has_text = bool(texts)
     tokens_in, tokens_out = _usage(data, "input_tokens", "output_tokens")
     return Reply("".join(texts), tokens_in, tokens_out, finish, truncated, has_text)
+
+
+# --- 送る本文の文字と、応答の読み方の上限（urllib の部品用。2026-12-09。http_json は写し元のまま直さない） ---
+
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024  # 応答の本文の上限（LLM の答えはこれより十分に小さい）
+MAX_EVENT_LINE_BYTES = 4 * 1024 * 1024  # 流す応答の1行の上限
+DEADLINE_FACTOR = 4  # 1回の送信の全体の締め切り = 1回の読み取りの待ち時間（timeout）× この数
+_READ_CHUNK = 65536
+_monotonic = time.monotonic  # テストで差し替える
+
+
+def ensure_utf8(*texts: str) -> None:
+    """送る文が UTF-8 にできるか（対になっていないサロゲートが無いか）。できなければ送らずに LLMResponseError。"""
+    try:
+        for text in texts:
+            text.encode("utf-8")
+        return
+    except UnicodeEncodeError:
+        pass
+    raise LLMResponseError()  # except の外で作る（元の例外を __context__ につながない）
+
+
+def utf8(text: str) -> bytes:
+    """送る本文を UTF-8 にする。できなければ送らずに LLMResponseError。"""
+    ensure_utf8(text)
+    return text.encode("utf-8")
+
+
+class _ResponseTooLarge(ValueError):
+    """応答が大きすぎる（send_once・stream_once は ValueError を LLMResponseError に写す）。"""
+
+
+class _PastDeadline(TimeoutError):
+    """1回の送信の全体の締め切りを過ぎた（OSError の仲間なので、send_once・stream_once は LLMConnectionError に写す）。"""
+
+
+def new_deadline(timeout: float | None) -> float:
+    """今から数えた、1回の送信の全体の締め切り（時刻）。timeout × DEADLINE_FACTOR 秒あと（LimitedOpener と同じ値）。"""
+    wait = 60.0 if timeout is None else float(timeout)
+    return _monotonic() + wait * DEADLINE_FACTOR
+
+
+def check_deadline(deadline: float) -> None:
+    """締め切りを過ぎていれば、LimitedOpener と同じ種類（OSError の仲間。LLMConnectionError に写る）を出す。"""
+    if _monotonic() > deadline:
+        raise _PastDeadline()
+
+
+def remaining(deadline: float) -> float:
+    """締め切りまでの残りの秒（過ぎていれば 0）。"""
+    return max(0.0, deadline - _monotonic())
+
+
+class _LimitedResponse:
+    """応答の読み方に、大きさの上限と全体の締め切りを足す包み。1回の読み取りの待ちは、今までどおり timeout まで。"""
+
+    def __init__(self, inner: Any, deadline: float) -> None:
+        self._inner = inner
+        self._deadline = deadline
+        self._total = 0
+
+    def __enter__(self) -> _LimitedResponse:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._inner.close()
+
+    def __getattr__(self, name: str) -> Any:  # headers・status など
+        return getattr(self._inner, name)
+
+    def _count(self, size: int) -> None:
+        self._total += size
+        if self._total > MAX_RESPONSE_BYTES:
+            raise _ResponseTooLarge()
+
+    def _check_time(self) -> None:
+        if _monotonic() > self._deadline:
+            raise _PastDeadline()
+
+    def read(self, amt: int | None = None) -> bytes:
+        read1 = getattr(self._inner, "read1", None)
+        if read1 is None:  # 届いた分だけ返す読み方が無い：上限の1つ先まで1回で読む
+            self._check_time()
+            data = self._inner.read(MAX_RESPONSE_BYTES + 1 if amt is None else amt)
+            self._count(len(data))
+            return data
+        pieces: list[bytes] = []
+        while amt is None or sum(map(len, pieces)) < amt:
+            self._check_time()
+            want = _READ_CHUNK if amt is None else min(_READ_CHUNK, amt - sum(map(len, pieces)))
+            chunk = read1(want)
+            if not chunk:
+                break
+            self._count(len(chunk))
+            pieces.append(chunk)
+        return b"".join(pieces)
+
+    def readline(self, limit: int = -1) -> bytes:
+        self._check_time()
+        cap = MAX_EVENT_LINE_BYTES if limit is None or limit < 0 else min(limit, MAX_EVENT_LINE_BYTES)
+        line = self._inner.readline(cap)
+        self._count(len(line))
+        if len(line) >= MAX_EVENT_LINE_BYTES and not line.endswith(b"\n"):
+            raise _ResponseTooLarge()  # 1行が長すぎる
+        return line
+
+
+class LimitedOpener:
+    """urllib の開く部品を包み、応答の本文を MAX_RESPONSE_BYTES まで・全体を timeout × DEADLINE_FACTOR 秒までにする。
+
+    越えたら、send_once・stream_once の今の写し方で、大きすぎは LLMResponseError、締め切りは LLMConnectionError になる。
+    HTTPError（3xx・4xx・5xx）はそのまま外へ出す（エラーの本文は http_json が先頭だけ読む）。
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def open(self, request: Any, timeout: float | None = None) -> _LimitedResponse:
+        wait = 60.0 if timeout is None else float(timeout)
+        deadline = _monotonic() + wait * DEADLINE_FACTOR
+        return _LimitedResponse(self._inner.open(request, timeout=timeout), deadline)
 
 
 # --- 送って読む（urllib の部品用。send_once は直さず、読む関数の中で結果を受け取る） ---

@@ -302,6 +302,8 @@ def merge_changes(changes: Sequence[EditChange]) -> EditChange:
     """続けて行った直しの記述をつなぎ合わせる（どの欄も並び）。"""
     merged: dict[str, tuple[Any, ...]] = {}
     for item in dataclasses.fields(EditChange):
+        if item.name == "imported":  # 取り込みだけが付ける件数（並びではない）。つなぎ合わせる直しには付かない
+            continue
         merged[item.name] = tuple(value for change in changes for value in getattr(change, item.name))
     return EditChange(**merged)
 

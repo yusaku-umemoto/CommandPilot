@@ -110,7 +110,7 @@ def _records(
         for notice in outcome.notices:
             print(_mask(notice), file=err)
         if outcome.error_code is not None:
-            print(f"pilot-call {operation}：{outcome.error_message}", file=err)
+            print(f"pilot-call {operation}：{_mask(outcome.error_message or '')}", file=err)
             writer.error(outcome.error_code, _mask(outcome.error_message or ""))
             return outcome.exit_code
         writer.write(

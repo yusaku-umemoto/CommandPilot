@@ -22,9 +22,11 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -140,35 +142,96 @@ def _features_of(operations: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
     return tuple(found)
 
 
+def _child_env() -> dict[str, str]:
+    """子に渡す環境変数：API キーの類を除いたもの（相手のソフトに LLM のキーを渡さない）。"""
+    from commandpilot.llm.cli_env import cli_env  # noqa: PLC0415 - 循環を避けて使うときに読む
+
+    return cli_env()
+
+
+def _session_kwargs() -> dict[str, Any]:
+    """子をまとめて止められるよう、Windows は新しいプロセスグループ、Mac・Linux は新しいセッションで起こす引数。"""
+    if sys.platform == "win32":
+        return {"creationflags": _no_window_flags() | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
+
+
+CAPABILITIES_READER_GRACE_SECONDS: Final = 0.5  # 直の子が終わってから、標準出力の残りを待つ時間（孫が出力を持ち続けても、ここで切る）
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """子のまとめ（孫を含む）を終わらせる。直の子が先に終わっていても、同じグループの孫を止める（Mac・Linux）。"""
+    if sys.platform == "win32":
+        kill_tree(process)
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)  # start_new_session で起こしたので、グループの番号は子のプロセスの番号
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    if process.poll() is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
 def run_capabilities(cli: Path) -> dict[str, Any] | None:
-    """``<CLI> pilot-call capabilities`` を呼び、JSON のオブジェクトを返す。シェルは使わず、標準入力は空、10秒・1MiB まで。読めなければ None。"""
+    """``<CLI> pilot-call capabilities`` を呼び、JSON のオブジェクトを返す。シェルは使わず、標準入力は空、10秒・1MiB まで。読めなければ None。
+
+    新しいセッションで起こし、時間切れ・終わった後は孫も含めて止める（孫が標準出力を持ったままでも、上限の秒数で戻る）。"""
     try:
         process = subprocess.Popen(  # noqa: S603 - 引数の並びで呼ぶ（シェルを使わない）
             [str(cli), "pilot-call", "capabilities"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            creationflags=_no_window_flags(),
+            env=_child_env(),
+            **_session_kwargs(),
         )
     except (OSError, ValueError):
         return None
-    timer = threading.Timer(CAPABILITIES_TIMEOUT_SECONDS, process.kill)
-    timer.start()
+    chunks: list[bytes] = []
+    reader_done = threading.Event()
+    stream = process.stdout
+    assert stream is not None
+
+    def read_all() -> None:
+        total = 0
+        try:
+            while total <= CAPABILITIES_MAX_BYTES:
+                chunk = stream.read1(65536) if hasattr(stream, "read1") else stream.read(65536)
+                if not chunk:
+                    return
+                chunks.append(chunk)
+                total += len(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            reader_done.set()
+
+    reader = threading.Thread(target=read_all, name="capabilities-reader", daemon=True)
+    reader.start()
+    deadline = time.monotonic() + CAPABILITIES_TIMEOUT_SECONDS
+    timed_out = False
     try:
-        assert process.stdout is not None
-        raw = process.stdout.read(CAPABILITIES_MAX_BYTES + 1)
-    except (OSError, ValueError):
-        raw = b""
+        process.wait(timeout=CAPABILITIES_TIMEOUT_SECONDS)
+        reader_done.wait(timeout=max(0.0, min(CAPABILITIES_READER_GRACE_SECONDS, deadline - time.monotonic())))
+    except subprocess.TimeoutExpired:
+        timed_out = True
     finally:
-        timer.cancel()
-        if process.poll() is None:
-            process.kill()
+        _kill_group(process)  # 直の子が終わっていても、標準出力を持ち続ける孫がいれば止める
         try:
             process.wait(timeout=KILL_WAIT_SECONDS)
         except subprocess.TimeoutExpired:
             pass
-        if process.stdout is not None:
-            process.stdout.close()
+        reader.join(timeout=KILL_WAIT_SECONDS)
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+    if timed_out:
+        return None
+    raw = b"".join(chunks)
     if not raw or len(raw) > CAPABILITIES_MAX_BYTES:
         return None
     try:
@@ -176,6 +239,33 @@ def run_capabilities(cli: Path) -> dict[str, Any] | None:
     except (ValueError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _untrusted_reason(cli: Path, *, container: Path | None, platform: str | None = None) -> str | None:
+    """実行の前に確かめる：通常のファイルで、自動で見つけた場所なら実体が container の中にあり、持ち主が自分か root で、
+    他人（group・other）が書けない（親フォルダも）。Windows は ACL なので見ない。問題があればその理由、なければ None。"""
+    if (platform or sys.platform) == "win32":
+        return None
+    try:
+        info = cli.stat()
+        parent_info = cli.parent.stat()
+    except OSError:
+        return "ファイルを調べられません"
+    if not stat.S_ISREG(info.st_mode):
+        return "通常のファイルではありません"
+    if container is not None:
+        try:
+            if not cli.resolve(strict=True).is_relative_to(container.resolve()):
+                return "実体が探した場所の外にあります"
+        except (OSError, RuntimeError):
+            return "実体を調べられません"
+    uid = os.geteuid()
+    for what, entry in (("ファイル", info), ("親のフォルダ", parent_info)):
+        if entry.st_uid not in (uid, 0):
+            return f"{what}の持ち主が自分でも root でもありません"
+        if entry.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not (what == "親のフォルダ" and entry.st_mode & stat.S_ISVTX):
+            return f"{what}に他の人が書けます"
+    return None
 
 
 @dataclass
@@ -189,6 +279,8 @@ class Environment:
     launch_services: Callable[[str], Path | None] = _default_launch_services
     probe: Callable[[Path], dict[str, Any] | None] = run_capabilities
     is_file: Callable[[Path], bool] = lambda path: path.is_file()  # noqa: E731
+    # 実行の前の確かめ（通常のファイル・持ち主・書き込み権・シンボリックリンクの行き先）。問題の理由か None を返す。第2引数は自動で見つけた場所の入れ物（設定の場所は None）
+    trusted: Callable[[Path, Path | None], str | None] = lambda cli, container: _untrusted_reason(cli, container=container)  # noqa: E731
 
 
 def _own_app(executable: Path) -> Path | None:
@@ -223,6 +315,12 @@ def _candidates(spec: PeerSpec, configured: str, env: Environment) -> Iterator[t
             yield FOUND_LAUNCH_SERVICES, located / "Contents" / "MacOS" / spec.mac_cli
 
 
+def _container(cli: Path) -> Path:
+    """自動で見つけた CLI の入れ物：Mac は ``….app``、それ以外は CLI のあるフォルダ（シンボリックリンクの実体がこの中にあることを求める）。"""
+    app = _own_app(cli)
+    return app if app is not None else cli.parent
+
+
 def _text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -241,6 +339,11 @@ def find_peer(product: str, *, configured: str = "", env: Environment | None = N
         label = FOUND_LABELS[where]
         if not environment.is_file(cli):
             tried.append((label, "ファイルがありません"))
+            continue
+        container = None if where == FOUND_SETTINGS else _container(cli)
+        problem = environment.trusted(cli, container)
+        if problem is not None:
+            tried.append((label, problem))
             continue
         data = environment.probe(cli)
         if data is None:
@@ -271,19 +374,21 @@ def find_peer(product: str, *, configured: str = "", env: Environment | None = N
 def spawn(argv: Sequence[str | os.PathLike[str]], *, env: dict[str, str] | None = None) -> subprocess.Popen[bytes]:
     """標準入出力だけでつなぐ子プロセスを起こす（ポートは開かない・シェルは使わない・標準エラーは捨てる）。
     まとめて止められるよう、Windows は新しいプロセスグループ、Mac・Linux は新しいセッションで起こす。"""
-    kwargs: dict[str, Any] = {}
-    if sys.platform == "win32":
-        kwargs["creationflags"] = _no_window_flags() | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        kwargs["start_new_session"] = True
+    kwargs = _session_kwargs()
     return subprocess.Popen(  # noqa: S603 - 引数の並びで呼ぶ（シェルを使わない）
         [str(item) for item in argv],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        env=env,
+        env=env if env is not None else _child_env(),  # 渡されなければ、API キーの類を除いた環境
         **kwargs,
     )
+
+
+def _taskkill_path() -> str:
+    """Windows の taskkill の絶対パス（PATH 上の同名のものは使わない）。"""
+    root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or r"C:\Windows"
+    return str(Path(root) / "System32" / "taskkill.exe")
 
 
 def kill_tree(process: subprocess.Popen[bytes]) -> None:
@@ -293,7 +398,7 @@ def kill_tree(process: subprocess.Popen[bytes]) -> None:
     try:
         if sys.platform == "win32":
             subprocess.run(  # noqa: S603, S607
-                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                [_taskkill_path(), "/T", "/F", "/PID", str(process.pid)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

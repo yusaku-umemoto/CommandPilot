@@ -145,7 +145,8 @@ def _cell_value(cell: Node, strings: list[str], styles: _Styles, epoch_1904: boo
         return ""
     if kind == "s":
         try:
-            return strings[int(raw)]
+            index = int(raw)
+            return strings[index] if index >= 0 else ""  # 負の番号は後ろから数える意味にならないよう空にする
         except (ValueError, IndexError):
             return ""
     if kind == "b":

@@ -21,6 +21,7 @@ from typing import TextIO
 
 from commandpilot.cli.exit_codes import ExitCode
 from commandpilot.cli.render import _dump, _pad, _width
+from commandpilot.cli.render_audit import safe
 
 NEED_TTY_MESSAGE = "資格情報の追加・パスワードの入れ直し・削除は、人が端末で打つときだけできます（標準入力と標準出力の両方が端末のときだけ）"
 LIST_HEADER = ("名前", "ユーザー名", "種類", "パスワード", "特権のパスワード")
@@ -100,7 +101,7 @@ def run(args, locations, out: TextIO, err: TextIO, *, stdin: TextIO, stdin_is_tt
         try:
             items = book.list()
         except CredentialError as exc:
-            print(exc, file=err)
+            print(safe(str(exc)), file=err)
             return int(ExitCode.ANOMALY)
         secrets = _secrets_of(book, items)  # 控えだけを見る。OS の保管庫の鍵は読まない（REQ-69）
         print(render_list_json(items, secrets) if args.json else render_list(items, secrets), file=out)
@@ -167,7 +168,7 @@ def _failed(exc: Exception, err: TextIO) -> int:
     if isinstance(exc, SecretValueRejected):
         print("秘密の値が使えません（空・長すぎる（1024 文字まで）・改行やタブなどの制御文字、のどれかです）", file=err)
         return int(ExitCode.REJECTED)
-    print(exc, file=err)
+    print(safe(str(exc)), file=err)
     return int(ExitCode.REJECTED if isinstance(exc, CredentialsInputError) else ExitCode.ANOMALY)
 
 
@@ -182,11 +183,16 @@ def _add(book, name: str, session: _Typing, err: TextIO) -> int:  # noqa: ANN001
     except EOFError:
         print("入力が途中で終わりました。何も書いていません", file=err)
         return int(ExitCode.REJECTED)
+    no_password = False
     if auth_text == "password":
-        secret = session.secret_twice("パスワード（入力は見えません）：")
+        secret = session.secret_twice("パスワード（入力は見えません。パスワードなしの機器は Enter）：")
         if secret is None:
             print("2回の入力が違います。何も書いていません", file=err)
             return int(ExitCode.REJECTED)
+        if secret == "":
+            no_password = _ask_no_password(session, err)
+            if no_password is None:
+                return int(ExitCode.REJECTED)
     else:
         secret = session.secret_twice("鍵のパスフレーズ（なければ Enter）：")
         if secret is None:
@@ -197,10 +203,22 @@ def _add(book, name: str, session: _Typing, err: TextIO) -> int:  # noqa: ANN001
     if enable is None:
         print("2回の入力が違います。何も書いていません", file=err)
         return int(ExitCode.REJECTED)
-    created = book.add(name, username, auth_text, secret, key_file=key_file, enable=enable or None)
+    created = book.add(name, username, auth_text, secret, key_file=key_file, enable=enable or None, no_password=no_password)
     del secret, enable
     print(f"追加しました：{created.name}", file=err)
     return int(ExitCode.OK)
+
+
+def _ask_no_password(session: _Typing, err: TextIO) -> bool | None:
+    """パスワードが空のとき、「パスワードなし」で保存するかを聞く（打ち忘れと分けるため。決定者 2026-12-09）。y なら真、それ以外は None（何も書かない）。"""
+    try:
+        answer = session.line("パスワードが空です。パスワードなし（ユーザー名の後、Enter だけでログインする機器）として保存しますか（y/N）：")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("何も書いていません", file=err)
+    return None
 
 
 def _set_password(book, name: str, enable: bool, session: _Typing, err: TextIO) -> int:  # noqa: ANN001
@@ -218,7 +236,12 @@ def _set_password(book, name: str, enable: bool, session: _Typing, err: TextIO) 
     if value is None:
         print("2回の入力が違います。何も書いていません", file=err)
         return int(ExitCode.REJECTED)
-    updated = book.set_secret(current.name, value or None, enable=enable)
+    no_password = False
+    if value == "" and not enable and current.auth == "password":
+        no_password = _ask_no_password(session, err)
+        if no_password is None:
+            return int(ExitCode.REJECTED)
+    updated = book.set_secret(current.name, value or None, enable=enable, no_password=no_password)
     del value
     print(f"入れ直しました：{updated.name}", file=err)
     return int(ExitCode.OK)
@@ -231,7 +254,7 @@ def _remove(book, name: str, session: _Typing, err: TextIO) -> int:  # noqa: ANN
         return int(ExitCode.REJECTED)
     using, unchecked = book.devices_using_report(current.name)
     if unchecked is not None:  # 読めなかったときは、「使っている機器はない」と見せない
-        print(unchecked, file=err)
+        print(safe(str(unchecked)), file=err)
         print("使っている機器があるかもしれません。消すと、その機器は自動ログインせず、手で入力になります", file=err)
     elif using:
         print(f"この資格情報を使っている機器：{'、'.join(using)}", file=err)

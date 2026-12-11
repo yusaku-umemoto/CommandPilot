@@ -7,8 +7,12 @@
 - 止まる場合：出力先が空でない・リポジトリの中にある、手元の語の一覧（``.public-export/scan-words.txt``）が無い、
   入れる物の中に手元の環境の情報が見つかった
 - 手元の環境の情報の確かめ（写す前に全部。見つかったら、場所を出して**何も写さずに**止まる。ファイルの名前も確かめる）：
-  私的な IPv4 のアドレス（10/8・172.16/12・192.168/16・100.64/10）・メールアドレス（例のドメインは許す）・
+  私的な IPv4 のアドレス（10/8・172.16/12・192.168/16・100.64/10・リンクローカル 169.254/16。前に英数字が付いていても）・
+  私的な IPv6 のアドレス（リンクローカルとユニークローカル）・メールアドレス（例のドメインは許す。許す語で塗りつぶす前の行に当てる）・
+  利用者の名前の入ったホームのパス（``/Users/<名前>/``・``C:\\Users\\<名前>\\``）・
   本物の鍵の塊（BEGIN の行の後に、長い base64 の行が続く物）・よく知られた API キーの頭・手元の語の一覧の語
+- **見ない物（限界）**：バイナリ（NUL を含む・UTF-8 でない。png・xlsx・zip など）は、中身を見ず、ファイルの名前だけを確かめる。
+  画像の中の文字や、zip の中のファイルの中身は確かめられないので、バイナリを入れる物に足すときは、人が中身を確かめる
 - 写した後に、出力先を全部確かめ直す。出力先のファイルの組が、一覧から作った組と同じかも確かめる
 - GitHub のリポジトリを作る・push することはしない（決定者がする）
 
@@ -38,14 +42,22 @@ except ImportError:  # pragma: no cover
 TREE_FILE: Final = rc.PACKAGING_DIR / "public-tree.toml"
 
 KIND_IPV4: Final = "private_ipv4"
+KIND_IPV6: Final = "private_ipv6"
 KIND_EMAIL: Final = "email"
 KIND_KEY_BLOCK: Final = "key_block"
 KIND_API_KEY: Final = "api_key"
 KIND_WORD: Final = "word"
+KIND_USER_PATH: Final = "user_path"
 KIND_FILENAME: Final = "filename"
-KINDS: Final = (KIND_IPV4, KIND_EMAIL, KIND_KEY_BLOCK, KIND_API_KEY, KIND_WORD)
+KINDS: Final = (KIND_IPV4, KIND_IPV6, KIND_EMAIL, KIND_KEY_BLOCK, KIND_API_KEY, KIND_WORD, KIND_USER_PATH)
 
-_IPV4: Final = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w]|\.\d)")
+# 前に付くのが数字と点のときだけ除く（文字が付いた ``ver`` + 私的なアドレスを見逃さない。点で長く続く版の番号は拾わない）
+_IPV4: Final = re.compile(r"(?<![0-9.])([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(?![0-9]|\.[0-9])")
+_IPV6: Final = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])")
+_USER_PATHS: Final = (
+    re.compile(r"(?<![A-Za-z0-9_])/" + "Users" + r"/([^/\\\s\"'<>`]+)/"),  # 道具の中に書いても自分に引っかからないよう、語を分けて書く
+    re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)([^/\\\s\"'<>`]+)(?:\\|/)"),
+)
 _EMAIL: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
 _KEY_BLOCK: Final = re.compile(r"-----BEGIN [A-Z0-9 ]+-----[ \t]*\r?\n(?:[A-Za-z0-9+/=]{40,}[ \t]*\r?\n)")
 _API_KEYS: Final = (
@@ -58,7 +70,10 @@ _API_KEYS: Final = (
 )
 # 私的なアドレスの範囲（10/8・172.16/12・192.168/16・100.64/10）。この道具の中に書いても確かめに引っかからないよう、数を分けて書く
 _PRIVATE_NETWORKS: Final = tuple(
-    ipaddress.ip_network(f"{a}.{b}.0.0/{bits}") for a, b, bits in ((10, 0, 8), (172, 16, 12), (192, 168, 16), (100, 64, 10)))
+    ipaddress.ip_network(f"{a}.{b}.0.0/{bits}")
+    for a, b, bits in ((10, 0, 8), (172, 16, 12), (192, 168, 16), (100, 64, 10), (169, 254, 16)))
+# 私的な IPv6（リンクローカルとユニークローカル。fd で始まる物を含む）。IPv4 と同じく、頭の数を分けて書く
+_PRIVATE_NETWORKS_V6: Final = tuple(ipaddress.ip_network(f"{head:x}::/{bits}") for head, bits in ((0xFE80, 10), (0xFC00, 7)))
 
 
 class ExportError(RuntimeError):
@@ -185,6 +200,14 @@ def _is_private(octets: tuple[str, ...]) -> bool:
     return any(address in network for network in _PRIVATE_NETWORKS)
 
 
+def _is_private_v6(text: str) -> bool:
+    try:
+        address = ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return any(address in network for network in _PRIVATE_NETWORKS_V6)
+
+
 def _email_allowed(address: str, domain: str, config: Config) -> bool:
     lowered = domain.lower()
     return (address.lower() in config.allowed_emails or lowered in config.allowed_email_domains
@@ -201,9 +224,16 @@ def scan_text(text: str, config: Config, words: tuple[str, ...]) -> list[tuple[i
         for m in _IPV4.finditer(masked_line):
             if _is_private(m.groups()):
                 found.append((number, KIND_IPV4, m.group(0), line))
-        for m in _EMAIL.finditer(masked_line):
+        for m in _IPV6.finditer(masked_line):
+            if _is_private_v6(m.group(0)):
+                found.append((number, KIND_IPV6, m.group(0), line))
+        # メールは、許す語で塗りつぶす前の行に当てる（``<許す名前>@gmail.com`` が塗りつぶしで見えなくならないように）
+        for m in _EMAIL.finditer(line):
             if not _email_allowed(m.group(0), m.group(1), config):
                 found.append((number, KIND_EMAIL, m.group(0), line))
+        for pattern in _USER_PATHS:
+            for m in pattern.finditer(line):
+                found.append((number, KIND_USER_PATH, m.group(0), line))
         for pattern in _API_KEYS:
             for m in pattern.finditer(masked_line):
                 found.append((number, KIND_API_KEY, m.group(0), line))

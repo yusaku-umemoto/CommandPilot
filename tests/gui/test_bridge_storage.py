@@ -94,7 +94,7 @@ def file_request(path: Path, **overrides) -> dict:
 def test_the_nine_storage_doors_are_public_and_nothing_else_is_added():
     for name in STORAGE_NAMES:
         assert name in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
 
 
 def test_app_info_tells_the_storage_state_and_the_default_is_persistent(setup):
@@ -196,6 +196,10 @@ def test_an_existing_file_is_not_overwritten_unless_chosen(setup, tmp_path: Path
     target.write_text("先にあったファイル", encoding="utf-8")
     refused = item.api.storage_create_file(file_request(target))
     assert refused["ok"] is False and refused["code"] == "exists" and target.read_text("utf-8") == "先にあったファイル"
+    # 上書きは、保存の窓で選んだファイルにだけできる（打ったパスへの上書きは断る）
+    assert item.api.storage_create_file(file_request(target, overwrite=True))["code"] == "overwrite_not_chosen"
+    item.api._transfer._file_chooser = lambda mode, current: str(target)
+    assert item.api.config_choose_file("save", "")["path"] == str(target)
     assert item.api.storage_create_file(file_request(target, overwrite=True))["ok"] is True
 
 

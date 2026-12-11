@@ -107,7 +107,7 @@ def item(tmp_path: Path):
 def test_the_fifteen_doors_are_public_methods_and_listed_in_the_public_names():
     for name in DOORS:
         assert name in PUBLIC_NAMES and callable(getattr(Api, name)) and not name.startswith("_")
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
 
 
 def test_nothing_else_of_the_llm_part_is_public():

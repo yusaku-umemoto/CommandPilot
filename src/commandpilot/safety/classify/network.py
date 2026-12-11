@@ -34,12 +34,17 @@ Linux の部品（シェルの文法で語に分ける ``classifier.py``）は�
 設定モード（プロンプトのモードの部分に ``config`` を含む、またはまとまりの中で ``configure`` の後ろ）の行は、一覧によらず「変更」を下限にする。
 危険の一覧は設定モードの中でも照らす（重いほうを採る）。``do <コマンド>`` は後ろのコマンドを設定モードの外の行として分類し直す。
 
+改行・制御文字・``;`` を含む行（2026-12-09 のバグ調査の直し）：改行は機器にとって Enter（次のコマンド）、Ctrl-C・Ctrl-Z などの制御文字は
+中断・モードの切り替えになる。``;`` は IOS では区切りではないが、``;`` を区切りにする機種の一覧に当てたときに見逃さないよう、同じに扱う。
+そうした文字で区切った部分ごとに分類して重いほうを採り、「分類不明」を下限にする（判定役には回さない）。
+
 確認の質問への答え（REQ-49）：``configure`` だけの行に答えが付いているときは、「``configure`` ＋答え」の1行として分類し直し、元の分類と重いほうを採る
 （``classify_network_batch`` の説明を見る）。答えが ``memory``・``network``・``overwrite-network``（縮めた形を含む）なら危険の一覧に当たる。
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
@@ -79,6 +84,8 @@ READ_FIRST_MIN: Final = {"show": 2, "display": 3}
 TARGET_NOT_ADDRESS: Final = frozenset({"ip", "ipv6", "vrf", "clns", "atm", "mpls", "tag", "appletalk", "decnet", "ipx", "vines", "xns", "srb", "apollo", "cmdp"})
 SESSION_MIN: Final = 3
 PIPE_MIN: Final = 1
+# 1行の中の区切り（改行・制御文字・;）。タブは空白として扱う
+_LINE_BREAKS: Final = re.compile(r"[\x00-\x08\x0a-\x1f\x7f;]")
 
 
 @dataclass(frozen=True)
@@ -570,28 +577,39 @@ def classify_network_batch(
     after_exit = False
     results: list[Classification] = []
     for line in lines:
-        tokens = tokens_of(line)
-        acc = _classify_tokens(rules, tokens, config=config, loss_all=loss_all, other_mode=other_mode, after_exit=after_exit,
-                               tcl=tcl, tcl_reason=tcl_reason)
-        reply_tokens = _reply_tokens(tokens, reply)
-        if reply_tokens:
-            # configure だけの行に、確認の質問への答えが付いている：「configure ＋答え」の1行として分類し直し、元の分類と重いほうを採る
-            again = _classify_tokens(rules, [*tokens, *reply_tokens], config=config, loss_all=loss_all, other_mode=other_mode,
-                                     after_exit=after_exit, tcl=tcl, tcl_reason=tcl_reason)
-            acc = _merge(acc, again)
-            acc.reason(Reason(PART, REPLY_SECTION, "configure", REPLY_REASON_TEXT))
-        results.append(acc.result(line))
-        first = _segments(tokens)[0] if tokens and tokens[0] != "do" else []
-        if first:
-            if config and (is_abbreviation_of(first[0], "end") or is_abbreviation_of(first[0], "exit")):
-                after_exit = True
-            if not config and is_abbreviation_of(first[0], "configure"):
-                config = True
-            elif config and is_abbreviation_of(first[0], "line"):
-                loss_all = True
-            if is_abbreviation_of(first[0], "tclsh"):
-                tcl = True
-                tcl_reason = "tclsh の後ろの行は、Tcl の中で動くので内容を判定できません。LLM に問い合わせず「分類不明」を下限にします"
+        pieces = _LINE_BREAKS.split(line)
+        merged: _Acc | None = None
+        for piece in pieces:
+            tokens = tokens_of(piece)
+            if len(pieces) > 1 and not tokens:
+                continue  # 区切りの前後の空の部分（行全体の「分類不明」は下で付ける）
+            acc = _classify_tokens(rules, tokens, config=config, loss_all=loss_all, other_mode=other_mode, after_exit=after_exit,
+                                   tcl=tcl, tcl_reason=tcl_reason)
+            reply_tokens = _reply_tokens(tokens, reply)
+            if reply_tokens:
+                # configure だけの行に、確認の質問への答えが付いている：「configure ＋答え」の1行として分類し直し、元の分類と重いほうを採る
+                again = _classify_tokens(rules, [*tokens, *reply_tokens], config=config, loss_all=loss_all, other_mode=other_mode,
+                                         after_exit=after_exit, tcl=tcl, tcl_reason=tcl_reason)
+                acc = _merge(acc, again)
+                acc.reason(Reason(PART, REPLY_SECTION, "configure", REPLY_REASON_TEXT))
+            merged = acc if merged is None else _merge(merged, acc)
+            first = _segments(tokens)[0] if tokens and tokens[0] != "do" else []
+            if first:
+                if config and (is_abbreviation_of(first[0], "end") or is_abbreviation_of(first[0], "exit")):
+                    after_exit = True
+                if not config and is_abbreviation_of(first[0], "configure"):
+                    config = True
+                elif config and is_abbreviation_of(first[0], "line"):
+                    loss_all = True
+                if is_abbreviation_of(first[0], "tclsh"):
+                    tcl = True
+                    tcl_reason = "tclsh の後ろの行は、Tcl の中で動くので内容を判定できません。LLM に問い合わせず「分類不明」を下限にします"
+        if merged is None:
+            merged = _Acc()
+        if len(pieces) > 1:
+            merged.unknown(Reason(PART, "当て方", "改行・制御文字・;", "行に改行・制御文字か ; があります。区切った部分ごとに分類して重いほうを採り、"
+                                                                  "参照系にしません（LLM にも問い合わせません）"))
+        results.append(merged.result(line))
     return tuple(results)
 
 

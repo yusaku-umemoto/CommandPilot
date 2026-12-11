@@ -14,7 +14,7 @@ import socket
 import threading
 from collections.abc import Sequence
 
-_LINE_END = re.compile(rb"\r\n|\r|\n")
+_LINE_END = re.compile(rb"\r\n|\r\x00|\r|\n")  # Telnet の CR NUL も1つの改行（本物の telnetd と同じ）
 
 
 class FakeLoginServer:
@@ -63,6 +63,8 @@ class FakeLoginServer:
                     pending += data
                     while (match := _LINE_END.search(pending)) is not None:
                         line, pending = pending[: match.start()], pending[match.end():]
+                        if line.startswith(b"\x00"):  # CR と NUL が別々に届いたときの NUL
+                            line = line[1:]
                         if not line:
                             continue  # CR と LF が別々に届いたときの、空の行は数えない
                         self._on_line(conn, line)

@@ -53,11 +53,18 @@ def test_in_a_batch_the_lines_after_configure_memory_are_still_followed_as_confi
 
 
 @pytest.mark.parametrize("mode", ["tcl", "TCL", "Tcl"])
-@pytest.mark.parametrize("line", ["show version", "conf t", "puts x", "show version; reload", "terminal length 0", "dir flash:"])
+@pytest.mark.parametrize("line", ["show version", "conf t", "puts x", "terminal length 0", "dir flash:"])
 def test_every_line_in_the_tcl_mode_is_opaque_and_not_judged(mode, line):
     result = run_cisco(line, mode)
     assert result.opaque and result.category is U and not result.judge_eligible, (mode, line)
     assert "内容を判定できない実行" in {r.section for r in result.reasons}
+
+
+@pytest.mark.parametrize("mode", ["tcl", "TCL", "Tcl"])
+def test_in_the_tcl_mode_a_reload_after_a_semicolon_is_danger(mode):
+    """; で区切った後ろの reload も分類するので、危険になる（2026-12-09 のバグ調査の直し。前は「わからない」）。"""
+    result = run_cisco("show version; reload", mode)
+    assert result.opaque and result.category is D and not result.judge_eligible, mode
 
 
 def test_danger_and_marks_are_still_looked_at_in_the_tcl_mode_and_the_heavier_one_is_taken():

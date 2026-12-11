@@ -330,9 +330,9 @@ def test_import_records_device_placed_for_each_added_device(tmp_path: Path):
     code, _, err = run(["devices", "import", str(source)], data)
     assert code == 0 and err == ""
     entries = _audit_entries(data)
-    assert [e["kind"] for e in entries] == ["device_placed", "device_placed"]
+    assert [e["kind"] for e in entries] == ["devices_imported", "device_placed", "device_placed"]  # 件数の記録が先に1件
     assert all(e["actor"]["entrance"] == "cli" for e in entries)
-    placed = {e["payload"]["device"]: e["payload"] for e in entries}
+    placed = {e["payload"]["device"]: e["payload"] for e in entries if e["kind"] == "device_placed"}
     assert placed["core1"] == {"device": "core1", "folder": "東京/本社/コア", "source": "import"}
     assert placed["old-sw"] == {"device": "old-sw", "folder": "大阪", "source": "import"}
 
@@ -383,9 +383,9 @@ def test_import_records_only_the_devices_that_were_added(tmp_path: Path):
     )
     assert run(["devices", "import", str(source)], tmp_path)[0] == 0
     entries = _audit_entries(tmp_path)
-    assert [e["payload"]["device"] for e in entries] == ["new1"]
+    assert [e["payload"]["device"] for e in entries if e["kind"] == "device_placed"] == ["new1"]
     assert run(["devices", "import", str(source)], tmp_path)[0] == 0  # もう一度：足す機器が無いので、書かない
-    assert len(_audit_entries(tmp_path)) == 1
+    assert len(_audit_entries(tmp_path)) == 2  # 件数の記録 + new1 の置き場所
 
 
 def test_when_the_audit_log_cannot_be_written_the_list_is_kept_the_exit_code_is_zero_and_the_error_says_so(tmp_path: Path):

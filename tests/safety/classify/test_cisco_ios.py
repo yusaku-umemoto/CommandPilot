@@ -278,13 +278,20 @@ OTHER_MODES = ["tcl", "cs-server", "cfg-crypto-trans", "ca-trustpoint", "TCL"]
 
 
 @pytest.mark.parametrize("mode", OTHER_MODES)
-@pytest.mark.parametrize("line", ["show version", "sh run", "display version", "term len 0", "show version; reload", "show version [exec reload]",
+@pytest.mark.parametrize("line", ["show version", "sh run", "display version", "term len 0", "show version [exec reload]",
                                   "sh run | include x", "show tech-support"])
 def test_in_a_mode_without_config_the_read_list_is_not_used_and_the_judge_is_not_asked(mode, line):
     """ふだんのプロンプトではないので、読み取りの一覧に照らさない（ADR-0030 決定1・決定6）。「わからない」で、判定役にも回さない。"""
     result = run_cisco(line, mode)
     assert result.category is U and not result.judge_eligible, (mode, line)
     assert any("ふだんのプロンプトではない" in reason.text for reason in result.reasons)
+
+
+@pytest.mark.parametrize("mode", OTHER_MODES)
+def test_in_a_mode_without_config_a_semicolon_splits_the_line(mode):
+    """; で区切った後ろの reload も分類する（2026-12-09 のバグ調査の直し。Tcl の中では ; が区切り）。前は「わからない」だったが、危険になる。"""
+    result = run_cisco("show version; reload", mode)
+    assert result.category is D and not result.judge_eligible, mode
 
 
 @pytest.mark.parametrize("mode", OTHER_MODES)
@@ -305,7 +312,8 @@ def test_in_a_mode_without_config_danger_change_and_marks_still_apply(mode):
 def test_a_prompt_without_a_mode_keeps_the_read_list():
     assert run_cisco("show version", None).category is R
     assert run_cisco("show version", "").category is R
-    assert run_cisco("show version; reload").category is R  # ふだんのプロンプトでは、; は区切りではない
+    # ふだんのプロンプトでは ; は区切りではないが、; を区切りにする機種の一覧に当てても見逃さないよう、区切って分類する（2026-12-09 のバグ調査の直し）
+    assert run_cisco("show version; reload").category is D
 
 
 def test_batch_in_a_mode_without_config_is_unknown_too():

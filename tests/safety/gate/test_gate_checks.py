@@ -170,9 +170,11 @@ def test_control_characters_are_refused(command):
     assert_explained_stop(result)
 
 
-def test_a_tab_is_allowed():
+def test_a_tab_is_refused_because_the_device_may_complete_it():
+    # 以前は通していた。機器の補完で、分類・承認した文と実行される文が食い違うので、制御文字として断る（バグ調査 2026-12-09）
     gate, _, _ = make_gate()
-    assert judge(gate, "echo a\tb").ready
+    result = judge(gate, "echo a\tb")
+    assert result.status is GateStatus.REFUSED and result.stop.code == reasons.CONTROL_CHARACTERS
 
 
 # ---- 伏せ字の記号 ----

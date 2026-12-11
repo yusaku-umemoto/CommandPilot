@@ -8,10 +8,13 @@ DriftPilot の src/driftpilot/update/prepare.py から写した(コミット 29b
 - 流れ: 始める前の確かめ → SHA256SUMS.txt と .sig → 署名と一覧(verify_listing) → 配る物 → 大きさと指紋(verify_file)
   → 展開(Windows は zip を new/ へ、Mac は dmg から new/CommandPilot.app へ) → plan.json。
   署名が合わなければ配る物は取ってこない。1 つでも違えば、その後に進まない(展開もしない)
+- 署名と一覧の後、配る物を取ってくる前に、一覧の名前の版が今の版より新しく Release の版と同じかを確かめ直す(check_signed_version。
+  古い版への巻き戻しを、署名の外の tag_name でなく署名の後の値で防ぐ。決定者 2026-12-09)
 - やめた・失敗したときは準備のフォルダーを消す
 - 新しい版の起動(start_applier)は、確かめの窓で「入れ替える」が押されたときだけ画面から呼ぶ
 - 掃除(cleanup_stale)は、配った物で動いているときだけ、10 分より古い準備のフォルダーと控えを消す。消せなくても誤りにしない。
-  last-failed.log(ファイル)は消さない
+  last-failed.log(ファイル)は消さない。準備のフォルダーの中の owner.pid(始めたプロセスの pid。準備を始めた直後に書く)か plan.json の pid の
+  プロセスがまだ動いていれば、古くても消さない(取ってきている最中・確かめの窓を開いたままの準備を、2つ目の起動が消さない)
 
 取ってくる・展開する・起動する・待つ関数は差し替えられる(テストは偽物。本物のネットワーク・CommandPilot・hdiutil は動かさない)。
 sys.executable を読むのは _executable だけ(テストはここを差し替えるか、target を渡す)。
@@ -64,6 +67,7 @@ UPDATE_DIR = "_update"
 MAC_CACHE_PARTS = ("Library", "Caches", "CommandPilot", "update")
 NEW_DIR = "new"
 PLAN_NAME = "plan.json"
+OWNER_PID_NAME = "owner.pid"
 APPLIER_READY = "applier-ready"
 STARTED_OK = "started-ok"
 UPDATE_LOG = "update.log"
@@ -203,6 +207,29 @@ def check_can_start(status: UpdateStatus, kind: str, target: Path, *, machine: s
     return _Assets(package, sums, sig)
 
 
+def check_signed_version(name: str, latest: str | None, kind: str) -> str:
+    """署名を確認した**後**に、署名の合った一覧で見つけた配る物の名前の版で、入れてよいかを確かめ直す(古い版への巻き戻しを防ぐ。決定者 2026-12-09)。
+
+    check_can_start の「今の版より新しいか」は、署名の外の Release の情報(tag_name)の版で決めている。一覧の中の名前には版が入っていて
+    (CommandPilot-<版>-<OS>-<機械>。署名の道具は、名前の版が1つにそろい CommandPilot の版と同じときだけ署名する)、
+    署名を確認した後のこの値で次を確かめる。名前の形が違う・入れ方と違う配る物・Release の版と違う(IntegrityError)、
+    今の版と同じか古い(NotNewerError)。SHA256SUMS.txt の形は変えない(0.1.0・0.1.1 の読み手が読めるまま)。入れてよい版の文字を返す。
+    """
+    match = _download.ASSET_NAME_PATTERN.fullmatch(name)
+    signed = parse_version(match.group(1)) if match else None
+    if signed is None:
+        raise IntegrityError
+    text = ".".join(str(part) for part in signed)
+    if kind not in _download.ASSET_NAMES or name != _download.ASSET_NAMES[kind].format(version=text):
+        raise IntegrityError
+    current = parse_version(__version__)
+    if current is None or signed <= current:
+        raise NotNewerError(not_newer_text(__version__))
+    if signed != parse_version(latest):
+        raise IntegrityError
+    return text
+
+
 def _tell(progress: Progress | None, stage: str, done: int = 0, total: int = 0) -> None:
     if progress is not None:
         progress(stage, done, total)
@@ -245,6 +272,8 @@ def prepare_update(
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
+        owner = os.getpid() if pid is None else pid
+        (staging / OWNER_PID_NAME).write_text(f"{owner}\n", encoding="ascii")  # 掃除が、動いている準備を消さないための印
         package = found.package
         _tell(progress, STAGE_DOWNLOADING, 0, package.size)
         sums_path = download(found.sums.browser_download_url, staging / SUMS_NAME, found.sums.size, cancel=cancel)
@@ -252,6 +281,7 @@ def prepare_update(
         _check_cancel(cancel)
         _tell(progress, STAGE_VERIFYING, 0, package.size)
         key, digest = verify_listing(Path(sums_path).read_bytes(), Path(sig_path).read_bytes(), package.name, keys)
+        check_signed_version(package.name, version, kind)  # 署名の後の値(一覧の名前の版)で、今の版より新しいかを確かめ直す
         _tell(progress, STAGE_DOWNLOADING, 0, package.size)
         package_path = download(
             package.browser_download_url,
@@ -342,6 +372,59 @@ def start_applier(
         sleep(APPLIER_POLL_SECONDS)
 
 
+def _process_alive(pid: int) -> bool:
+    """pid のプロセスが動いているか。Windows は OpenProcess と WaitForSingleObject、ほかは os.kill(pid, 0)(apply._is_alive と同じ中身。
+    apply が prepare を読み込むので、ここに置く。テストはこの関数を差し替える)。"""
+    if sys.platform.startswith("win"):
+        import ctypes
+
+        synchronize = 0x00100000
+        wait_timeout = 0x00000102
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(synchronize, False, pid)
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _owner_pids(folder: Path) -> list[int]:
+    """準備のフォルダーに書いてある pid(owner.pid と plan.json の pid)。読めない・形が違うものは無いものとして飛ばす。"""
+    found: list[int] = []
+    for name in (OWNER_PID_NAME, PLAN_NAME):
+        path = folder / name
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+                continue
+            text = path.read_text(encoding="utf-8")
+            value = json.loads(text)["pid"] if name == PLAN_NAME else int(text.strip())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            found.append(value)
+    return found
+
+
+def _owner_running(folder: Path) -> bool:
+    """準備のフォルダーを作ったプロセスがまだ動いているか(自分自身は、掃除は起動の時に1度だけなので、動いているものとして数えてよい)。"""
+    for pid in _owner_pids(folder):
+        try:
+            if _process_alive(pid):
+                return True
+        except Exception:  # noqa: BLE001 - 確かめられないときは消さない側に倒す
+            return True
+    return False
+
+
 def _stale_candidates(kind: str, target: Path, home: Path | None) -> list[Path]:
     found: list[Path] = []
     root = staging_root(kind, target, home)
@@ -385,6 +468,8 @@ def cleanup_stale(
     for path in candidates:
         try:
             if now - path.lstat().st_mtime <= STALE_SECONDS:
+                continue
+            if _owner_running(path):  # 取ってきている最中・確かめの窓を開いたまま(フォルダーの時刻は、中の書き込みでは変わらない)
                 continue
         except OSError:
             continue

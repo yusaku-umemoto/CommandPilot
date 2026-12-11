@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import secrets
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
@@ -43,13 +45,14 @@ from commandpilot.safety.protected.rules_file import write_file as write_overrid
 from commandpilot.safety.protected import detect, guard, placement, rule_changes, values
 from commandpilot.safety.protected.describe import Lowering
 from commandpilot.safety.protected.guard import Eff, Effective, ProtectedPaths
-from commandpilot.safety.protected.history import SavedState
+from commandpilot.safety.protected.history import SavedState, read_saved
 from commandpilot.safety.protected.values import Value
 from commandpilot.settings.config import CONFIG_FILE_LOCK, ApprovalStage, Config, ConfigError, save_config
 from commandpilot.settings.devices import editing, model
 from commandpilot.settings.devices.model import INHERIT, NO_PERMISSION, DeviceList, FieldError, LoginPrompts
 from commandpilot.settings.devices.store import DevicesFileError, save_devices
-from commandpilot.settings import rag_cases
+from commandpilot.settings import file_lock, rag_cases
+from commandpilot.settings.credentials.naming import ref_key
 from commandpilot.settings.llm_profiles import is_profile_id
 from commandpilot.settings.llm_usage import LlmUsageError, save_local_llm
 from commandpilot.settings.storage import memory
@@ -108,6 +111,16 @@ class MovedDevice:
 
 
 @dataclass(frozen=True)
+class TargetChange:
+    """設定の取り込みで、資格情報がひも付く今の機器の接続先が変わる1台（確認の窓に前後を出す）。
+    ``rows`` は（欄の名前, 前, 後）の並び。手元の保管庫のパスワードが、新しい接続先へ送られうる。"""
+
+    device: str
+    credential: str
+    rows: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
 class ChangePlan:
     token: str
     items: tuple[PlannedItem, ...]
@@ -131,6 +144,15 @@ class ChangePlan:
     folder_settings: tuple[editing.FolderSettingsChange, ...] = ()
     # REQ-32：設定の取り込み。保護された設定が1つでも変わる（上がるだけでも）ときは、必ず確認を通す
     import_confirm: bool = False
+    # 設定の取り込みで、資格情報がひも付く今の機器の接続先（ホスト・ポート・接続の種類・踏み台・資格情報の参照）が変わる機器。
+    # 手元のパスワードが新しい接続先へ送られうるので、あれば必ず確認を通す（import_confirm に含める）
+    target_changes: tuple[TargetChange, ...] = ()
+    # 機器一覧の取り込みで、新しく足す機器が保存済みの認証情報を使うもの（行き先は取り込むファイルの値）。保存したパスワードが、ファイルの用意した接続先へ送られうるので、
+    # あれば必ず確認を通す（needs_confirm に含める）。``plan_devices_edit`` の ``credential_check`` が真を返した機器だけが入る
+    credential_adds: tuple[TargetChange, ...] = ()
+    # 計画のときの「保存した値」（監査ログから読んだ値。下げる向きの判定の基準）の印。``apply_plan`` が、今の監査ログから読んだ値の印と比べる
+    # （空なら比べない）。監査ログの末尾そのものは、確認を出している間にも承認などの記録で進むので、印にしない
+    saved_digest: str = ""
     # REQ-72：llm-usage.toml へ書く「PC 内の LLM」の印（プロファイルの id と値。ファイルの値が変わるものだけ）と、計画のときのファイルの印
     usage_changes: tuple[tuple[str, bool], ...] = ()
     usage_digest: str = ""
@@ -145,7 +167,8 @@ class ChangePlan:
         """確認の窓が要るか：効く値が下がる、機器のフォルダを移す（安全側に変わる移動も。依頼書「移す前に見せて確かめる」）、
         フォルダを移す（効く設定が変わらないときも。決定者の回答 2026-11-16）、前に無かった聞く形を足す、
         設定の取り込みで保護された設定が変わる（REQ-32）。"""
-        return bool(self.lowerings or self.moves or self.prompt_adds or self.folder_moves or self.import_confirm or self.folder_settings)
+        return bool(self.lowerings or self.moves or self.prompt_adds or self.folder_moves or self.import_confirm or self.folder_settings
+                    or self.credential_adds)
 
 
 @dataclass(frozen=True)
@@ -334,6 +357,13 @@ def _load(paths: ProtectedPaths) -> Effective:
         raise ChangeError("config_error", f"設定ファイルが読めないので変えられません：{exc}") from None
 
 
+def saved_digest(saved: SavedState) -> str:
+    """「保存した値」（監査ログから読んだ値と、読めなかったときの理由）の印。計画のときと書くときで、下げる向きの判定の基準が変わっていないかを見る。"""
+    rows = sorted([place, setting, value] for (place, setting), value in saved.recorded.items())
+    text = json.dumps({"recorded": rows, "problem": saved.problem}, ensure_ascii=False, sort_keys=True, default=repr)
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 # ---- 計画 ----
 def plan_change(paths: ProtectedPaths, changes: Sequence[SettingChange]) -> ChangePlan:
     """変更の計画を作る（何も書かない）。誤りは ``ChangeError``。"""
@@ -416,6 +446,7 @@ def plan_change(paths: ProtectedPaths, changes: Sequence[SettingChange]) -> Chan
         rules_changes=rules_changes,
         rules_digest=_digest(paths.overrides_file) if rules_changes else "",
         rule_rows=rule_rows,
+        saved_digest=saved_digest(pre.saved),
     )
 
 
@@ -542,14 +573,16 @@ def _lowerings(pre: Effective, post: Effective, device_map: Mapping[str, str] | 
 
 # ---- 機器一覧の画面の直し（REQ-28）----
 def plan_devices_edit(paths: ProtectedPaths, operate: Callable[[DeviceList], editing.EditResult],
-                      source: str = placement.SOURCE_SCREEN, requested_by: str | None = None) -> ChangePlan:
+                      source: str = placement.SOURCE_SCREEN, requested_by: str | None = None,
+                      credential_check: Callable[[str], bool] | None = None) -> ChangePlan:
     """機器一覧を直す計画を作る（何も書かない）。流れは ``plan_change`` と同じ：今のファイルの印を取り、``operate``
     （settings/devices/editing.py の足す・直す・消す・複製・フォルダの操作）を今の機器一覧に当て、監査ログに書く記録を作り、
     保存した値に記録を重ねた「後」の効く値を計算する。誤りは ``ChangeError``（``errors`` に欄ごとの理由）。
 
     確認が要るのは、機器のフォルダを移すとき・前に無かった聞く形を足すとき・ほかの操作でも効く値が下がるとき。
     記録が要る操作は、監査ログに書けない（場所が無い・鎖が切れている・読めない）ときは断る。
-    ``requested_by``（REQ-97）は、AI から頼まれた登録・戻しの印（``ai``）。置き場所の記録・保護された設定の変更の記録に、省ける欄として入る。"""
+    ``requested_by``（REQ-97）は、AI から頼まれた登録・戻しの印（``ai``）。置き場所の記録・保護された設定の変更の記録に、省ける欄として入る。
+    ``credential_check`` は、機器の取り込みが渡す：認証情報の名前が保存済みなら真を返す。足す機器がそういう名前を使うときは、必ず確認を通す（``credential_adds``）。"""
     if paths.config_file is None or paths.devices_file is None:
         raise ChangeError("invalid_input", "設定ファイルの場所が決まっていません")
     pre = _load(paths)
@@ -572,6 +605,7 @@ def plan_devices_edit(paths: ProtectedPaths, operate: Callable[[DeviceList], edi
                             reported=dict(pre.saved.reported))
     post = guard.compute(pre.config, result.devices, post_saved)
     change = result.change
+    credential_adds = _credential_adds(result.devices, change.added, credential_check)
     device_map = {model.name_key(new): old for old, new in change.renamed}
     folder_map = {new: old for old, new in (*change.folders_renamed, *change.folders_moved)}
     folder_moves = tuple((model.folder_text(old), model.folder_text(new), sum(1 for _ in change.moved))
@@ -598,7 +632,25 @@ def plan_devices_edit(paths: ProtectedPaths, operate: Callable[[DeviceList], edi
         folder_moves=folder_moves,
         folder_prompt_changes=folder_prompt_changes,
         folder_settings=change.folder_settings,
+        credential_adds=credential_adds,
+        saved_digest=saved_digest(pre.saved),
     )
+
+
+def _credential_adds(devices: DeviceList, added: Sequence[str], check: Callable[[str], bool] | None) -> tuple[TargetChange, ...]:
+    """足す機器のうち、保存済みの認証情報を使うもの（行き先つき）。``check`` が無ければ見ない。"""
+    if check is None:
+        return ()
+    found: list[TargetChange] = []
+    for name in added:
+        device = devices.find_device(name)
+        if device is None or device.credential is None or not check(device.credential):
+            continue
+        place = f"{device.host}:{device.port}（{device.kind}）"
+        if device.jump_hosts:
+            place += f"、踏み台 {' → '.join(device.jump_hosts)}"
+        found.append(TargetChange(device.name, device.credential, (("接続先", "（なし）", place),)))
+    return tuple(found)
 
 
 def _prompt_source(devices: DeviceList, path: Sequence[str]) -> str:
@@ -745,6 +797,8 @@ def plan_import(paths: ProtectedPaths, new_devices: DeviceList) -> ChangePlan:
     prompt_adds = tuple(item for item in prompt_changes if any(placement.prompt_added(item)))
     plan_moves = _moves(pre, post, pairs)
     lowerings = tuple(_lowerings(pre, post))
+    target_changes = tuple(found for key, device in new_by.items()
+                           if (found := _target_change(old_by.get(key), device)) is not None)
     return ChangePlan(
         token=secrets.token_urlsafe(16),
         items=tuple(items),
@@ -757,11 +811,51 @@ def plan_import(paths: ProtectedPaths, new_devices: DeviceList) -> ChangePlan:
         records=tuple(records),
         moves=plan_moves,
         prompt_adds=prompt_adds,
-        import_confirm=bool(items or plan_moves or prompt_adds or lowerings),
+        import_confirm=bool(items or plan_moves or prompt_adds or lowerings or target_changes),
+        target_changes=target_changes,
+        saved_digest=saved_digest(pre.saved),
     )
 
 
+def _target_change(old: model.Device | None, new: model.Device) -> TargetChange | None:
+    """今の機器（``old``）の接続先が、取り込みで変わるか。資格情報がひも付く機器（取り込んだ後に参照がある）だけを見る。
+    手元の保管庫のパスワードは機器ではなく資格情報の名前に付くので、ホストだけを差し替えたファイルでも、手元のパスワードが新しい接続先へ送られる。"""
+    if old is None or new.credential is None:
+        return None
+    rows: list[tuple[str, str, str]] = []
+
+    def row(label: str, before: str, after: str, same: bool) -> None:
+        if not same:
+            rows.append((label, before or "（なし）", after or "（なし）"))
+
+    row("ホスト", old.host, new.host, old.host.strip().casefold() == new.host.strip().casefold())
+    row("ポート", str(old.port), str(new.port), old.port == new.port)
+    row("接続の種類", old.kind, new.kind, old.kind == new.kind)
+    row("踏み台", " → ".join(old.jump_hosts), " → ".join(new.jump_hosts),
+        tuple(model.name_key(h) for h in old.jump_hosts) == tuple(model.name_key(h) for h in new.jump_hosts))
+    row("認証情報", old.credential or "", new.credential,
+        old.credential is not None and ref_key(old.credential) == ref_key(new.credential))
+    if not rows:
+        return None
+    return TargetChange(new.name, new.credential, tuple(rows))
+
+
 # ---- 書く ----
+@contextmanager
+def _other_processes_kept_out(config_file: Path) -> Iterator[None]:
+    """「変わっていないかを確かめて・書く」間、ほかのプロセス（別の窓・CLI）の config.toml の保存を入れない（settings/file_lock）。
+    ロックを取れないときは、何も書かずに断る。"""
+    holder = file_lock.locked(config_file)
+    try:
+        holder.__enter__()
+    except OSError:
+        raise ChangeError("config_error", "設定ファイルを、ほかの CommandPilot が書き換えている途中です。少し待ってから、もう一度やり直してください") from None
+    try:
+        yield
+    finally:
+        holder.__exit__(None, None, None)
+
+
 def apply_plan(paths: ProtectedPaths, plan: ChangePlan, audit: AuditLog | None) -> Applied:
     """計画を書く。計画のあとにファイルが変わっていれば断る。先に監査ログへ書き、書けなければファイルは書かない。
     記録が1件も無い変更（ホストを直すだけなど）は、監査ログの場所が無くても書ける。"""
@@ -769,11 +863,14 @@ def apply_plan(paths: ProtectedPaths, plan: ChangePlan, audit: AuditLog | None) 
         raise ChangeError("invalid_input", "設定ファイルの場所が決まっていません")
     if audit is None and (plan.items or plan.records):
         raise ChangeError("audit_unavailable", "監査ログの場所が決まっていないので、安全の設定は変えられません")
-    with _APPLY_LOCK:
+    with _APPLY_LOCK, _other_processes_kept_out(paths.config_file):
         if (_digest(paths.config_file), _digest(paths.devices_file)) != plan.digest or (
                 plan.usage_changes and _digest(paths.usage_file) != plan.usage_digest) or (
                 plan.rules_changes and _digest(paths.overrides_file) != plan.rules_digest):
             raise ChangeError("stale", "設定ファイルが、確認を出したあとに変わりました。もう一度やり直してください")
+        # 下げる向きの判定の基準（監査ログから読んだ保存した値）が、計画のあとに変わっていないか（ほかの窓・CLI が保護された設定を変えた、鎖が切れたなど）
+        if plan.saved_digest and saved_digest(read_saved(paths.audit_file)) != plan.saved_digest:
+            raise ChangeError("stale", "安全の設定の記録（監査ログ）が、確認を出したあとに変わりました。もう一度やり直してください")
         assert audit is not None or not (plan.items or plan.records)
         rows_by_place = dict(plan.rule_rows)
         for item in plan.items:

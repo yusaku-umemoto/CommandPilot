@@ -495,7 +495,8 @@ def edit_confirm_view(plan: ChangePlan, *, all_prompts: bool = False) -> dict[st
                   for move in plan.moves],
         "folder_moves": [describe.folder_move_view(old, new, count) for old, new, count in plan.folder_moves],
         "move_note": (describe.FOLDER_MOVE_NOTE if plan.folder_moves else describe.MOVE_NOTE) if plan.moves or plan.folder_moves else "",
-        "lowerings": [describe.describe(item).as_dict() for item in plan.lowerings],
+        "lowerings": ([describe.credential_add_lowering([describe.target_change_view(t.device, t.credential, t.rows) for t in plan.credential_adds]).as_dict()]
+                      if plan.credential_adds else []) + [describe.describe(item).as_dict() for item in plan.lowerings],
         "prompts": [describe.prompt_view(item.device, item.before.username, item.after.username,
                                          item.before.password, item.after.password, before_source=item.before_source,
                                          after_source=item.after_source, devices=item.devices) for item in prompts],

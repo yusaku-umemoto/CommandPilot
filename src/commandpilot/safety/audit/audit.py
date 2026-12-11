@@ -277,10 +277,20 @@ def verify_audit_log(path: Path, *, expect_head: str | None = None) -> AuditChai
     （not_canonical。空白を足すなどの書き換えを見つける）→ seq が順に続いている（seq_gap）→ hash が合う（hash_mismatch）
     → prev_hash が前の行の hash と合う（prev_hash_mismatch）。最後が改行で終わっていなければ incomplete。
     """
+    return verify_audit_data(read_audit_bytes(path), expect_head=expect_head)
+
+
+def read_audit_bytes(path: Path) -> bytes:
+    """監査ログのファイルの中身を、書きかけの行を見ないよう鍵を取って1回読む（無ければ空）。
+    同じ中身から ``verify_audit_data``・``read_audit_data`` で確かめ・一覧を作れる（同じファイルを2回読まないため）。"""
     path = Path(path)
     with _exclusive(path, writing=False):
-        data = _read_bytes(path)
-    lines, terminated = _split_lines(data or b"")
+        return _read_bytes(path) or b""
+
+
+def verify_audit_data(data: bytes, *, expect_head: str | None = None) -> AuditChainResult:
+    """``verify_audit_log`` の、読んだ中身を渡す形。"""
+    lines, terminated = _split_lines(data)
     broken_line: int | None = None
     broken_kind: str | None = None
     expected_seq = 1
@@ -327,10 +337,12 @@ def verify_audit_log(path: Path, *, expect_head: str | None = None) -> AuditChai
 
 def read_audit_log(path: Path) -> AuditReading:
     """一覧用に全部の行を読む（ハッシュは確かめない。改ざんの確かめは `verify_audit_log`）。ファイルが無ければ空。"""
-    path = Path(path)
-    with _exclusive(path, writing=False):
-        data = _read_bytes(path)
-    lines, _ = _split_lines(data or b"")
+    return read_audit_data(read_audit_bytes(path))
+
+
+def read_audit_data(data: bytes) -> AuditReading:
+    """``read_audit_log`` の、読んだ中身を渡す形。"""
+    lines, _ = _split_lines(data)
     entries: list[AuditEntry] = []
     unreadable: list[int] = []
     for number, raw in enumerate(lines, start=1):

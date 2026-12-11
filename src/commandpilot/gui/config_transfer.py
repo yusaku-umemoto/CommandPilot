@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import threading
 from collections.abc import Callable
@@ -26,7 +27,7 @@ from commandpilot.safety.audit import AuditLog
 from commandpilot.safety.storage import switch
 from commandpilot.safety.storage.session import FileSpec, StorageSession
 from commandpilot.safety.transfer import exporting, importing
-from commandpilot.safety.transfer.common import TransferError, TransferPaths
+from commandpilot.safety.transfer.common import EXTENSION, TransferError, TransferPaths, with_extension
 from commandpilot.settings.config import STORAGE_PERSISTENT
 from commandpilot.settings.credentials.store import SecretStore
 from commandpilot.settings.storage.indexed_secrets import indexed_store
@@ -46,9 +47,34 @@ RESTORE_TITLE: Final = "ローカルへ戻す確認"
 RESTORE_INTRO: Final = ("現在のメモリ上の設定をローカル（設定フォルダ）へ戻し、「ローカルに保存」モードに戻します（現在のローカルの設定のバックアップを、設定フォルダの backup に保存します）。"
                         "次の安全設定と SSH ホストキーを確認してください。［戻す］を選んだ場合のみ変更されます。")
 MAX_PASSPHRASE_INPUT: Final = 4096
+MAX_CHOSEN_FILES: Final = 16  # ファイルを選ぶ窓で人が選んだ場所を覚える数
 
 
 NOT_ABSOLUTE: Final = "保存先は［参照］で選択するか、絶対パスで入力してください（ファイル名だけの場合、アプリの作業フォルダに保存されます）"
+HIDDEN_PLACE: Final = "隠しファイル・隠しフォルダ（名前が「.」で始まるもの）には保存できません。別の場所を選んでください"
+SETTINGS_PLACE: Final = "設定フォルダ・データフォルダの中には保存できません。別の場所を選んでください"
+OVERWRITE_NOT_CHOSEN: Final = "既にあるファイルへの上書きは、［参照］で選んだファイルにだけできます。［参照］で選び直すか、別の名前にしてください"
+NOT_CPCONF: Final = "インポートできるのは設定ファイル（.cpconf）だけです"
+
+SaveGuard = Callable[[Path, bool], "dict[str, Any] | None"]  # (保存先, 上書きするか) → 断る理由の返り値（受けるなら None）
+
+
+def place_key(path: Path) -> str:
+    """場所を比べるための形（シンボリックリンクと大文字・小文字の扱いを OS に合わせてそろえる）。"""
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = Path(os.path.abspath(path))
+    return os.path.normcase(str(resolved))
+
+
+def _is_hidden(path: Path) -> bool:
+    """名前が「.」で始まる部分（隠しファイル・隠しフォルダ）を含むか（シンボリックリンクの行き先でも見る）。"""
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = path
+    return any(part.startswith(".") for candidate in (path, resolved) for part in candidate.parts[1:])
 
 
 def _absolute(text: str) -> Path | None:
@@ -74,9 +100,10 @@ def bad_param(name: str) -> dict[str, Any]:
     return _failure("invalid_input", f"内部エラー：パラメーターが不正です（{name}）")
 
 
-def parse_file_spec(request: object) -> tuple[FileSpec | None, dict[str, Any] | None]:
+def parse_file_spec(request: object, guard: SaveGuard | None = None) -> tuple[FileSpec | None, dict[str, Any] | None]:
     """②で書くファイルの選び（書き出しと同じ欄：file・kinds・encrypt・passphrase・passphrase_again・confirm_plain・overwrite）を確かめる。
-    返すのは（選び, None）か（None, 誤りの返り値）。合言葉は受け取ったら選びの中にだけ持ち、誤りの文に入れない。"""
+    返すのは（選び, None）か（None, 誤りの返り値）。合言葉は受け取ったら選びの中にだけ持ち、誤りの文に入れない。
+    ``guard`` は保存先の確かめ（``ConfigTransfer.check_save_target``。隠しの場所・設定フォルダ・［参照］で選んでいない上書きを断る）。"""
     if not isinstance(request, dict):
         return None, _failure("invalid_input", "入力内容を読み取れません")
     file, kinds = request.get("file"), request.get("kinds")
@@ -108,7 +135,12 @@ def parse_file_spec(request: object) -> tuple[FileSpec | None, dict[str, Any] | 
     target = _absolute(file)
     if target is None:
         return None, _failure("path_not_absolute", NOT_ABSOLUTE)
-    return FileSpec(target, ordered, passphrase, request.get("overwrite") is True), None
+    overwrite = request.get("overwrite") is True
+    if guard is not None:
+        refused = guard(target, overwrite)
+        if refused is not None:
+            return None, refused
+    return FileSpec(target, ordered, passphrase, overwrite), None
 
 
 @dataclass
@@ -131,6 +163,8 @@ class ConfigTransfer:
         self._lock = threading.Lock()
         self._import: _ImportState | None = None
         self._restore: _ImportState | None = None
+        self._chosen_save: list[str] = []  # 保存の窓で人が選んだ場所（OS の窓が上書きを確かめているので、ここだけ上書きを受ける）
+        self._chosen_open: list[str] = []  # 開く窓で人が選んだ場所（拡張子が .cpconf でなくても読む）
 
     def set_session(self, session: StorageSession | None) -> None:
         self._session = session
@@ -162,7 +196,47 @@ class ConfigTransfer:
             chosen = self._file_chooser(str(mode), current if isinstance(current, str) else "")
         except Exception:  # noqa: BLE001 - 窓の失敗は、画面に知らせるだけ
             return _failure("unavailable", "ファイル選択ダイアログを開けませんでした。パスを直接入力してください")
+        if isinstance(chosen, str) and chosen:
+            path = Path(chosen).expanduser()
+            with self._lock:
+                remembered = self._chosen_save if mode == "save" else self._chosen_open
+                remembered.append(place_key(with_extension(path) if mode == "save" else path))
+                del remembered[:-MAX_CHOSEN_FILES]
         return {"ok": True, "path": chosen}
+
+    # ---------------------------------------------------------------- 保存先・読むファイルの確かめ
+    def _own_places(self) -> list[Path]:
+        """書き出しを置かせない場所（設定フォルダ・データフォルダ）。"""
+        if self._paths is None:
+            return []
+        return [self._paths.config_file.parent, self._paths.known_hosts_file.parent, self._paths.audit_file.parent]
+
+    def check_save_target(self, target: Path, overwrite: bool) -> dict[str, Any] | None:
+        """書き出し・②のファイルの保存先を確かめる（画面が渡したパスで、好きなファイルを書き換えさせないため）。断るときはその返り値、受けるなら None。
+        隠しの場所（名前が「.」で始まる部分）・設定フォルダとデータフォルダの中は断る。既にあるファイルの上書きは、保存の窓（OS が上書きを確かめる）で選んだ場所だけ。"""
+        final = with_extension(target)
+        if _is_hidden(final):
+            return _failure("invalid_place", HIDDEN_PLACE)
+        key = place_key(final)
+        for place in self._own_places():
+            own = place_key(place)
+            if key == own or key.startswith(own.rstrip(os.sep) + os.sep):
+                return _failure("invalid_place", SETTINGS_PLACE)
+        if overwrite and final.exists():
+            with self._lock:
+                chosen = key in self._chosen_save
+            if not chosen:
+                return _failure("overwrite_not_chosen", OVERWRITE_NOT_CHOSEN)
+        return None
+
+    def _check_open_source(self, source: Path) -> dict[str, Any] | None:
+        """取り込むファイルは .cpconf だけ（開く窓で人が選んだファイルは、拡張子を問わない）。"""
+        if source.name.lower().endswith(EXTENSION):
+            return None
+        with self._lock:
+            if place_key(source) in self._chosen_open:
+                return None
+        return _failure("invalid_file", NOT_CPCONF)
 
     # ---------------------------------------------------------------- 書き出し
     def export(self, request: object) -> dict[str, Any]:
@@ -192,10 +266,14 @@ class ConfigTransfer:
         target = _absolute(file)
         if target is None:
             return _failure("path_not_absolute", NOT_ABSOLUTE)
+        overwrite = request.get("overwrite") is True
+        refused = self.check_save_target(target, overwrite)
+        if refused is not None:
+            return refused
         assert self._paths is not None and self._audit is not None
         try:
             result = exporting.export_config(self._paths, target, kinds, passphrase, audit=self._audit,
-                                             store=self._secret_store(), overwrite=request.get("overwrite") is True)
+                                             store=self._secret_store(), overwrite=overwrite)
         except TransferError as exc:
             return _failure(exc.code, exc.message)
         finally:
@@ -219,6 +297,9 @@ class ConfigTransfer:
         source = _absolute(file)
         if source is None:
             return _failure("path_not_absolute", NOT_ABSOLUTE)
+        refused = self._check_open_source(source)
+        if refused is not None:
+            return refused
         assert self._paths is not None
         self.cancel()
         try:

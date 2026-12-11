@@ -175,12 +175,18 @@ def run(args: argparse.Namespace, locations: Locations, out: TextIO, err: TextIO
         return int(ExitCode.OK)
     except RagError as exc:
         return _error(exc.code, out, err, as_json=as_json)
+    except Exception as exc:  # noqa: BLE001 - 思わぬ例外。トレースバック（パス・値を含み得る）は出さず、型の名前だけを出す
+        message = f"内部エラーが起きました（{type(exc).__name__}）"
+        print(message, file=err)
+        if as_json:
+            print(json.dumps({"ok": False, "code": "internal_error", "message": message, "exit_code": int(ExitCode.REJECTED)}, ensure_ascii=False), file=out)
+        return int(ExitCode.REJECTED)
 
 
 def _terms(texts: list[str] | None) -> list[str]:
-    """``--text`` の並び（1回に1語。1〜5 回）を、検索語にする。改行を含むもの・多すぎるものは ``RagError(bad_input)``。"""
+    """``--text`` の並び（1回に1語。1〜5 回）を、検索語にする。改行・行の区切りになる文字を含むもの・多すぎるものは ``RagError(bad_input)``。"""
     given = list(texts or [])
-    if any("\n" in text or "\r" in text for text in given):
+    if any("\n" in text or "\r" in text or rag_mod.EXOTIC_BREAK.search(text) for text in given):  # 行の区切りになる文字（\v・\f・\x1c-\x1e・\x85・U+2028/2029 を含む）
         raise RagError(rag_mod.CODE_BAD_INPUT)
     return rag_mod.parse_terms("\n".join(given))
 

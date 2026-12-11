@@ -4,9 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <!--
-    CSP（ADR-0009 決定2）。目標の形は、style-src が 'self' だけ（'unsafe-inline' なし）：
+    CSP（ADR-0009 決定2）。いま当てているのは、下の meta の形（style-src 'self' 'unsafe-inline'）。ADR-0009 に書いた目標の形は、style-src が 'self' だけ（'unsafe-inline' なし）：
 
       default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'
+
+    script-src の 'unsafe-eval' は目標の形にも入っている例外で、外さない：Python から画面へ知らせを届ける pywebview の evaluate_js と、
+    画面から Python を呼ぶ js_api の中の仕組みが、文字の JavaScript を実行する（ADR-0009・UnisonPilot ADR-0021 と同じ例外）。自分の JavaScript では eval・new Function を使わない。
 
     下の meta は、目標の形から style-src に 'unsafe-inline' だけを足した形。足した理由（REQ-19。xterm.js 6.0.0 の中身を読んで確かめた。
     この作業の環境では Chrome が動かず、CSP の違反の表示は集められていない。持ち主が Windows と Mac で確かめる）：
@@ -631,6 +634,7 @@
         </label>
         <label id="cred-keyfile-field" class="cp-prompt-field" hidden><span>秘密鍵ファイルのパス</span><input id="cred-keyfile" class="pilot-input" autocomplete="off" spellcheck="false"></label>
         <label class="cp-prompt-field"><span id="cred-secret-label">パスワード</span><input id="cred-secret" class="pilot-input" type="password" autocomplete="new-password"></label>
+        <label id="cred-no-password-field" class="cp-check cp-check--wrap"><input id="cred-no-password" class="pilot-check" type="checkbox"> パスワードなし（ユーザー名の後、Enter だけでログインする機器）</label>
         <label class="cp-prompt-field"><span>enable パスワード（任意）</span><input id="cred-enable" class="pilot-input" type="password" autocomplete="new-password"></label>
       </div>
       <p id="cred-unknown-note" class="cp-prompt-line cp-setting-note" hidden></p>

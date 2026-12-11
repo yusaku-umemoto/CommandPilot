@@ -6,7 +6,8 @@ DriftPilot の src/driftpilot/update/apply.py から写した(コミット 29bd1
 
 1. plan.json を読み、形と場所と版を確かめる(自分の版が to_version と同じで from_version より新しいこと)。違えば何もしない(2)
 2. 準備のフォルダーに applier-ready を書く(今の版はこれを見てから閉じる)
-3. 今の版(pid)が終わるのを 60 秒まで待つ。終わらなければ入れ替えずに記録を残して 1
+3. 今の版(pid)が終わるのを 60 秒まで待つ。終わらなければ入れ替えずに記録を残して 1。Mac は、入れ替える .app の中の実行ファイルで
+   ほかの CommandPilot・commandpilot-cli が動いていても、入れ替えずに元の版へ戻す(動いている .app が控えに移って消えるのを防ぐ。Ops.other_running)
 4. 古い中身を控えに移し、新しい中身を入れる。1 つの操作が失敗したら 0.5 秒あけて 10 回まで繰り返す
    - windows_zip: 新しい CommandPilot\\ の直下にある名前だけ。古い物は名前の変更で _update\\backup-<古い版>\\ へ移し、
      新しい物は準備のフォルダー(署名の確かめを通った new\\CommandPilot\\)から写す(判断の記録 1。動いている新しい版自身が
@@ -166,11 +167,31 @@ def _now_text() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+PS = "/bin/ps"
+
+
+def _other_running_in(app: Path) -> bool:
+    """Mac の .app の中の実行ファイルで動いているプロセスがあるか(2つ目の CommandPilot・commandpilot-cli など)。
+
+    ``ps -axo comm=`` の実行ファイルの絶対パスが app の下にあるものを数える。ps が使えない・読めないときは偽
+    (確かめられないだけで入れ替えを止めない。これまでと同じ)。入れ替える側(applier)は準備のフォルダーの中の別の .app で動くので、自分は数えない。
+    """
+    try:
+        result = subprocess.run([PS, "-axo", "comm="], check=False, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if result.returncode != 0:
+        return False
+    prefix = str(app).rstrip("/") + "/"
+    return any(line.startswith(prefix) for line in result.stdout.decode("utf-8", "replace").splitlines())
+
+
 @dataclass
 class Ops:
     """差し替えられる操作。copy_in を省くと、入れ方に合う既定(Windows は copy2・copytree、Mac は ditto)。"""
 
     is_alive: Callable[[int], bool] = _is_alive
+    other_running: Callable[[Path], bool] = _other_running_in
     launch: Callable[[list[str], str], Any] = _launch
     move: Callable[[Path, Path], None] = _move
     copy_in: Callable[[Path, Path], None] | None = None
@@ -439,6 +460,13 @@ def _fail(plan: Plan, ops: Ops, log: UpdateLog, swap: _Swap | None, home: Path |
     return EXIT_FAILED
 
 
+def _other_instance_running(ops: Ops, plan: Plan) -> bool:
+    try:
+        return bool(ops.other_running(plan.target))
+    except Exception:  # noqa: BLE001 - 確かめられないだけで入れ替えを止めない
+        return False
+
+
 def _wait(ops: Ops, seconds: float, done: Callable[[], bool]) -> bool:
     deadline = ops.clock() + seconds
     while True:
@@ -473,6 +501,10 @@ def main(plan_path: Path | str, *, ops: Ops | None = None, version: str = __vers
         log("old-still-running", str(plan.pid))  # 古い版はまだ動いているので、起動し直さない
         _copy_log(plan, home)
         return EXIT_FAILED
+    if plan.kind == INSTALL_MAC_APP and _other_instance_running(ops, plan):
+        # 動いている別の CommandPilot(や commandpilot-cli)の .app が控えに移り、started-ok の後に消えるのを防ぐ。入れ替えずに元の版へ戻す
+        log("other-instance-running", plan.target.name)
+        return _fail(plan, ops, log, None, home)
     backup = _windows_backup(plan) if plan.kind == INSTALL_WINDOWS_ZIP else _mac_backup(plan)
     swap = _Swap(backup)
     try:

@@ -64,6 +64,7 @@ class TaskRecord:
         self._clock = clock
         self._thread_lock = threading.RLock()
         self._depth = 0  # exclusive の入れ子の深さ（中の append はファイルのロックを掛け直さない）
+        self._cache: tuple[int, int] | None = None  # 最後に書いたあとの（ファイルの大きさ, 行の数）。追記のたびに全部を読まないため
 
     @property
     def task_id(self) -> str:
@@ -125,6 +126,44 @@ class TaskRecord:
             records.append(item)
         return records
 
+    def _count_for_append(self) -> tuple[int, int, bool]:
+        """追記の前に、今の行の数（次の ``seq`` の元）・ファイルをどこまで残すか（バイトの位置）・最後の行に改行が足りないか、を返す。
+
+        書いたあとの大きさと行の数を覚えておき、ファイルの大きさが変わっていなければ（ほかのプロセスが足していなければ）読み直さない
+        （追記のたびに全部を読むと、行が増えるほど遅くなるため）。途中の行が壊れているときは ``TaskRecordError``（今までどおり）。
+        最後の行が改行で終わっていない（書いている途中で落ちた）ときだけ、その行は特別に扱う：JSON として読めればそのまま残して
+        次の書き込みの頭に改行を足し、読めなければ捨てる（残す位置をその行の前にする）。"""
+        try:
+            size = self._path.stat().st_size
+        except FileNotFoundError:
+            return 0, 0, False
+        if self._cache is not None and self._cache[0] == size:
+            return self._cache[1], size, False
+        raw = self._path.read_bytes()
+        size = len(raw)
+        end = raw.rfind(b"\n") + 1
+        body, tail = raw[:end], raw[end:]
+        count = 0
+        for number, line in enumerate(body.decode("utf-8", errors="replace").splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                raise TaskRecordError(f"{self._path} の {number} 行目が JSON として読めません") from None
+            if not isinstance(item, dict):
+                raise TaskRecordError(f"{self._path} の {number} 行目が JSON のオブジェクトではありません")
+            count += 1
+        if not tail:
+            return count, size, False
+        try:
+            readable = isinstance(json.loads(tail.decode("utf-8")), dict)
+        except ValueError:
+            readable = False
+        if readable:
+            return count + 1, size, True
+        return count, end, False
+
     def append(self, kind: str, fields: dict[str, Any]) -> dict[str, Any]:
         """1行を追記し、書いた行（seq・at・type を足したもの）を返す。"""
         if not kind or not isinstance(kind, str):
@@ -133,16 +172,27 @@ class TaskRecord:
         if clash:
             raise TaskRecordError(f"欄の名前 {', '.join(clash)} は記録の口が付けます")
         with self.exclusive():  # 通し番号を数えて追記するまでを一体にする（同時に書いても番号が重ならない）
-            seq = len(self.read()) + 1
+            count, keep, unterminated = self._count_for_append()
+            seq = count + 1
             at = datetime.fromtimestamp(self._clock()).astimezone().isoformat(timespec="seconds")
             line_data = {"seq": seq, "at": at, "type": kind, **fields}
             line = json.dumps(line_data, ensure_ascii=False, separators=(",", ":")) + "\n"
+            data = (b"\n" if unterminated else b"") + line.encode("utf-8")
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            # 追記だけ（O_APPEND）。1行を1回の書き込みで足す
-            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            # 追記だけ（O_APPEND）。1行を1回の書き込みで足す。Windows では改行を変えないよう O_BINARY を付ける（audit.py と同じ）
+            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+            self._cache = None  # 書き終わるまでは覚えない（途中で落ちたら、次は読み直す）
             try:
-                os.write(fd, line.encode("utf-8"))
+                if keep < os.fstat(fd).st_size:  # 途中で切れた最後の行を捨てる（ロックの中なので、ほかは書かない）
+                    os.ftruncate(fd, keep)
+                written = 0
+                while written < len(data):  # 書けた長さを確かめる（短く書けたら残りを続ける。進まなければ誤り）
+                    step = os.write(fd, data[written:])
+                    if step <= 0:
+                        raise TaskRecordError(f"{self._path} に書き切れませんでした")
+                    written += step
                 os.fsync(fd)
+                self._cache = (os.fstat(fd).st_size, seq)
             finally:
                 os.close(fd)
             return line_data

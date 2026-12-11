@@ -3,7 +3,7 @@
 承認を取った後（承認が要らないときは判定の後）、機器へ送る前に、送信ゲートがここを1回だけ呼ぶ（``choose``）。
 
 順番
-1. X の認証情報の秘密を、伏せ字の一覧に足す（``on_dest``。REQ-66 と同じ）。
+1. X の認証情報の秘密を、伏せ字の一覧に足す（``on_dest``。REQ-66 と同じ）。読めないとき（``HopSecretsUnavailable``）は、何も送らずに止める。
 2. X のタブがもう開いていて使い回せるなら、それを使う。
 3. 次のときは経路 A を飛ばして、経路 B（今の機器から乗り込む。REQ-65）にする：X が PC からの接続先を持たない（シリアル）・この作業の中で
    経路 A ではもう届かなかった・呼び出しが新しい接続を開けない。
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from commandpilot.flows.hop_support import REACH_FIRST_TIMEOUT_SECONDS, HopSupport, OpenFailure, OpenRequest
+from commandpilot.flows.hop_support import REACH_FIRST_TIMEOUT_SECONDS, HopSecretsUnavailable, HopSupport, OpenFailure, OpenRequest
 from commandpilot.safety.gate.hop_form import HopPlan
 from commandpilot.safety.gate.hop_route import (
     ACTION_IN_SESSION,
@@ -47,6 +47,11 @@ from commandpilot.settings.devices.model import Device, DeviceList
 
 KIND_SERIAL = "serial"
 REASON_TAB_LOG_PAUSED = "tab_log_paused"  # 行き先のタブの端末ログが一時停止中で、新しいタブも開けない（REQ-79）
+REASON_SECRETS_UNAVAILABLE = "hop_secrets_unavailable"  # 行き先の認証情報の秘密を読めず、伏せ字の一覧を作れない（乗り込む前に止める）
+
+
+def secrets_unavailable_text(device: str) -> str:
+    return f"{device} の認証情報のパスワードを読み取れないため（マスクの対象を用意できません）、乗り込む前に停止しました。認証情報の保存先を確認してください"
 
 _SKIP_TEXTS = {
     SKIP_SERIAL: "シリアルの機器は PC からの接続先がないため",
@@ -133,8 +138,8 @@ class HopRoute:
             return False
         try:
             return bool(check(dest))
-        except Exception:  # noqa: BLE001 - 調べられないときは「一時停止中のタブは無い」として今までどおり進む
-            return False
+        except Exception:  # noqa: BLE001 - 調べられないときは「一時停止中のタブがある」側（使い回さない。新しいタブを開けなければ、乗り込む前に止める）
+            return True
 
     def _paused_stop(self, dest: Device) -> RouteChoice:
         text = tab_log_paused_text(dest.name)
@@ -150,7 +155,14 @@ class HopRoute:
         if dest is None:  # ゲートが決めた行き先が消えた：今の機器から乗り込む（ゲートの確かめは済んでいる）
             return RouteChoice(ACTION_IN_SESSION, RouteInfo(ROUTE_IN_SESSION, skipped=SKIP_NO_OPEN))
         if self._on_dest is not None:
-            self._on_dest(dest)
+            try:
+                self._on_dest(dest)
+            except HopSecretsUnavailable:  # 伏せ字の一覧を作れない：何も送らず、新しいタブも開かずに止める
+                text = secrets_unavailable_text(dest.name)
+                return RouteChoice(
+                    ACTION_STOP, RouteInfo(ROUTE_IN_SESSION, failure=REASON_SECRETS_UNAVAILABLE, failure_text=text),
+                    detail=text, reason=REASON_SECRETS_UNAVAILABLE,
+                )
         support = self._support
         if self._in_session_only:  # 人が選んだ：使い回しも新しいタブも試さず、今の機器から乗り込む（届かなければ今の失敗の扱いで止まる。経路 A へは移らない）
             return RouteChoice(ACTION_IN_SESSION, RouteInfo(ROUTE_IN_SESSION, skipped=SKIP_HUMAN, chosen_by=CHOSEN_BY_HUMAN))
@@ -185,4 +197,4 @@ class HopRoute:
         return RouteChoice(ACTION_OPENED, RouteInfo(ROUTE_TAB, jump_hosts=tuple(result.jump_hosts) or self.jump_names(dest)), opened=result)
 
 
-__all__ = ["REASON_TAB_LOG_PAUSED", "HopRoute", "skip_text", "tab_log_paused_text"]
+__all__ = ["REASON_SECRETS_UNAVAILABLE", "REASON_TAB_LOG_PAUSED", "HopRoute", "secrets_unavailable_text", "skip_text", "tab_log_paused_text"]

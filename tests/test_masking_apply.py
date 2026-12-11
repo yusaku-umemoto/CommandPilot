@@ -44,10 +44,10 @@ def test_things_that_must_stay_are_not_masked_in_one_text(known):
 def test_it_returns_the_text_and_the_fingerprint_of_the_copied_table():
     result = mask_text("hostname web01\n")
     assert isinstance(result, MaskedText)
-    # 写しの指紋（3bc1c0537251faaa・175件）に、足しの規則の版を合わせた指紋（REQ-72）
+    # 写しの指紋（3bc1c0537251faaa・175件）に、足しの規則の版を合わせた指紋（REQ-72。2026-12-09 に attach-v2・12 件へ上げた）
     assert masking_fingerprint().digest == "3bc1c0537251faaa"
     assert result.fingerprint != masking_fingerprint()
-    assert (result.fingerprint.digest, result.fingerprint.count) == ("3be9a544595afe04", 178)
+    assert (result.fingerprint.digest, result.fingerprint.count) == ("6b2e32a0d086c870", 187)
 
 
 def test_known_secrets_are_optional():
@@ -174,9 +174,11 @@ def test_a_value_with_spaces_is_replaced_in_the_last_step_only():
     ],
 )
 def test_a_value_with_spaces_is_found_even_if_the_spaces_were_normalized(value, text):
-    """写した判定器は行の形を作るとき、空白・タブの連なりを1つの空白にそろえる。それで元の値と一致しなくならない。"""
+    """写した判定器は行の形を作るとき、空白・タブの連なりを1つの空白にそろえる。それで元の値と一致しなくならない。
+
+    2026-12-09：送らない行（秘密語 password のある行）の形の印は、秘密語より前の値になりうる語を `…` にする（印も残らない）。"""
     out = mask_text(text, [value]).text
-    assert KNOWN_SECRET_MARK in out
+    assert KNOWN_SECRET_MARK in out or out == "[top] echo … password …"
     assert "zq7" not in out.lower() and "phrase" not in out.lower()
 
 
@@ -186,8 +188,9 @@ def test_a_value_with_spaces_does_not_remain_after_a_line_the_table_drops():
 
 
 def test_the_reported_case_returns_the_mark_in_place_of_the_phrase():
+    # 2026-12-09：形の印は、行頭のコマンドの語と秘密語のほかは `…` にする（値の語は印にもせず残さない）
     out = mask_text("echo Zq7  Phrase password x", ["Zq7  Phrase"]).text
-    assert out == f"[top] echo {KNOWN_SECRET_MARK} password …"
+    assert out == "[top] echo … password …"
 
 
 def test_a_value_with_spaces_and_a_longer_one_with_other_spacing_are_replaced_longest_first():

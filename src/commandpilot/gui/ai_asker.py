@@ -14,6 +14,10 @@
   出した時刻は、問いを出すたびに（承認に答えた直後の次の問い・照合値が合わずに出し直した問いも）取り直す。1 秒未満の答えは ``too_soon`` で断り、問いは同じ ID のまま残す
   （出し直さない。1 秒たってからもう一度押せば答えになる）。ちょうど 1.0 秒は答えになる。時計は、戻されても狂わない時計（``time.monotonic``）。
   この判定は、ID と答えの中身を確かめたあと、照合値を確かめる前に行う
+- **1 秒は、画面が描き終えた合図（``drawn``。ブリッジの ``ai_drawn``）を受けた時刻から数える**（決定者 2026-12-09。描くのが遅いと、人が中身を見る前に押せたため）。
+  合図が来ていない問いの答えは ``not_drawn`` で断る（問いは同じ ID のまま残す）。画面は信用しない：合図の時刻は、ここが受けた時刻（画面から時刻は受けない）で、
+  数え始めは「知らせを出した時刻」と「合図を受けた時刻」の遅いほう（知らせから 1 秒は下限のまま）。合図は問いごと（ID ごと）に最初の1回だけ効き、2回目は時刻を動かさない。
+  知らない ID・古い ID の合図は捨てる。出し直した問い（新しい ID）は、新しい合図を待つ
 - 取り消し（中止・手動に切り替え・切断・タブを閉じる・アプリを閉じる）のときは、承認と5つの問いは「答えなし」で止め、「続けるか」と上限は「やめる」にする。
   承認や「送られた」を、この口が勝手に作ることはしない。取り消したあとの問いは、聞かずに同じ止め方にする
 - 「人に操作を渡す」は、知らせを出すだけで待たない
@@ -61,6 +65,7 @@ CODE_STALE: Final = "stale_question"
 CODE_BAD_ANSWER: Final = "bad_answer"
 CODE_CHANGED: Final = "changed"
 CODE_TOO_SOON: Final = "too_soon"
+CODE_NOT_DRAWN: Final = "not_drawn"  # 2026-12-09：画面が描き終えた合図が、まだ来ていない
 CODE_NOT_SAVED: Final = "standing_not_saved"  # REQ-63：「常に承認」の保存が済んでいない
 
 # 問いを画面へ出してから、答えを受けるまでの待ち（秒）。この秒数に届かない答えは断る（ちょうど届いたら受ける）
@@ -122,6 +127,7 @@ class _Pending:
     offer: StandingOffer | None = None  # 承認の問いの「常に承認」の申し出（REQ-63。ゲートが作ったもの。画面から受けた語は使わない）
     standing_saved: bool = False  # この問いについて、覚えの保存（確認の画面・監査ログ・機器一覧）が済んだ
     shown_at: float = 0.0  # 画面へ出した時刻（出すたびに取り直す）
+    drawn_at: float | None = None  # 画面が描き終えた合図を受けた時刻（最初の1回だけ。出し直したら消す。2026-12-09）
     event: threading.Event = field(default_factory=threading.Event)
     answer: str | None = None
     ai_choices: tuple[int, ...] = ()  # AI の質問のとき：問いごとの選択肢の数（答えの確かめに使う）
@@ -198,7 +204,9 @@ class AiAsker:
                     return failure(CODE_BAD_ANSWER, "その回答は、この確認では選択できません")
             elif not isinstance(answer, str) or answer not in pending.allowed:  # ほかの問いは今までどおり（並びの答えは断る）
                 return failure(CODE_BAD_ANSWER, "その回答は、この確認では選択できません")
-            if self._clock() - pending.shown_at < ANSWER_DELAY_SECONDS:  # 出してから1秒は答えにしない。問いは残す（出し直さない）
+            if pending.drawn_at is None:  # 描き終えた合図が来ていない：答えにしない。問いは残す（出し直さない）
+                return failure(CODE_NOT_DRAWN, "確認の表示が終わっていないため、受け付けませんでした。表示されてから、もう一度押してください")
+            if self._clock() - max(pending.shown_at, pending.drawn_at) < ANSWER_DELAY_SECONDS:  # 描き終えてから（出してから）1秒は答えにしない。問いは残す（出し直さない）
                 return failure(CODE_TOO_SOON, "ダイアログ表示から1秒間は操作できません。もう一度押してください")
             if answer == ai_view.CHOICE_ALWAYS and not pending.standing_saved:  # 保存が済んでいない「常に承認」は受けない（問いは残す）
                 return failure(CODE_NOT_SAVED, "［今後も許可］の保存が完了していません。確認ダイアログで［変更する］を押してから回答してください")
@@ -208,6 +216,7 @@ class AiAsker:
                 old_id = pending.question_id
                 pending.question_id = secrets.token_urlsafe(12)  # 前の画面は使えなくなる
                 pending.shown_at = self._clock()  # 出し直した窓も、1秒は押せない
+                pending.drawn_at = None  # 出し直した窓は、描き終えた合図を待ち直す（古い ID の合図は使わない）
                 pending.standing_saved = False  # 中身が変わった問いでは、前の保存を答えに使わない
                 reissue = pending
             elif ai_answers is not None:
@@ -230,6 +239,19 @@ class AiAsker:
             self._send_question(reissue)
             return failure(CODE_CHANGED, "承認の内容が変更されたため、再表示しました。もう一度、内容を確認してください", id=reissue.question_id)
         return {"ok": True}
+
+    def drawn(self, question_id: object) -> dict[str, Any]:
+        """画面が問いを描き終えたという合図を受ける（2026-12-09）。今待っている問いの ID と合うときだけ、受けた時刻を覚える（最初の1回だけ。
+        2回目からは受けるが、時刻は動かさない）。違う ID・古い ID・問いが無いときは捨てる（断りを返す）。画面から時刻は受けない。"""
+        with self._lock:
+            pending = self._pending
+            if pending is None or self._cancelled:
+                return failure(CODE_NO_QUESTION, "現在、回答を待っている確認はありません")
+            if not isinstance(question_id, str) or not secrets.compare_digest(question_id.encode(), pending.question_id.encode()):
+                return failure(CODE_STALE, "古い確認への合図です")
+            if pending.drawn_at is None:
+                pending.drawn_at = self._clock()
+            return {"ok": True}
 
     def standing_offer_of(self, question_id: object) -> StandingOffer | None:
         """今待っている承認の問いの「常に承認」の申し出（ID が合うときだけ。違う・無いときは None）。ブリッジが、覚えるものを作るのに使う。"""
@@ -581,6 +603,7 @@ __all__ = [
     "CODE_BAD_ANSWER",
     "CODE_CHANGED",
     "CODE_NOT_SAVED",
+    "CODE_NOT_DRAWN",
     "CODE_NO_QUESTION",
     "CODE_STALE",
     "CODE_TOO_SOON",

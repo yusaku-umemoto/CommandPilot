@@ -35,8 +35,8 @@ def rig(tmp_path: Path):
         r.close()
 
 
-def test_the_public_doors_stay_137_and_the_settings_door_is_not_among_them():
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+def test_the_public_doors_stay_138_and_the_settings_door_is_not_among_them():
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     for name in ("_app_settings_state", "app_settings_state", "settings_state", "app_settings", "ai_app_settings"):
         assert name not in PUBLIC_NAMES
     assert callable(Api._app_settings_state)

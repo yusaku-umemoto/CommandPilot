@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,11 +78,19 @@ def with_extension(path: Path) -> Path:
 
 
 def read_limited(path: Path) -> bytes:
-    """ファイルを読む（大きすぎるものは読まない）。読めなければ ``TransferError``（code は ``read_error``）。"""
+    """ファイルを読む（大きすぎるものは読まない）。読めなければ ``TransferError``（code は ``read_error``）。
+
+    通常のファイルだけを読む。名前付きパイプ（FIFO）・デバイスなどを渡されても待ち続けないよう、開く前と開いた後（すり替え対策）の両方で確かめ、
+    待たずに開く（``O_NONBLOCK``。通常のファイルには効かない。Windows には無いので付けない）。"""
     try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise CpconfError("read_error", f"{path.name}: 通常のファイルではありません")
         if path.stat().st_size > MAX_FILE_BYTES:
             raise CpconfError("too_large", f"ファイルが大きすぎます（{MAX_FILE_BYTES // (1024 * 1024)}MiB まで）")
-        with path.open("rb") as handle:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise CpconfError("read_error", f"{path.name}: 通常のファイルではありません")
             raw = handle.read(MAX_FILE_BYTES + 1)
     except CpconfError as exc:
         raise TransferError(exc.code, exc.message) from None

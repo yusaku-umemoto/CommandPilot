@@ -123,7 +123,7 @@ def test_the_list_is_read_in_the_background_when_the_window_opens_and_an_old_ans
 def test_the_doors_of_the_folder_dialog_are_public_and_called_from_the_screen():
     for name in ("rag_cases", "rag_index", "ai_attach_file"):
         assert name in PUBLIC_NAMES and f"api().{name}(" in JS, name
-    assert len(PUBLIC_NAMES) == 137
+    assert len(PUBLIC_NAMES) == 138
 
 
 def test_the_progress_line_of_a_search_goes_to_the_notice_list_as_text():

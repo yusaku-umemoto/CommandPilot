@@ -56,6 +56,7 @@ markers = [
     "partspilot: 本物の PartsPilot を呼ぶテスト。既定では流れない",
     "lab: 実験室のテスト。既定では流れない",
     "external: 外のネットワークを使うテスト。既定では流れない",
+    "real_data_dir: 既定のデータの置き場所（環境変数 COMMANDPILOT_DATA が無いときの場所）を確かめるテスト。tests/conftest.py の置き場所の隔離を外す。外すだけで、既定で流れる",
     "windows: Windows でだけ意味のあるテスト（ジョブオブジェクトなど）。Mac・Linux では skip される。既定の絞り込みには入れない",
 ]
 addopts = "-m 'not ui and not device and not llm and not partspilot and not lab and not external'"

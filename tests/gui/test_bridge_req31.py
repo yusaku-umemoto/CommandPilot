@@ -287,8 +287,8 @@ def test_the_tab_is_kept_when_the_auto_login_has_not_finished(rig, tmp_path):
         result = r.api.connect(params("sw-login"))
         assert result["ok"] is True
         gen = result["generation"]
-        r.api.send_input(gen, "a")  # 人が何か打った（「何も送っていない」の条件には当たらない）
-        assert wait_for(lambda: b"a" in bytes(script.received))
+        r.api.send_input(gen, "\r")  # 人が何か打った（「何も送っていない」の条件には当たらない）。Enter だけなので、自動ログインは人に引き取られず続いている
+        assert wait_for(lambda: b"\r" in bytes(script.received))
         script._conn.shutdown(socket.SHUT_RDWR)  # パスワードを聞かれる前に切られた：ログインがまだ終わっていない
         assert wait_for(lambda: closed_events(r))
         assert closed_events(r)[0]["close_tab"] is False
@@ -368,12 +368,13 @@ def test_switching_while_recording_is_refused(rig, telnet_server):
 
 
 def test_switching_continues_in_new_files_in_the_chosen_place(rig, telnet_server, tmp_path):
-    r = rig()
+    other = tmp_path / "elsewhere"
+    r = rig(folder_chooser=lambda start: str(other))
     server, gen, result = connected(r, telnet_server)
     r.api.send_input(gen, "one\r")
     assert wait_for(lambda: bytes(server.received) == b"one\r")
     r.api.log_pause(gen)
-    other = tmp_path / "elsewhere"
+    assert r.api.log_choose_folder(gen)["directory"] == str(other)  # 保存先は［参照］で選んだ場所だけ受ける
     switched = r.api.log_switch(gen, "after switch", str(other))
     assert switched["ok"] is True
     assert switched["log"]["state"] == "recording" and switched["log"]["raw_log"] == "after_switch.log"
@@ -394,7 +395,8 @@ def test_switching_continues_in_new_files_in_the_chosen_place(rig, telnet_server
 @pytest.mark.parametrize(("start", "now"), [(True, False), (False, True)])
 def test_a_switched_file_uses_the_timestamp_setting_saved_after_connecting(rig, telnet_server, tmp_path, start, now):
     """接続した後に設定の「行の頭に時刻を付ける」を変えて保存し、ログファイルを切り替えると、新しいファイルは今の設定で書く（2026-12-08）。"""
-    r = rig()
+    place = tmp_path / "switched"
+    r = rig(folder_chooser=lambda start: str(place))
     assert r.api.comfort_extra_save({"terminal_log_timestamp": start})["ok"] is True
     server = telnet_server(b"hello-after-switch\r\n", hold_greeting=True)
     result = r.api.connect(telnet_params(server.port))
@@ -402,7 +404,7 @@ def test_a_switched_file_uses_the_timestamp_setting_saved_after_connecting(rig, 
     gen = result["generation"]
     assert r.api.comfort_extra_save({"terminal_log_timestamp": now})["ok"] is True
     r.api.log_pause(gen)
-    place = tmp_path / "switched"
+    r.api.log_choose_folder(gen)
     assert r.api.log_switch(gen, "now", str(place))["ok"] is True
     server.release()
     raw = place / "now.log"
@@ -412,10 +414,11 @@ def test_a_switched_file_uses_the_timestamp_setting_saved_after_connecting(rig, 
 
 
 def test_the_same_name_is_numbered_and_a_bad_name_or_a_relative_place_is_refused(rig, telnet_server, tmp_path):
-    r = rig()
+    place = tmp_path / "p"
+    r = rig(folder_chooser=lambda start: str(place))
     _server, gen, _ = connected(r, telnet_server)
     r.api.log_pause(gen)
-    place = tmp_path / "p"
+    r.api.log_choose_folder(gen)
     assert r.api.log_switch(gen, "dup", str(place))["log"]["raw_log"] == "dup.log"
     r.api.log_pause(gen)
     assert r.api.log_switch(gen, "dup", str(place))["log"]["raw_log"] == "dup_2.log"
@@ -451,10 +454,11 @@ def test_choose_folder_uses_the_window_dialog_function_passed_from_launch(rig, t
 
 
 def test_open_log_folder_opens_the_folder_of_that_tab_after_a_switch(rig, telnet_server, tmp_path):
-    r = rig()
+    r = rig(folder_chooser=lambda start: str(tmp_path / "moved"))
     _server, gen, _ = connected(r, telnet_server)
     assert r.api.open_log_folder(gen)["ok"] is True and r.opened_folders[-1] == r.log_directory
     r.api.log_pause(gen)
+    r.api.log_choose_folder(gen)
     r.api.log_switch(gen, "moved", str(tmp_path / "moved"))
     assert r.api.open_log_folder(gen)["ok"] is True and r.opened_folders[-1] == tmp_path / "moved"  # 切り替えた後は新しい置き場所
     assert r.api.open_log_folder()["ok"] is True and r.opened_folders[-1] == r.log_directory  # 引数なしは、今までどおり設定の置き場所

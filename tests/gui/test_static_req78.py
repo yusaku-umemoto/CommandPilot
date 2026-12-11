@@ -21,7 +21,7 @@ def test_the_three_names_are_public_once_and_terminal_js_uses_each():
     for name in NEW_NAMES:
         assert PUBLIC_NAMES.count(name) == 1, name
         assert f"api().{name}(" in JS, name
-    assert len(PUBLIC_NAMES) == 137
+    assert len(PUBLIC_NAMES) == 138
 
 
 def test_each_new_element_exists_once_and_the_menu_item_has_its_text():

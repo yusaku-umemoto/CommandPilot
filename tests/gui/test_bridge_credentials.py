@@ -62,7 +62,7 @@ def keyring_value(memory_keyring, name: str, secret_type: str):
 
 def test_the_public_names_are_forty_nine_and_the_credential_doors_are_among_them():
     # REQ-25 で 5 つ、REQ-26 で 7 つ（登録コマンド）、REQ-27 で 2 つ（キーの判断・表示とキーの保存）、REQ-28 で 7 つ（機器一覧の編集）、REQ-31 で 6 つ（クリップボードの貼り付けとログの一時停止・再開・切り替え）増えた
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     for name in ("credentials_list", "credentials_add", "credentials_update", "credentials_set_secret",
                  "credentials_remove", "privileged_answer", "replace_and_connect", "settings_view",
                  "folder_settings", "protected_plan", "protected_apply"):

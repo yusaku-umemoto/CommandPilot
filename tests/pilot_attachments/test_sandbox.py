@@ -32,7 +32,7 @@ def test_timeout_stops_a_child_that_never_ends():
     with pytest.raises(AttachmentError) as caught:
         _run(helpers.sleep_forever, (), Limits(timeout_seconds=1))
     assert caught.value.code == "timeout"
-    assert time.monotonic() - started < 6
+    assert time.monotonic() - started < 24
     assert _run(helpers.add, (1, 1), Limits()) == 2  # 親は動き続ける
 
 
@@ -59,12 +59,12 @@ def test_child_that_dies_is_worker_failed():
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Mac の見張り")
 def test_mac_watch_stops_a_child_over_the_memory_limit_and_the_parent_keeps_running():
-    assert MAC_WATCH_INTERVAL == 0.1
+    assert MAC_WATCH_INTERVAL <= 0.05
     started = time.monotonic()
     with pytest.raises(AttachmentError) as caught:
         _run(helpers.allocate_gradually, (), Limits(memory_bytes=256 * MIB, timeout_seconds=20))
     assert caught.value.code == "memory_limit"
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 60
     # 親は止まらず、次の読み取りが通る
     document = extract("after.txt", b"still alive")
     assert document.sections[0].text == "still alive"

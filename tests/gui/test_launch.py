@@ -253,15 +253,24 @@ def test_the_sender_calls_evaluate_js_with_the_receive_expression(tmp_path, monk
         return api
 
     monkeypatch.setattr(launch, "Api", spy)
+    from tests.terminal.fakes import wait_until
+
+    module = sys.modules["webview"]
+    opened = module.start
+    sent: list[bool] = []
+
+    def start_and_send(*args, **kwargs):  # 窓が開いている間（start の中）に知らせを送る。start から戻ると、後始末で知らせのスレッドは止まる
+        opened(*args, **kwargs)
+        created[0]._notifier.event({"type": "notice", "message": "</script>"})
+        sent.append(wait_until(lambda: calls["window"].scripts))
+
+    module.start = start_and_send  # type: ignore[attr-defined]
     with pytest.raises(Exited):
         launch.run(launch.prepare(locations_in(tmp_path)), environ={})
     api = created[0]
-    api._notifier.event({"type": "notice", "message": "</script>"})
-    from tests.terminal.fakes import wait_until
-
-    assert wait_until(lambda: calls["window"].scripts)
+    assert sent == [True]
     assert calls["window"].scripts[0].startswith("window.commandpilot.receive(") and "</script" not in calls["window"].scripts[0]
-    api._shutdown()
+    assert api._wait_shutdown(0) is True  # 窓が閉じた（start から戻った）後に、アプリの後始末が済んでいる
 
 
 def test_the_api_gets_the_devices_file_the_paste_delays_and_a_way_to_set_the_window_title(tmp_path, monkeypatch):

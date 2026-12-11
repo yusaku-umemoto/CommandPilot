@@ -734,8 +734,16 @@ class _Run:
         return self.asker
 
     def _check_stop(self) -> None:
-        if self.should_stop is not None and self.should_stop():
+        if self._stop_requested():
             raise _StopRequested
+
+    def _stop_requested(self) -> bool:
+        if self.should_stop is None:
+            return False
+        try:
+            return bool(self.should_stop())
+        except Exception:  # noqa: BLE001 - 確かめられないときは、止める側（中止の合図を見落として、呼び続けない）
+            return True
 
     # --- 全体 ---
 
@@ -850,8 +858,7 @@ class _Run:
         assert profile_id is not None
 
         def ask() -> GatewayResult:
-            if self.should_stop is not None and self.should_stop():
-                raise _StopRequested
+            self._check_stop()
             result = self.gateway.ask(
                 llm_request, profile_id=profile_id, permission=UserChoice(profile_id), task=self.task
             )
@@ -880,10 +887,14 @@ class _Run:
             current=limit.current,
             can_wait=can_wait,
         )
-        answer = self.human.ask_limit(
-            LimitQuestion(limit.limit, limit.value, limit.current, can_wait, window[0] if window else None)
-        )
-        answer = bool(answer) and can_wait
+        try:
+            answer = bool(self.human.ask_limit(
+                LimitQuestion(limit.limit, limit.value, limit.current, can_wait, window[0] if window else None)
+            ))
+        except Exception:  # noqa: BLE001 - 聞けなかったときは「やめて報告する」（機器の調査と同じ）
+            answer = False
+        self._check_stop()  # 問いの間に中止が来ていたら、「やめて報告する」ではなく中断で終える（機器の調査と同じ）
+        answer = answer and can_wait
         self._record("human_answered", answer="continue" if answer else "stop")
         return answer
 
@@ -895,6 +906,7 @@ class _Run:
             while True:
                 slept_from = self.clock()
                 for _ in range(poll):
+                    self._check_stop()  # 枠が空くのを待つ間も、1秒ごとに中止を見る（機器の調査と同じ）
                     remaining = max(0, window - int(self.clock() - started))
                     self.human.wait_notice(remaining)
                     self.sleep(1)

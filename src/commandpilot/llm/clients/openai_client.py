@@ -18,6 +18,7 @@ wire(REQ-100 §4)の上限・thinking は extra_body、問い合わせの値は 
 """
 
 import json
+import threading
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -30,6 +31,9 @@ from commandpilot.llm.clients.reply import (
     Reply,
     ReplyShape,
     ask_typed_with_retries,
+    check_deadline,
+    new_deadline,
+    remaining,
     chat_format,
     chat_reply,
     chat_user_content,
@@ -119,6 +123,7 @@ class OpenAICompatibleClient:
         self._openai = openai
         self._model = model
         self._api_key = api_key  # エラーの文にそのまま載っていたら伏せるためだけに持つ(repr には出さない)
+        self._timeout = timeout  # CommandPilot の直し(vendor.toml):1回の送信の全体の締め切り(timeout × DEADLINE_FACTOR)に使う
         self._max_retries = max_retries  # DriftPilot の再試行の回数(SDK には 0 を渡す。ADR-0168 決定6)
         # 既定値のときは何も渡さない(今の呼び方のまま)
         self._options: dict[str, Any] = {}
@@ -184,6 +189,30 @@ class OpenAICompatibleClient:
     # 考えの文字を on_thinking に渡せる(ADR-0169 決定1)
     streams_thinking = True
 
+    def _within_deadline(self, call: Callable[[], Any]) -> Any:
+        """CommandPilot の直し(vendor.toml): SDK の呼び出しを、全体の締め切り(timeout × DEADLINE_FACTOR。urllib の部品の
+        LimitedOpener と同じ値)までにする。SDK の timeout は1回の読み取りの待ちなので、少しずつ届き続ける応答では止まらない。
+        別のスレッドで呼び、締め切りを過ぎたら待たずに止める(置いていかれたスレッドは、SDK の1回の読み取りの待ちで終わる)。
+        過ぎたときは reply の締め切りの例外(OSError の仲間)を出し、呼ぶ側が LLMConnectionError に写す。"""
+        deadline = new_deadline(self._timeout)
+        box: list[Any] = []
+
+        def run() -> None:
+            try:
+                box.append((True, call()))
+            except BaseException as exc:  # noqa: BLE001 - 呼んだ側のスレッドで同じ例外を出し直す
+                box.append((False, exc))
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(remaining(deadline))
+        if not box:
+            check_deadline(float("-inf"))  # 過ぎた印の例外を出す
+        ok, value = box[0]
+        if not ok:
+            raise value
+        return value
+
     def _failure(self, kind: str, status: int | None, body: Any, headers: Any) -> LLMError:
         """except の外で、SDK の例外の写し先を作る(SDK の例外を __context__ につながない)。"""
         if kind == "connection":
@@ -213,8 +242,8 @@ class OpenAICompatibleClient:
         headers: Any = None
         response: Any = None
         try:
-            response = self._create(prompt, shape=shape, messages=messages, images=images)
-        except openai.APIConnectionError:  # タイムアウト(APITimeoutError)を含む
+            response = self._within_deadline(lambda: self._create(prompt, shape=shape, messages=messages, images=images))
+        except (openai.APIConnectionError, OSError):  # タイムアウト(APITimeoutError)・全体の締め切りを含む
             kind = "connection"
         except openai.APIStatusError as exc:
             kind, status, body, headers = "response", getattr(exc, "status_code", None), _sdk_body(exc), _sdk_headers(exc)
@@ -222,6 +251,8 @@ class OpenAICompatibleClient:
             kind, body = "response", _sdk_body(exc)
         except openai.OpenAIError:
             kind = "other"
+        except Exception:  # noqa: BLE001 - CommandPilot の直し(vendor.toml):SDK の外の例外(UTF-8 にできない文の
+            kind = "other"  # UnicodeEncodeError・httpx の InvalidURL など)も外へ出さず、LLMResponseError に写す
         if kind is not None:
             return self._failure(kind, status, body, headers)
         try:
@@ -244,9 +275,11 @@ class OpenAICompatibleClient:
         status: int | None = None
         body: Any = None
         headers: Any = None
+        deadline = new_deadline(self._timeout)  # CommandPilot の直し(vendor.toml): 少しずつ届き続けても全体の締め切りで止める
         try:
             with self._create(prompt, stream=True) as stream:
                 for chunk in stream:
+                    check_deadline(deadline)
                     data = _plain(chunk)
                     if on_thinking is not None:
                         thought = self._read_thinking(data)
@@ -261,13 +294,17 @@ class OpenAICompatibleClient:
                         if ended == "error":
                             error_event = data  # responses の response.failed・error の事象
                         break
-        except openai.APIConnectionError:  # タイムアウト(APITimeoutError)と、読む途中で切れたときを含む
+        except (openai.APIConnectionError, OSError):  # タイムアウト(APITimeoutError)・読む途中で切れたとき・全体の締め切りを含む
             kind = "connection"
         except openai.APIStatusError as exc:
             kind, status, body, headers = "response", getattr(exc, "status_code", None), _sdk_body(exc), _sdk_headers(exc)
         except openai.APIError as exc:  # 流している途中のエラーの塊(SDK が error の中を body に入れる)
             kind, body = "response", _sdk_body(exc)
         except openai.OpenAIError:
+            kind = "other"
+        except LLMError:  # StreamStopped(中止)はそのまま外へ
+            raise
+        except Exception:  # noqa: BLE001 - CommandPilot の直し(vendor.toml):SDK の外の例外も LLMResponseError に写す
             kind = "other"
         # 例外は except の外で作ったものを返す(SDK の例外を __context__ につながない)
         if kind is not None:

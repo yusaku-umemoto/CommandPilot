@@ -200,6 +200,18 @@ def registered_credential_names(credentials_file: Path | None) -> tuple[str, ...
         return None
 
 
+def saved_credential_check(credentials_file: Path | None) -> Callable[[str], bool] | None:
+    """認証情報の名前が、保存済みか（大文字・小文字は区別しない）を答える関数。認証情報の置き場所が無ければ None（確かめない）。
+    一覧が読めないときは、どの名前も保存済みとみなす（確認を多く出す側に倒す）。"""
+    if credentials_file is None:
+        return None
+    names = registered_credential_names(credentials_file)
+    if names is None:
+        return lambda _name: True
+    keys = frozenset(ref_key(name) for name in names)
+    return lambda name: ref_key(name) in keys
+
+
 @dataclass(frozen=True)
 class ImportOutcome:
     plan: ImportPlan
@@ -292,7 +304,7 @@ def plan_loaded(
             return None  # 取り込む先の指定が誤り：その誤りは別に出している
         if option_given and option_path is None:
             return None
-        return (*(option_path or ()), model.check_folder_name(code))
+        return (*(option_path or ()), model.check_folder_name(code, strict=True))
 
     drafts: list[tuple[int, Device]] = []
     seen_names: dict[str, int] = {}
@@ -403,9 +415,9 @@ def _device_of(
     if row.overflow:
         problems += 1
         errors.append(ImportIssue(row.number, None, "見出しより右に値があります"))
-    name = check(COL_NAME, model.check_device_name, cells[COL_NAME])
+    name = check(COL_NAME, lambda value: model.check_device_name(value, strict=True), cells[COL_NAME])
     kind = check(COL_KIND, model.check_kind, cells[COL_KIND])
-    host = None if kind is None else check(COL_HOST, model.check_host, kind, cells[COL_HOST])
+    host = None if kind is None else check(COL_HOST, lambda k, v: model.check_host(k, v, strict=True), kind, cells[COL_HOST])
     if kind is None:  # 方式が誤りでも、ホストの空は誤りとして出す
         check(COL_HOST, model.check_host, model.KIND_SSH, cells[COL_HOST])
     port = None
@@ -413,8 +425,8 @@ def _device_of(
         port_value = check(COL_PORT, model.parse_port_text, cells.get(COL_PORT, ""))
         if port_value is not None or not cells.get(COL_PORT, "").strip():
             port = check(COL_PORT, model.check_port, kind, port_value)
-    username = check(COL_USERNAME, model.check_username, cells.get(COL_USERNAME, ""))
-    hostname = check(COL_HOSTNAME, model.check_hostname, cells.get(COL_HOSTNAME, ""))
+    username = check(COL_USERNAME, lambda value: model.check_username(value, strict=True), cells.get(COL_USERNAME, ""))
+    hostname = check(COL_HOSTNAME, lambda value: model.check_hostname(value, strict=True), cells.get(COL_HOSTNAME, ""))
     key_file_text = cells.get(COL_KEY_FILE, "").strip()
     key_file = None
     if key_file_text and kind is not None:
@@ -453,7 +465,7 @@ def _device_of(
     if folder_of is not None:  # 台帳：ledger_group と取り込む先から決める
         folder = check(COL_FOLDER, folder_of, row)
     elif folder_text:
-        folder = check(COL_FOLDER, model.parse_folder_path, folder_text)
+        folder = check(COL_FOLDER, lambda value: model.parse_folder_path(value, strict=True), folder_text)
     elif option_path is not None:
         folder = option_path
     elif not option_given:
@@ -601,6 +613,9 @@ def run_import(
     if dry_run or not plan.has_changes:
         return ImportOutcome(plan, False, dry_run, EXIT_WROTE)
     try:
+        # 保護された設定（フォルダの許可・承認必須など）には触れない取り込みなので、ここは保存の口を直に使う（新しいフォルダは全部「引き継ぐ」）。
+        # 足した機器の置き場所は、呼ぶ側（cli/main.py の ``_record_placements``）が書いたあとで監査ログに残す。設定の取り込み（.cpconf）の確認つきの口
+        # （safety/protected/change.py の ``plan_import``）は、保護された設定が変わる取り込み用で、この TSV の取り込みは通さない
         save_devices(path, apply_plan(plan, current))
     except DevicesFileError as exc:
         return ImportOutcome(_with_error(plan, ImportIssue(None, None, str(exc))), False, dry_run, EXIT_REJECTED)

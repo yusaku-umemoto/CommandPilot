@@ -1,6 +1,7 @@
 # 配布物（Mac の .app・Windows の exe の ZIP）を作る人だけが入れる（REQ-68）。パッケージ本体の依存（pyproject.toml）には入れない。
-#   pip install -e .
-#   pip install -r packaging/requirements-build.txt
+#   pip install -e . -c packaging/constraints.txt
+#   pip install -r packaging/requirements-build.txt -c packaging/constraints.txt
+# 依存の版は packaging/constraints.txt で固定する（決定者 2026-12-09。PyInstaller の版を変えるときは、そちらも同じ版に直す）。
 # 依存のライセンスの一覧は、標準の機能（importlib.metadata）だけで作る（packaging/third_party_licenses.py）ので、pip-licenses などは要らない。
 # 版は固定する（Python 3.14 の Mac で、この版で作れたことを確かめた。上げるときは、作り直して packaging/README.md の「確かめた版」を直す）。
 pyinstaller==6.22.3

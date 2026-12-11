@@ -268,6 +268,7 @@ module.exports = async h => {
   const answersBefore = called(calls, 'ai_answer').length;
   const noCountdown = () => !askBox.textContent.includes('秒で操作できます');   // REQ-106：残りの秒の文は出さない（ボタンを薄くするだけ）
   h.receive(approval('q4', 'h4'));
+  a.ok(askButtons().every(button => button.disabled === true));   // 描いた直後（描き終えた合図の前）から押せない形（2026-12-09）
   await h.settle();
   a.equal(askButtons().length, 2);
   a.ok(askButtons().every(button => button.disabled === true));   // 押せない形

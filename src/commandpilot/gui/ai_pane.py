@@ -114,8 +114,33 @@ CODE_ATTACH_RUNNING: Final = "attach_while_running"  # AI が動いている間�
 CODE_PLATFORM_REQUIRED: Final = setup.REASON_PLATFORM_REQUIRED  # 直接つないだシリアルで、機種が選ばれていない（REQ-80）
 CODE_NOT_HUMAN_TURN: Final = "not_human_turn"  # 人の番ではない（［AI に戻す］を押したが、人の番で待っていない。REQ-86）
 CODE_CARRY_UNUSABLE: Final = "carry_unusable"  # 前の資料だけで、しかも使えない（送り先・機器が前と違う。REQ-74）
+CODE_MANUAL_APP: Final = "manual_not_available"  # アプリの操作の間は［手動で操作］を受けない（人の番に入らないため）
+
+TEXT_RUNNING: Final = "このタブでは、すでに AI の作業が実行中です（1つのタブで同時に実行できるのは1つです）。終了するか中止してから開始してください"
+TEXT_FORGOTTEN: Final = "このタブは閉じられています"
+TEXT_MANUAL_APP: Final = "アプリの操作の間は［手動で操作］を使えません。止めるときは［中止］を押してください"
+
+# 動いている作業の種類（AiPane.kind）
+WORK_INVESTIGATE: Final = "investigate"
+WORK_APP: Final = "app"
 
 HISTORY_LIMIT: Final = 24  # 覚えておく直近のやり取りの数（音声入力に渡すのは、このうちの新しい12件まで）
+
+
+class HistoryEntry(tuple):
+    """このタブの AI の欄の直近のやり取り1件（役割, 文）。今までどおり2つの組として読める（``for role, text in history``・組との比較）。
+
+    足した印（読む側が、送り先の違う履歴を外すため）：``profile_id``（その調査の主の送り先のプロファイルの id）と、
+    ``raw_materials``（原文の資料（伏せずに送る添付・前の資料）を付けた調査だったか）。"""
+
+    profile_id: str
+    raw_materials: bool
+
+    def __new__(cls, role: str, text: str, *, profile_id: str = "", raw_materials: bool = False) -> HistoryEntry:
+        entry = super().__new__(cls, (role, text))
+        entry.profile_id = profile_id
+        entry.raw_materials = raw_materials
+        return entry
 
 STOP_ENDS: Final = ("needs_human", "awaiting_approval", "send_unknown", "limit", "failed", "anomaly", "interrupted", "incomplete", "rejected")
 
@@ -214,7 +239,10 @@ class _Sink:
         self._pane = pane
 
     def notify(self, item: pg.Progress) -> None:
-        self._pane._on_progress(item)
+        try:
+            self._pane._on_progress(item)
+        except Exception:  # noqa: BLE001 - 画面への進み具合の知らせを作れなくても、流れ（送信ゲートを通る作業）は止めない
+            pass
 
 
 CONVERSATION_DEVICE_CHANGED: Final = "機器が変わったため、新しい会話として始めます"
@@ -257,11 +285,17 @@ class AiPane:
         self.gen = gen
         self._notify = notify
         self.asker = AiAsker(notify, gen)
-        self._lock = threading.Lock()
+        # 動いている印（running・reserved）の確かめと立て下げは、全部この鍵の中で行う（始める前の確かめ・アプリの操作・［元に戻す］・中止・終わり）。
+        # 同じスレッドから入り直せる鍵にする（終わりの知らせを鍵の中で出すため）
+        self._lock = threading.RLock()
         self.stop_requested = threading.Event()
         self.running = False
         self.reserved = False  # 始める前の確かめの間（同じタブへ2つ目の依頼を通さない）
         self.cut = False  # 始める前の確かめの間に、切断・タブを閉じるが来た（始めたら、すぐ終わらせる。REQ-93）
+        self.forgotten = False  # タブを閉じて欄を捨てた（もう始めない。動いている作業は止まってから捨てる）
+        self.kind = ""  # 動いている（直近の）作業の種類：調査 WORK_INVESTIGATE・アプリの操作 WORK_APP
+        self.on_done: Callable[[AiPane], None] | None = None  # 作業が終わって running を下ろした後に呼ぶ（捨てた欄の片付け。AiPanes が決める）
+        self._history_mark: tuple[str, bool] = ("", False)  # 履歴に付ける印（今の調査の送り先のプロファイルの id, 原文の資料つきか）
         self.manual_requested = False
         # REQ-86：人の番（［手動で操作］で作業を終わらせず、［AI に戻す］まで待つ）。resume_requested は［AI に戻す］が確かめを通った印
         self.human_waiting = False
@@ -295,7 +329,7 @@ class AiPane:
         # REQ-59：動いている作業の記録（音声入力の直しが、動いている間はこの記録に書く）と、このタブの AI の欄の直近のやり取り
         # （依頼の文 user と報告の文 assistant。音声入力の「LLM で直す」に渡す文脈。タブを閉じれば消える）
         self.task: TaskRecord | None = None
-        self.history: list[tuple[str, str]] = []
+        self.history: list[HistoryEntry] = []  # 項目は（役割, 文）の組として読める。送り先の印つき（HistoryEntry）
         # REQ-72：このタブの資料の添付の一覧と、送る前の確認の札（どちらもタブを閉じたら捨てる）
         self.attachments = attach_reading.AttachmentSet(extractor=attachment_extractor)
         self.gate = attach_confirm.ConfirmGate(clock=confirm_clock)
@@ -329,9 +363,52 @@ class AiPane:
             return ATTENTION_APPROVAL
         if kind and kind != ai_view.KIND_HANDOVER:
             return ATTENTION_QUESTION
-        if not self.running and self.outcome_view is not None and self.outcome_view["end_kind"] in STOP_ENDS and self.outcome_view["end_kind"] != "interrupted":
+        view = self.outcome_view
+        if not self.running and view is not None and view.get("end_kind") in STOP_ENDS and view.get("end_kind") != "interrupted":
             return ATTENTION_STOPPED
         return ATTENTION_NONE
+
+    @property
+    def busy(self) -> bool:
+        """作業が動いているか、始める前の確かめの間か。"""
+        return self.running or self.reserved
+
+    def reserve(self) -> str:
+        """始める前の確かめの印を立てる（動いていない・確かめの間でない・捨てていない、の確かめと同じ鍵の中で）。立てられたら空、立てられなければ理由のコード。
+        中止・手動の印は、ここで消す（始めた後で消すと、始めた直後の［中止］が消えてしまうため）。"""
+        with self._lock:
+            if self.forgotten:
+                return CODE_NO_TAB
+            if self.running or self.reserved:
+                return CODE_RUNNING
+            self.cut = False
+            self.stop_requested.clear()
+            self.manual_requested = False
+            self.reserved = True
+            return ""
+
+    def release(self) -> None:
+        """始める前の確かめの印を下ろす（始めたなら、もう running が立っている）。"""
+        with self._lock:
+            self.reserved = False
+
+    def clear_result(self) -> None:
+        """前の作業の結果（終わり方・報告の文・［端末に入れる］のコマンド）を消す。新しい作業を始めるとき（調査・アプリの操作）に呼ぶ。"""
+        with self._lock:
+            self.outcome = None
+            self.outcome_view = None
+            self.error = ""
+            self.report_text = ""
+            self.insertable = ()
+
+    def done(self) -> None:
+        """作業が終わって running を下ろした後の片付け（捨てた欄なら、AiPanes の覚えから外す）。鍵の外で呼ぶ。"""
+        hook = self.on_done
+        if hook is not None:
+            try:
+                hook(self)
+            except Exception:  # noqa: BLE001
+                pass
 
     @property
     def waiting_for_human(self) -> bool:
@@ -390,42 +467,46 @@ class AiPane:
               rag: RagPlan | None = None, extra_notices: Sequence[str] = ()) -> None:
         """流れを動かし始める（別のスレッド。``hooks.start_thread`` が偽なら呼んだスレッドで最後まで）。rag（REQ-75）は、AI が検索してよいときだけ渡す。
         extra_notices（REQ-86）：会話の欄に出す始めの知らせ（機器が変わって新しい会話にしたこと、など）。"""
-        self.rag_service = rag.service if rag is not None else None
+        # 前の作業の印・結果を消してから running を立てる（同じ鍵の中。中止・手動の印は reserve で消してある：始めた直後の［中止］［手動で操作］を消さないため）
         with self._lock:
+            self.rag_service = rag.service if rag is not None else None
+            self.kind = WORK_INVESTIGATE
+            self.human_waiting = False
+            self.resume_requested = False
+            self._human_event.clear()
+            self.outcome = None
+            self.outcome_view = None
+            self.error = ""
+            self.report_text = ""
+            self.insertable = ()
+            self.link = link
+            self.task = task
+            self.task_id = task.task_id
+            self.device = prepared.request.device
+            self.ask_text = prepared.request.ask
+            handoff = getattr(prepared.request, "conversation", None)
+            self.conversation_id = getattr(prepared.request, "conversation_id", "") or (handoff.conversation_id if handoff is not None else "")
+            self.conv_turn = handoff.turn if handoff is not None else 1
+            self.conv_device = self.device
+            self.last_task_id = task.task_id  # 次の続けての質問が引き継ぐ作業（この作業）
+            self.pending_close = ""
+            self.status_detail = []
+            self.answer_lines = []
+            attachments = getattr(prepared.request, "attachments", None)
+            self._history_mark = (str(getattr(prepared, "profile_id", "") or ""), bool(attachments is not None and getattr(attachments, "raw", False)))
+            self._remember("user", self.ask_text)
+            self.profile_name = prepared.profile_name
+            self.destination = destination
+            self._state, self._steps, self._approvals, self._questions, self._substitutions = None, [], [], [], []
+            self.shell_view = None
+            self.hop_view = None
+            self.asker = AiAsker(self._notify, self.gen, hooks.ask_clock)
+            # 確かめの間に切れた（cut）・中止を押された：機器へも LLM へも送らずに終わり、終わりの知らせと報告を出す
+            stopped = "closed" if self.cut else ("stop" if self.stop_requested.is_set() else "")
             self.running = True
-        self.stop_requested.clear()
-        self.manual_requested = False
-        self.human_waiting = False
-        self.resume_requested = False
-        self._human_event.clear()
-        self.outcome = None
-        self.outcome_view = None
-        self.error = ""
-        self.report_text = ""
-        self.insertable = ()
-        self.link = link
-        self.task = task
-        self.task_id = task.task_id
-        self.device = prepared.request.device
-        self.ask_text = prepared.request.ask
-        handoff = getattr(prepared.request, "conversation", None)
-        self.conversation_id = getattr(prepared.request, "conversation_id", "") or (handoff.conversation_id if handoff is not None else "")
-        self.conv_turn = handoff.turn if handoff is not None else 1
-        self.conv_device = self.device
-        self.last_task_id = task.task_id  # 次の続けての質問が引き継ぐ作業（この作業）
-        self.pending_close = ""
-        self.status_detail = []
-        self.answer_lines = []
-        self._remember("user", self.ask_text)
-        self.profile_name = prepared.profile_name
-        self.destination = destination
-        self._state, self._steps, self._approvals, self._questions, self._substitutions = None, [], [], [], []
-        self.shell_view = None
-        self.hop_view = None
-        self.asker = AiAsker(self._notify, self.gen, hooks.ask_clock)
-        if self.cut:  # 確かめの間に切れた：上で消した中止の印を立て直す（機器へも LLM へも送らずに終わり、終わりの知らせと報告を出す）
+        if stopped:
             self.stop_requested.set()
-            self.asker.cancel("closed")
+            self.asker.cancel(stopped)
         targets = ai_view.targets_view(prepared.targets)
         self._send({
             "type": "ai_started", "device": ai_view.shown(self.device), "ask": ai_view.shown_own(self.ask_text), "profile": ai_view.shown(self.profile_name),
@@ -463,21 +544,42 @@ class AiPane:
                 link.close()
             except Exception:  # noqa: BLE001
                 pass
-            self.asker.cancel("finished")
-            with self._lock:
-                self.running = False
-                self.human_waiting = False
-        self._finish(outcome)
+            try:
+                self.asker.cancel("finished")
+            except Exception:  # noqa: BLE001
+                pass
+            self._finish(outcome)  # 中で何が起きても、終わりの知らせを出して running を下ろす
+
+    def _failed_view(self, detail: str) -> dict[str, Any]:
+        return {
+            "exit_code": 1, "end_kind": "failed", "end_text": ai_view.END_TEXTS["failed"], "end_badge": ai_view.end_badge("failed"), "stop_text": "",
+            "detail": ai_view.shown(detail), "task_id": self.task_id, "report": None, "steps": [], "notices": [], "status_detail": [],
+        }
 
     def _finish(self, outcome: flow.InvestigateOutcome | None) -> None:
+        """終わりの片付け：結果を画面の形にし、running を下ろし、終わりの知らせ（ai_finished）を出す。
+        結果を作る途中で例外が出ても、「想定外のエラーで止まった」の知らせを必ず出す（画面が「調査中」のまま残らないように）。
+        running を下ろすのは結果を書き終えた後（次の作業の始まりが、この作業の結果で上書きされないように）。知らせも同じ鍵の中で出す（次の作業の始まりより先に届く）。"""
+        try:
+            event = self._finished_event(outcome)
+        except Exception as exc:  # noqa: BLE001 - 画面の形にできない（想定外）。成功として扱わず、理由（型の名前だけ）を知らせる
+            event = self._broken_event(exc)
+        with self._lock:
+            self.running = False
+            self.human_waiting = False
+            try:
+                event["attention"] = self.attention
+            except Exception:  # noqa: BLE001
+                event["attention"] = ATTENTION_STOPPED
+            self._send(event)
+        self.done()
+
+    def _finished_event(self, outcome: flow.InvestigateOutcome | None) -> dict[str, Any]:
         self.outcome = outcome
         if outcome is not None:
             self.outcome_view = ai_view.outcome_view(outcome)
         else:
-            self.outcome_view = {
-                "exit_code": 1, "end_kind": "failed", "end_text": ai_view.END_TEXTS["failed"], "end_badge": ai_view.end_badge("failed"), "stop_text": "", "detail": ai_view.shown(self.error),
-                "task_id": self.task_id, "report": None, "steps": [], "notices": [],
-            }
+            self.outcome_view = self._failed_view(self.error)
         self.status_detail = ai_view.status_detail(self._state)  # REQ-86：状況の行から消した値は、詳しいレポートの先頭に出す
         self.outcome_view["status_detail"] = self.status_detail
         self.answer_lines = self._answer_lines(outcome)
@@ -485,10 +587,28 @@ class AiPane:
         report = self.outcome_view.get("report")
         self.insertable = tuple(report["layout"].get("commands") or ()) if report else ()
         self._remember("assistant", self.report_text)
-        self._send({
-            "type": "ai_finished", "outcome": self.outcome_view, "attention": self.attention, "report_text": self.report_text,
+        return {
+            "type": "ai_finished", "outcome": self.outcome_view, "report_text": self.report_text,
             "conversation_id": self.conversation_id, "answer_lines": self.answer_lines, "status_detail": self.status_detail,
-        })
+        }
+
+    def _broken_event(self, exc: BaseException) -> dict[str, Any]:
+        """結果を画面の形にできなかったときの終わりの知らせ（失敗。報告なし。［端末に入れる］も無し）。ここは例外を出さない作りにする。"""
+        detail = f"AI の作業が想定外のエラーで停止しました（{type(exc).__name__}）。作業記録（作業 ID：{self.task_id}）を確認してください"
+        self.error = detail
+        view = self._failed_view(detail)
+        self.outcome_view = view
+        self.status_detail = []
+        self.answer_lines = [view["end_text"], view["detail"]]
+        self.insertable = ()
+        try:
+            self.report_text = self._text(view)
+        except Exception:  # noqa: BLE001
+            self.report_text = f"終了状態：{view['end_text']}（終了コード 1）\n理由：{view['detail']}"
+        return {
+            "type": "ai_finished", "outcome": view, "report_text": self.report_text, "conversation_id": self.conversation_id,
+            "answer_lines": self.answer_lines, "status_detail": [],
+        }
 
     def _answer_lines(self, outcome: flow.InvestigateOutcome | None) -> list[str]:
         """答えの数行（3行まで。コードが報告から作る。LLM は呼ばない。REQ-86）：作業記録の事実・送ったコマンドの数を数えて、再起動の後の読み直しと同じ文にする。"""
@@ -509,17 +629,21 @@ class AiPane:
 
     def _remember(self, role: str, text: str) -> None:
         if text:
-            self.history.append((role, text))
+            profile_id, raw = self._history_mark
+            self.history.append(HistoryEntry(role, text, profile_id=profile_id, raw_materials=raw))
             del self.history[:-HISTORY_LIMIT]
 
     # ---------------------------------------------------------------- 止める
 
     def stop(self) -> bool:
-        """中止：印を立て、待っている問いを取り消す。端末へ Ctrl+C は送らない。動いていなければ偽。"""
-        if not self.running:
-            return False
-        self.stop_requested.set()
-        self.asker.cancel("stop")
+        """中止：印を立て、待っている問いを取り消す。端末へ Ctrl+C は送らない。動いていなければ偽。
+        始める前の確かめの間（reserved。アプリの操作の見分けで LLM を待っている間も）も受け、始める前に止める（始めても、何も送らずに終わる）。"""
+        with self._lock:
+            if not (self.running or self.reserved):
+                return False
+            self.stop_requested.set()
+            asker = self.asker
+        asker.cancel("stop")
         self._cancel_rag()
         return True
 
@@ -536,13 +660,16 @@ class AiPane:
         """［手動で操作］（REQ-86。ADR-0042 決定4）：作業は終わらせず、人の番に入る。待っている問いを取り消し（そのコマンドは送らない）、案件資料の検索があれば止める。
         流れが、今の中止を見る所（各手順の後・各周の頭など）でこの印を見つけ、送っている途中の手順は結果を受け取ってから、人の番に入って待つ。
         キーボードを人に渡す（今ある「人に渡す」。借りたタブも同じ）のは、人の番に入った時（_human_entered）：送っている途中の手順の番を先に外すと、結果を受け取れず
-        「送れたか不明」を作ってしまうため。中止の印は立てない（立てると作業が終わってしまう）。動いていなければ偽。"""
-        if not self.running:
-            return False
-        if self.manual_requested or self.human_waiting:  # もう人の番（か、入る途中）。2回目は何もしない
-            return True
-        self.manual_requested = True
-        self.asker.cancel("manual")
+        「送れたか不明」を作ってしまうため。中止の印は立てない（立てると作業が終わってしまう）。動いていなければ偽。
+        アプリの操作の間も偽（人の番に入る口が無いので、受けると問いだけ取り消して人の番に入らない。AiPanes.manual が理由を返す）。"""
+        with self._lock:
+            if not self.running or self.kind == WORK_APP:
+                return False
+            if self.manual_requested or self.human_waiting:  # もう人の番（か、入る途中）。2回目は何もしない
+                return True
+            self.manual_requested = True
+            asker = self.asker
+        asker.cancel("manual")
         self._cancel_rag()
         self._send({"type": "ai_notice", "level": "info", "text": TEXT_MANUAL_PENDING, "notice_kind": "manual_pending"})
         return True
@@ -614,11 +741,15 @@ class AiPane:
 
     def cancel(self, reason: str = "cancelled") -> None:
         """切断・タブを閉じる・アプリを閉じる：中止の印を立て、待っている問いを取り消す。"""
-        self.cut = True  # 始める前の確かめの間なら、begin が見て終わらせる
-        if self.running:
-            self.stop_requested.set()
+        with self._lock:
+            self.cut = True  # 始める前の確かめの間なら、begin が見て終わらせる
+            busy = self.running or self.reserved
+            if busy:
+                self.stop_requested.set()
+            asker = self.asker
+        if busy:
             self._cancel_rag()
-        self.asker.cancel(reason)
+        asker.cancel(reason)
 
     def join(self, timeout: float | None = None) -> None:
         thread = self.thread
@@ -645,6 +776,7 @@ class AiPanes:
         self._audit_file = audit_file
         self._lock = threading.Lock()
         self._panes: dict[int, AiPane] = {}
+        self._retired: set[AiPane] = set()  # 捨てた（タブを閉じた）が、まだ作業が動いていた欄（終わったら外す。アプリを閉じるときの join_all が待つ）
         # REQ-96：アプリの操作（接続・ログ・タブ・絞り込み）を頼む流れ。画面と同じ処理への口（app_host）を渡されたときだけ使う
         self.app: AppActionRunner | None = (
             AppActionRunner(self, notify, locations, audit_file, self._hooks, app_host) if app_host is not None else None
@@ -751,7 +883,17 @@ class AiPanes:
                 tabs.switch_to_manual_from(gen)
 
         pane.on_human_enter = hand_over_borrowed
+        pane.on_done = self._retire_done
         return pane
+
+    def _retire_done(self, pane: AiPane) -> None:
+        """作業が終わった欄が、捨てた欄なら覚えから外す。"""
+        with self._lock:
+            self._retired.discard(pane)
+
+    def _prune_retired(self) -> None:
+        with self._lock:
+            self._retired = {pane for pane in self._retired if pane.busy or (pane.thread is not None and pane.thread.is_alive())}
 
     # ---------------------------------------------------------------- 直接つないだシリアル（REQ-80）
 
@@ -812,13 +954,13 @@ class AiPanes:
             return failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、AI アシスタントを開始できません")
         if not isinstance(ask, str) or not ask.strip():
             return failure("bad_ask", "依頼内容を入力してください")
-        with self._lock:
-            pane = self._panes.get(target.gen)
-            if pane is None:
-                pane = self._new_pane(target.gen)
-                self._panes[target.gen] = pane
-            if pane.running or pane.reserved:
-                return failure(CODE_RUNNING, "このタブでは、すでに AI の作業が実行中です（1つのタブで同時に実行できるのは1つです）。終了するか中止してから開始してください")
+        pane = self._pane_for(target.gen)
+        # 「動いていない・確かめの間でない」の確かめと印を立てるのは、欄の鍵1つの中（アプリの操作・［元に戻す］・終わりの片付けと同じ鍵）
+        with pane._lock:  # noqa: SLF001
+            if pane.forgotten:
+                return failure(CODE_NO_TAB, TEXT_FORGOTTEN)
+            if pane.busy:
+                return failure(CODE_RUNNING, TEXT_RUNNING)
             carry_wanted = use_carry is True and pane.carry is not None
             has_token = isinstance(token, str) and bool(token)
             # REQ-97：添付があり、依頼の文に登録の言葉があり、まだ見分けていないとき（札なし）は、確認の画面より先に、アプリの操作か調査かを見分ける
@@ -827,8 +969,9 @@ class AiPanes:
                               and app_flow.looks_like_register_request(ask) and pane.decided != pane.decided_key(ask))
             if (len(pane.attachments) > 0 or carry_wanted) and not has_token and not register_first:
                 return failure(CODE_CONFIRM_REQUIRED, attach_confirm.REFUSAL_TEXTS[attach_confirm.CODE_MISSING])
-            pane.cut = False
-            pane.reserved = True  # 確かめている間に、同じタブへ2つ目の依頼が通らないようにする
+            refused = pane.reserve()  # 確かめている間に、同じタブへ2つ目の依頼が通らないようにする（同じ鍵の中。入り直せる鍵）
+            if refused:
+                return failure(refused, TEXT_FORGOTTEN if refused == CODE_NO_TAB else TEXT_RUNNING)
             has_materials = len(pane.attachments) > 0 or carry_wanted
         try:
             if self.app is not None and serial_direct.direct_of(target) is None and not has_materials and app_flow.looks_like_pasted_list(ask, connected=True):
@@ -849,7 +992,7 @@ class AiPanes:
             return self._start_reserved(target, pane, ask, profile_id, token, use_carry is True, rag is not False, hop_in_session is True,
                                         platform)
         finally:
-            pane.reserved = False
+            pane.release()
 
     # ---------------------------------------------------------------- 接続していないタブ（REQ-96）
 
@@ -866,32 +1009,31 @@ class AiPanes:
             return failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、AI アシスタントを開始できません")
         if not isinstance(ask, str) or not ask.strip():
             return failure("bad_ask", "依頼内容を入力してください")
-        with self._lock:
-            pane = self._panes.get(pane_id)
-            if pane is None:
-                pane = self._new_pane(pane_id)
-                self._panes[pane_id] = pane
-            if pane.running or pane.reserved:
-                return failure(CODE_RUNNING, "このタブでは、すでに AI の作業が実行中です（1つのタブで同時に実行できるのは1つです）。終了するか中止してから開始してください")
-            pane.cut = False
-            pane.reserved = True
+        pane = self._pane_for(pane_id)
+        refused = pane.reserve()
+        if refused:
+            return failure(refused, TEXT_FORGOTTEN if refused == CODE_NO_TAB else TEXT_RUNNING)
         try:
             result = self.app.begin(pane=pane, gen=pane_id, ask=ask, connected=False, profile_id=profile_id, fallback=False)
             return result if result is not None else failure("app_failed", "アプリの操作を始められませんでした")
         finally:
-            pane.reserved = False
+            pane.release()
+
+    def _pane_for(self, gen: int) -> AiPane:
+        """その番号の欄（無ければ作る）。"""
+        with self._lock:
+            pane = self._panes.get(gen)
+            if pane is None:
+                pane = self._new_pane(gen)
+                self._panes[gen] = pane
+            return pane
 
     def app_undo(self, gen: int) -> dict[str, Any]:
         """［元に戻す］（REQ-97）：直前の AI からの登録を戻す。戻す物を見せるカードを、このタブの欄に出し、人が［元に戻す］を押してから戻す（LLM は使わない）。
         gen は、接続していないタブの欄の番号か、接続の通し番号（ブリッジが確かめたもの）。戻せる登録が無ければ、理由を返す。"""
         if self.app is None or self._locations is None:
             return failure(CODE_NO_SETTINGS, "設定フォルダが決まっていないため、戻せません")
-        with self._lock:
-            pane = self._panes.get(gen)
-            if pane is None:
-                pane = self._new_pane(gen)
-                self._panes[gen] = pane
-        return self.app.undo_request(pane=pane, gen=gen)
+        return self.app.undo_request(pane=self._pane_for(gen), gen=gen)
 
     def _start_reserved(self, target: Target, pane: AiPane, ask: str, profile_id: object, token: object = None,
                         use_carry: bool = False, rag_on: bool = True, in_session: bool = False, platform: object = None) -> dict[str, Any]:
@@ -1087,6 +1229,7 @@ class AiPanes:
         pane.last_task_id = ""
         pane.pending_close = ""
         pane.answer_lines = []
+        pane.history = []  # 直近のやり取り（音声入力の「LLM で直す」に渡す文脈）も、前の会話のものは渡さない
         return {"ok": True}
 
     def _conversation_pane(self, target: Target | None) -> tuple[AiPane | None, dict[str, Any] | None]:
@@ -1546,6 +1689,8 @@ class AiPanes:
 
     def manual(self, gen: int) -> dict[str, Any]:
         pane = self.pane(gen)
+        if pane is not None and pane.running and pane.kind == WORK_APP:  # アプリの操作の間は、人の番に入る口が無い（受けずに理由を返す）
+            return failure(CODE_MANUAL_APP, TEXT_MANUAL_APP)
         if pane is None or not pane.manual():
             return failure(CODE_NOT_RUNNING, "このタブでは、AI の作業は実行されていません")
         return {"ok": True}
@@ -1563,6 +1708,13 @@ class AiPanes:
         if pane is None:
             return failure("no_question", "現在、回答を待っている確認はありません")
         return pane.asker.answer(question_id, answer, binding_hash)
+
+    def drawn(self, gen: int, question_id: object) -> dict[str, Any]:
+        """画面が問いを描き終えた合図（2026-12-09）。そのタブの、今待っている問いの ID と合うときだけ受ける（``AiAsker.drawn``）。"""
+        pane = self.pane(gen)
+        if pane is None:
+            return failure("no_question", "現在、回答を待っている確認はありません")
+        return pane.asker.drawn(question_id)
 
     def standing_offer_of(self, gen: int, question_id: object) -> Any:
         """そのタブの、今待っている承認の問いの「常に承認」の申し出（ID が合うときだけ。無ければ None）。"""
@@ -1584,10 +1736,34 @@ class AiPanes:
             pane.cancel(reason)
 
     def forget(self, gen: int) -> None:
-        """切れた接続・閉じたタブの欄を捨てる（動いていれば、先に取り消す。AI の資料の検索が動いていれば、それも止める。引き継ぎの資料もここで消える）。"""
+        """切れた接続・閉じたタブの欄を捨てる（動いていれば、先に取り消す。AI の資料の検索が動いていれば、それも止める。引き継ぎの資料もここで消える）。
+        作業が動いている最中に呼ばれても壊さない：番号からは外す（もう答え・始めるは届かない）が、作業が止まるまでは覚えておき（join_all が待つ）、止まった後に捨てる。"""
+        pane = self.pane(gen)
+        if pane is not None:
+            with pane._lock:  # noqa: SLF001
+                pane.forgotten = True  # この欄では、もう始めない
         self.cancel(gen, "closed")
         with self._lock:
-            self._panes.pop(gen, None)
+            popped = self._panes.pop(gen, None)
+            if popped is not None and popped.busy:
+                self._retired.add(popped)
+        self._prune_retired()
+
+    def join_all(self, timeout: float) -> None:
+        """動いている AI の作業（調査の流れ・アプリの操作）のスレッドを全部、合計 timeout 秒まで待つ（アプリを閉じるとき、cancel_all の後にブリッジが呼ぶ）。
+        始める前の確かめの間の欄は、確かめが終わる（始めるか断るか）まで待ってから、そのスレッドを待つ。待ち切れなければ、そのまま戻る（スレッドは daemon）。"""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._lock:
+            panes = [*self._panes.values(), *self._retired]
+        for pane in panes:
+            # 確かめの間・始めた直後（スレッドを作る前）は、スレッドが動き出すか、作業が終わるまで待つ
+            while pane.busy and not (pane.thread is not None and pane.thread.is_alive()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            pane.join(left)
+        self._prune_retired()
 
 
 __all__ = [
@@ -1598,5 +1774,6 @@ __all__ = [
     "AiHooks",
     "AiPane",
     "AiPanes",
+    "HistoryEntry",
     "Target",
 ]

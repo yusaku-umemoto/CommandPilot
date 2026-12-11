@@ -42,8 +42,8 @@ def state(tmp_path: Path) -> tuple[bytes, bytes]:
     return (tmp_path / "settings" / "devices.json").read_bytes(), audit_file_of(tmp_path).read_bytes()
 
 
-def test_the_public_doors_stay_137_and_the_preview_doors_are_not_among_them():
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+def test_the_public_doors_stay_138_and_the_preview_doors_are_not_among_them():
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     for name in ("_app_preview_edit", "_app_saved_lookup", "app_preview_edit", "preview_edit", "saved_lookup"):
         assert name not in PUBLIC_NAMES
     assert callable(Api._app_preview_edit) and callable(Api._app_saved_lookup)

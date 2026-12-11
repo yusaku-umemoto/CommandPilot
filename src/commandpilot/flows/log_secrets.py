@@ -5,6 +5,7 @@
 
 - 今の仮の判定（``tools/secret_files.py`` の ``reads_secret_file``）も残して、両方を当てる。仮の判定で止まっているものは、必ず止まったまま
 - 分類が例外で終わったコマンドは渡さない
+- 改行・制御文字（タブを除く）・行の区切りの文字が入ったコマンドは、分類に当てずに渡さない（1行の分類が当てにならない。分類の側でも断る）
 - 組み込みの一覧が読めないときは、送信ゲートと同じく受け付ける前に断る（``JudgeError``。呼ぶ側が終了コード 2 にする）
 - 利用者のルールの誤りは、送信ゲートと同じ：そのファイルだけを使わず、組み込みの一覧は効かせたまま、警告にして続ける
 - 分類の上書き（REQ-84）は、分類だけを変えて秘密の印には効かないので使わない
@@ -13,12 +14,16 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from commandpilot.safety.classify import Mark, RuleFormatError, Rules, classify_batch, load_rules
 from commandpilot.safety.classify.loader import SUPPORTED_OS
 from commandpilot.tools.secret_files import reads_secret_file
+
+
+_CONTROL = re.compile("[\\x00-\\x08\\x0a-\\x1f\\x7f-\\x9f\\u2028\\u2029]")  # タブを除く制御文字（改行を含む）と行の区切りの文字
 
 
 class JudgeError(Exception):
@@ -34,7 +39,7 @@ class LogSecretJudge:
 
     def withholds(self, command: str) -> bool:
         """真なら、このコマンドの出力は LLM に渡さない。"""
-        if reads_secret_file(command):
+        if _CONTROL.search(command) or reads_secret_file(command):
             return True
         for rules in self.rules:
             try:

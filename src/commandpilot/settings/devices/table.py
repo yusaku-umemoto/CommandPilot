@@ -265,7 +265,21 @@ def _delimited_rows_text(text: str, delimiter: str, label: str) -> RawRows:
             previous_end = reader.line_num
     except csv.Error:
         raise TableError(f"{label} として読めません") from None
+    if delimiter != ",":
+        _refuse_unclosed_quote(text, delimiter, label, rows)
     return rows
+
+
+def _refuse_unclosed_quote(text: str, delimiter: str, label: str, rows: RawRows) -> None:
+    """TSV の閉じていない引用符：甘い読み方だと、引用符の後ろの行が全部1つの欄に飲み込まれる。厳密に読み直し、ファイルの終わりで引用符が
+    開いたままなら、その行の誤りにする（ほかの引用符の乱れ、たとえば ``5" パイプ`` は今までどおり甘く読む）。"""
+    try:
+        for _ in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True):
+            pass
+    except csv.Error as exc:
+        if "end of data" in str(exc):
+            start = rows[-1][0] if rows else 1
+            raise TableError(f"{start} 行目の引用符（\"）が閉じていません") from None
 
 
 def _cell_text(value: Any) -> str:
@@ -295,14 +309,44 @@ def _merges_of(worksheet: Any) -> tuple[tuple[int, int, int, int], ...]:
         return ()
 
 
+MAX_XLSX_BYTES = 20 * 1024 * 1024  # Excel のファイルの大きさの上限
+MAX_XLSX_UNPACKED_BYTES = 200 * 1024 * 1024  # zip を開いたあとの大きさの合計の上限（小さく圧縮した巨大なシートを防ぐ）
+MAX_XLSX_ROWS = 20000  # 1枚のシートの行数の上限
+MAX_XLSX_COLUMNS = 200  # 1行の列数の上限
+
+
+def _check_xlsx_size(source: Any) -> None:
+    """Excel のファイルが大きすぎないか（ファイルの大きさ・開いたあとの大きさ）。大きすぎれば ``TableError``。"""
+    try:
+        if isinstance(source, (str, Path)):
+            size = Path(source).stat().st_size
+        else:
+            size = source.getbuffer().nbytes
+        if size > MAX_XLSX_BYTES:
+            raise TableError(f"Excel のファイルが大きすぎます（{MAX_XLSX_BYTES // (1024 * 1024)} MB まで）")
+        import zipfile  # noqa: PLC0415
+
+        with zipfile.ZipFile(source) as archive:
+            if sum(item.file_size for item in archive.infolist()) > MAX_XLSX_UNPACKED_BYTES:
+                raise TableError("Excel のファイルを開いた大きさが大きすぎます")
+        if hasattr(source, "seek"):
+            source.seek(0)
+    except TableError:
+        raise
+    except Exception:  # 壊れた zip・読めないファイルは、あとの読み込みで「読めません」の誤りにする
+        if hasattr(source, "seek"):
+            source.seek(0)
+
+
 def _xlsx_sheets(source: Any, *, first_only: bool = False) -> list[Sheet]:
     """Excel の全部のシート（``first_only`` なら並びの1枚目だけ。作業中に選んでいたシートではない）を、名前と行の並びにして返す。式は保存された値。"""
     try:
         from openpyxl import load_workbook
     except ImportError:
         raise TableError("openpyxl が入っていないので .xlsx は読めません（pip install openpyxl）") from None
+    _check_xlsx_size(source)
     try:
-        workbook = load_workbook(source, data_only=True)
+        workbook = load_workbook(source, data_only=True, read_only=True)  # 流しながら読む（行・列の上限を超えたら、全部を読む前に止める）
     except Exception:  # 壊れた zip・形式違いなど、openpyxl が投げる種類は多い
         raise TableError("Excel のファイル（.xlsx）として読めません") from None
     try:
@@ -311,10 +355,39 @@ def _xlsx_sheets(source: Any, *, first_only: bool = False) -> list[Sheet]:
             raise TableError("シートがありません")
         if first_only:
             worksheets = worksheets[:1]
-        return [
-            Sheet(str(ws.title), [(number, [_cell_text(cell) for cell in values]) for number, values in enumerate(ws.iter_rows(values_only=True), start=1)], _merges_of(ws))
-            for ws in worksheets
-        ]
+        loaded: list[tuple[str, list[tuple[int, list[str]]]]] = []
+        for ws in worksheets:
+            rows: list[tuple[int, list[str]]] = []
+            try:
+                for number, values in enumerate(ws.iter_rows(values_only=True), start=1):
+                    if number > MAX_XLSX_ROWS:
+                        raise TableError(f"Excel の行が多すぎます（{MAX_XLSX_ROWS} 行まで）")
+                    if len(values) > MAX_XLSX_COLUMNS:
+                        raise TableError(f"Excel の列が多すぎます（{MAX_XLSX_COLUMNS} 列まで）")
+                    rows.append((number, [_cell_text(cell) for cell in values]))
+            except TableError:
+                raise
+            except Exception:  # 読んでいる途中で壊れていると分かったもの
+                raise TableError("Excel のファイル（.xlsx）として読めません") from None
+            loaded.append((str(ws.title), rows))
+    finally:
+        workbook.close()
+    merges = _xlsx_merges(source, [title for title, _ in loaded])
+    return [Sheet(title, rows, merges.get(title, ())) for title, rows in loaded]
+
+
+def _xlsx_merges(source: Any, titles: list[str]) -> dict[str, tuple[tuple[int, int, int, int], ...]]:
+    """結合セルの範囲（流して読むと取れないので、上限を通った大きさのファイルだけ、もう一度ふつうに開く）。読めなければ空（見せ方にだけ使う）。"""
+    from openpyxl import load_workbook  # noqa: PLC0415
+
+    try:
+        if hasattr(source, "seek"):
+            source.seek(0)
+        workbook = load_workbook(source, data_only=True)
+    except Exception:  # 結合の情報が無くても、値は読めている
+        return {}
+    try:
+        return {str(ws.title): _merges_of(ws) for ws in workbook.worksheets if str(ws.title) in titles}
     finally:
         workbook.close()
 

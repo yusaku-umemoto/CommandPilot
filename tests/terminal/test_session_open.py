@@ -111,6 +111,7 @@ def test_telnet_open_type_receive_and_close(telnet_server):
         assert session.kind == "telnet"
         assert wait_until(lambda: log.text == "こんにちは\r\nswitch01# "), log.text
         session.send_keys("show version\r")
+        # 単独の CR は CR NUL で送る（RFC 854。2026-12-09）
         assert wait_until(lambda: bytes(server.received) == b"show version\r")
     finally:
         session.close()

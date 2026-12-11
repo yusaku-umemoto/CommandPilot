@@ -17,11 +17,14 @@ PartsPilot の音声入力（``pilot_call/voice.py`` の子プロセス1つ）�
 
 from __future__ import annotations
 
+import os
+import stat
 import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final, Protocol
 
 from commandpilot.flows import serial_direct
@@ -39,6 +42,8 @@ REPLY_TIMEOUT_SECONDS: Final = 30.0
 CONTEXT_ITEMS: Final = 12
 CONTEXT_CHARS: Final = 4000
 CANCEL_WAIT_SECONDS: Final = 5.0
+TRANSCRIBE_WAIT_SECONDS: Final = 120.0  # 止めてから文字が来るまで待つ上限（来なければ待ちへ戻す。録音は最長60秒）
+CORRECT_WAIT_SECONDS: Final = REPLY_TIMEOUT_SECONDS + 30.0  # LLM で直している間に、直した文字が来るまで待つ上限
 
 # 状態
 UNAVAILABLE: Final = "unavailable"  # 使えない（ボタンを出さない）
@@ -72,6 +77,11 @@ CODE_AI_RUNNING: Final = "ai_running"
 CODE_NO_TAB: Final = "no_tab"
 CODE_NOT_RECORDING: Final = "not_recording"
 CODE_WRITE_FAILED: Final = "voice_write_failed"
+CODE_BAD_CLI: Final = "invalid_input"
+TRANSCRIBE_TIMEOUT_MESSAGE: Final = "音声入力から文字が返らなかったため、録音を終えました。もう一度話してください"
+CORRECT_TIMEOUT_MESSAGE: Final = "LLM による補正が時間内に終わらなかったため、補正していません"
+BAD_CLI_NAME_MESSAGE: Final = "PartsPilot の CLI（partspilot-cli）を指定してください"
+BAD_CLI_FILE_MESSAGE: Final = "指定した PartsPilot の CLI が見つからないか、実行できるファイルではありません"
 
 Notify = Callable[[dict[str, Any]], None]
 
@@ -119,6 +129,8 @@ class VoiceHooks:
     stop_wait: float | None = None
     platform: str = field(default_factory=lambda: sys.platform)
     cancel_wait: float = CANCEL_WAIT_SECONDS
+    transcribe_wait: float = TRANSCRIBE_WAIT_SECONDS
+    correct_wait: float = CORRECT_WAIT_SECONDS
 
 
 @dataclass
@@ -175,6 +187,8 @@ class VoiceHub:
         self._prompt_version = ""
         self._seq = 0
         self._done_ids: list[str] = []
+        # 取り消しの返事が来ないまま（時間切れで）終えた、id の分からない発話の数。その発話の遅れて来た知らせを、次の録音に使わないため
+        self._orphans = 0
 
     # ---------------------------------------------------------------- 画面への知らせ
 
@@ -298,18 +312,21 @@ class VoiceHub:
                     self._state, self._reason, self._message = UNAVAILABLE, REASON_NO_VOICE, NO_VOICE_MESSAGE
                 else:
                     self._state, self._reason, self._message = STARTING, "", ""
-        if self._state == UNAVAILABLE:
+            unavailable = self._state == UNAVAILABLE
+            epoch = self._token  # この起動を決めた時の印。起こす前に設定の保存・閉じるが来ていたら起こさない
+        if unavailable:
             self._announce()
             return
-        self._start_service(found)
+        self._start_service(found, epoch)
 
-    def _start_service(self, found: peer_mod.PeerCli) -> None:
+    def _start_service(self, found: peer_mod.PeerCli, epoch: int | None = None) -> None:
         with self._lock:
-            if self._closed:
-                return
+            if self._closed or (epoch is not None and (self._token != epoch or self._state != STARTING)):
+                return  # 探している間に設定を保存した・窓を閉じた：古い設定で子プロセスを起こさない
             self._token += 1
             token = self._token
             self._done_ids.clear()  # 発話の id は、子プロセスを起こすたびに v1 から数え直す。前の起動の id は持ち越さない
+            self._orphans = 0
             extra: dict[str, Any] = {}
             if self._hooks.stop_wait is not None:
                 extra["stop_wait"] = self._hooks.stop_wait
@@ -329,6 +346,11 @@ class VoiceHub:
                     return
                 self._service = None
             self._crashed("音声入力を起動できませんでした（PartsPilot の CLI を起動できません）")
+            return
+        with self._lock:
+            stale = self._closed or self._service is not service  # 起こしている間に、閉じた・設定を保存した（止める側は、まだ起きていない子を止められない）
+        if stale:
+            self._stop_quietly(service)  # 起きた子プロセスを残さない
 
     # ---------------------------------------------------------------- 部品から来る行
 
@@ -374,12 +396,26 @@ class VoiceHub:
     def _on_text(self, event: dict[str, Any]) -> None:
         with self._lock:
             utt = self._utt
+            event_id = event.get("id") if isinstance(event.get("id"), str) else None
             if utt is None:
+                if self._orphans > 0:  # 時間切れで終えた前の発話の、遅れて来た文字（録音していない間に来た）
+                    self._orphans -= 1
+                    if event_id is not None:
+                        self._remember_done(event_id)
                 return
-            if isinstance(event.get("id"), str):
-                if event["id"] in self._done_ids:  # もう終えた発話の、遅れて来た文字：今の録音には使わない
-                    return
-                utt.id = event["id"]
+            if event_id is not None and event_id in self._done_ids:  # もう終えた発話の、遅れて来た文字：今の録音には使わない
+                return
+            if utt.id is not None and event_id is not None and event_id != utt.id:
+                return  # 今の発話の id と違う
+            if utt.id is None and (self._orphans > 0 or (self._state == RECORDING and event.get("limit") is not True)):
+                # 時間切れで終えた前の発話の遅れて来た文字か、止める前に来た文字（上限で止まったのでもない）：今の録音には使わない
+                if self._orphans > 0:
+                    self._orphans -= 1
+                if event_id is not None:
+                    self._remember_done(event_id)
+                return
+            if event_id is not None:
+                utt.id = event_id
             correcting = event.get("correcting") is True and utt.correct and not utt.discard
             discard = utt.discard
             gen = utt.gen
@@ -395,16 +431,21 @@ class VoiceHub:
             self._send({"type": "voice_notice", "gen": gen, "message": LIMIT_NOTICE})
         if correcting:
             self._set(CORRECTING, message="LLM で補正しています")
+            self._arm_wait(utt, CORRECTING, self._hooks.correct_wait)
         elif self._state in (RECORDING, TRANSCRIBING, CANCELLING):
             self._set(IDLE)  # 録音中のまま text が来る（上限で自動で止まった）ときも、待ちへ戻す
 
     def _finish_utterance(self) -> None:
         """発話を終える（鍵を持って呼ぶ）。終えた発話の id は覚えておく（遅れて来た知らせを、次の録音に使わないため）。"""
         if self._utt is not None and self._utt.id is not None:
-            self._done_ids.append(self._utt.id)
-            del self._done_ids[:-16]
+            self._remember_done(self._utt.id)
         self._utt = None
         self._active_gen = None
+
+    def _remember_done(self, utterance_id: str) -> None:
+        """終えた発話の id を覚える（鍵を持って呼ぶ。直近の16件まで）。"""
+        self._done_ids.append(utterance_id)
+        del self._done_ids[:-16]
 
     def _on_corrected(self, event: dict[str, Any]) -> None:
         with self._lock:
@@ -428,6 +469,9 @@ class VoiceHub:
     def _on_failed(self, event: dict[str, Any]) -> None:
         with self._lock:
             utt = self._utt
+            event_id = event.get("id") if isinstance(event.get("id"), str) else None
+            if utt is None or (event_id is not None and (event_id in self._done_ids or (utt.id is not None and event_id != utt.id))):
+                return  # 今の発話の id と合わない（前の発話の遅れて来た知らせ）：今の録音を終わらせない
             gen = utt.gen if utt is not None else None
             discard = utt.discard if utt is not None else True
             self._finish_utterance()
@@ -443,7 +487,12 @@ class VoiceHub:
     def _on_cancelled(self) -> None:
         with self._lock:
             if self._utt is not None and not self._utt.discard:
+                if self._orphans > 0:
+                    self._orphans -= 1  # 時間切れで終えた前の発話の、遅れて来た取り消しの返事
                 return  # 今の録音の取り消しではない（前の録音の遅れて来た知らせ）
+            if self._utt is None and self._orphans > 0:
+                self._orphans -= 1
+                return
             self._finish_utterance()
         self._set(IDLE)
 
@@ -508,11 +557,22 @@ class VoiceHub:
         self._announce()
         return {"ok": True, **self._state_view()}
 
-    def _context(self, gen: int) -> list[dict[str, str]]:
+    def _context(self, gen: int, profile_id: str) -> list[dict[str, str]]:
+        """直しに付ける文脈（そのタブの直近のやり取り）。人が打った依頼の文（user）は付ける。報告の文（assistant）は、
+        その調査の送り先が今の送り先と同じで、原文の資料（伏せずに送った添付・前の資料）を付けた調査でないときだけ付ける
+        （ADR-0037 決定9：資料が届きうる送り先が前と同じときだけ引き継ぐ。送り先の印が無い履歴は付けない）。"""
         pane = self._pane_of(gen)
         history = list(pane.history) if pane is not None else []
         items = history[-CONTEXT_ITEMS:]  # 直近の12件（新しい順に数えて切り、古い順に渡す）
-        return [{"role": role, "content": text[:CONTEXT_CHARS]} for role, text in items if role in ("user", "assistant") and text]
+        context: list[dict[str, str]] = []
+        for item in items:
+            role, text = item[0], item[1]
+            if role not in ("user", "assistant") or not text:
+                continue
+            if role == "assistant" and (getattr(item, "profile_id", "") != profile_id or getattr(item, "raw_materials", True)):
+                continue
+            context.append({"role": role, "content": text[:CONTEXT_CHARS]})
+        return context
 
     def stop(self, gen: object, profile_id: object = None) -> dict[str, Any]:
         """録音を止める。LLM で直す設定がオンで、機器のフォルダにこの主のプロファイルの許可があれば ``correct: true`` と ``context`` を付ける。"""
@@ -543,7 +603,7 @@ class VoiceHub:
                 else:
                     eligible = checked
             if eligible is not None:
-                message = {"type": "stop", "correct": True, "context": self._context(gen)}
+                message = {"type": "stop", "correct": True, "context": self._context(gen, eligible.profile_id)}
         with self._lock:
             utt.correct = eligible is not None
             utt.eligible = eligible
@@ -551,6 +611,7 @@ class VoiceHub:
         if not service.send(message):
             self._crashed(CRASH_MESSAGE)
             return _failure(CODE_WRITE_FAILED, "音声入力に送信できませんでした")
+        self._arm_wait(utt, TRANSCRIBING, self._hooks.transcribe_wait)
         if notice:
             self._send({"type": "voice_notice", "gen": gen, "message": ai_view.shown(notice)})
         self._announce()
@@ -594,7 +655,29 @@ class VoiceHub:
         with self._lock:
             if self._utt is not utt or self._state != CANCELLING:
                 return
+            if utt.id is None:
+                self._orphans += 1  # 返事が来ないまま終える：この発話の遅れて来た知らせ（文字・取り消し）を、次の録音に使わない
             self._finish_utterance()
+        self._set(IDLE)
+
+    def _arm_wait(self, utt: _Utterance, state: str, seconds: float) -> None:
+        """文字にしている・直している間の時間切れ（返事が来なければ、待ちへ戻す）。"""
+        timer = threading.Timer(seconds, self._wait_timeout, args=(utt, state))
+        timer.daemon = True
+        timer.start()
+
+    def _wait_timeout(self, utt: _Utterance, state: str) -> None:
+        with self._lock:
+            if self._utt is not utt or self._state != state:
+                return
+            utt.cancel_event.set()  # 直しを頼んでいれば、その返事は取り消しで戻す
+            utt.discard = True
+            if utt.id is None:
+                self._orphans += 1
+            gen = utt.gen
+            self._finish_utterance()
+        message = TRANSCRIBE_TIMEOUT_MESSAGE if state == TRANSCRIBING else CORRECT_TIMEOUT_MESSAGE
+        self._send({"type": "voice_failed", "gen": gen, "code": "timeout", "message": message})
         self._set(IDLE)
 
     # ---------------------------------------------------------------- 直し（llm_request）
@@ -668,7 +751,12 @@ class VoiceHub:
     # ---------------------------------------------------------------- 設定の保存・止める
 
     def settings_save(self, values: object) -> dict[str, Any]:
-        """設定の窓の「音声入力」タブの保存（4項目だけ）。保存したら、動いている子プロセスを止める（次に AI の欄を開いたときから新しい設定で動く）。"""
+        """設定の窓の「音声入力」タブの保存（4項目だけ）。保存したら、動いている子プロセスを止める（次に AI の欄を開いたときから新しい設定で動く）。
+        PartsPilot の CLI の場所は、次に音声入力・案件資料の検索で実行されるので、保存の前に、名前が PartsPilot の CLI で、実行できる通常のファイルかを確かめる。"""
+        if isinstance(values, dict):
+            problem = cli_path_problem(values.get("voice_partspilot_cli"), platform=self._hooks.platform)
+            if problem is not None:
+                return _failure(CODE_BAD_CLI, problem)
         try:
             updated, _parsed = comfort_edit.save_voice(self._config_file, values)
         except comfort_edit.ComfortEditError as exc:
@@ -683,6 +771,7 @@ class VoiceHub:
             service = self._service
             self._token += 1  # 古い子プロセスの知らせは捨てる
             self._done_ids.clear()  # 次の起動は id を v1 から数え直す
+            self._orphans = 0
             self._service = None
             self._utt = None
             self._active_gen = None
@@ -714,6 +803,44 @@ class VoiceHub:
                 service.stop()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _cli_names(platform: str) -> tuple[frozenset[str], frozenset[str]]:
+    """設定に書いてよい PartsPilot の CLI の名前（ファイル名, Mac の .app の名前）。大文字・小文字は見ない。"""
+    spec = peer_mod.PEERS[PRODUCT]
+    files = {spec.mac_cli.lower(), spec.windows_cli.lower()}
+    return frozenset(files), frozenset({spec.mac_app.lower()} if platform == "darwin" else set())
+
+
+def _runnable_file(path: Path) -> bool:
+    try:
+        info = path.stat()  # シンボリックリンクは行き先を見る
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and os.access(path, os.X_OK)
+
+
+def cli_path_problem(value: object, *, platform: str) -> str | None:
+    """音声入力の設定の PartsPilot の CLI の場所を、保存してよいか。空・渡されていない（自動で探す）は問題なし。
+    ファイル名が PartsPilot の CLI の名前（Mac は PartsPilot.app も）で、シンボリックリンクの行き先の名前も同じで、実行できる通常のファイルのときだけ受ける。
+    形（絶対パス・制御文字）の確かめは保存の処理（settings/comfort_edit.py）が行う。問題があれば人に見せる理由、なければ None。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(os.path.expanduser(value.strip()))
+    files, apps = _cli_names(platform)
+    if path.name.lower() in apps:
+        path = path / "Contents" / "MacOS" / peer_mod.PEERS[PRODUCT].mac_cli  # 見つけ方（pilot_call/peer.py）と同じく、中の CLI に読み替える
+    elif path.name.lower() not in files:
+        return BAD_CLI_NAME_MESSAGE
+    try:
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return BAD_CLI_FILE_MESSAGE
+    if real.name.lower() not in files:
+        return BAD_CLI_NAME_MESSAGE  # partspilot-cli という名前のリンクで、別のプログラムを指している
+    if not _runnable_file(real):
+        return BAD_CLI_FILE_MESSAGE
+    return None
 
 
 def _failure(code: str, message: str, **extra: Any) -> dict[str, Any]:

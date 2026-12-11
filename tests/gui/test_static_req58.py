@@ -27,7 +27,7 @@ def places_box() -> str:
 
 def test_the_two_doors_are_public_and_the_javascript_calls_each_from_one_place():
     source = js_source()
-    assert "locations_view" in PUBLIC_NAMES and "locations_open" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 137
+    assert "locations_view" in PUBLIC_NAMES and "locations_open" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 138
     assert source.count("api().locations_view(") == 1 and source.count("api().locations_open(") == 1
 
 

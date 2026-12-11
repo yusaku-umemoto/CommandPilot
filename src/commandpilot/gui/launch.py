@@ -7,7 +7,7 @@
   フォルダの `logs/`）、WebView2 の作業のデータ = 設定のフォルダの `webview/`（`%LOCALAPPDATA%` に作業のデータを増やさない。ADR-0005 決定2）
 - `webview/` が書けなければ、場所と理由を出して止める（終了コード 1。窓は開かない）
 - 設定ファイルが壊れているときは窓は開くが、接続はできない（既定の値で勝手には動かない）。帯に場所と理由を出す
-- `COMMANDPILOT_GUI_DEBUG=1` のときだけ、開発者の道具を開ける（CSP の違反を目で見るため）
+- `COMMANDPILOT_GUI_DEBUG=1` のときだけ、開発者の道具を開ける（CSP の違反を目で見るため）。凍結した版（配った物）では読まない（`COMMANDPILOT_DATA` と同じ扱い）
 - 窓のアイコン（REQ-31・REQ-76）：`gui/icons/` の絵を `webview.start(icon=…)` へ渡す（既定はピクセル風：Windows は CommandPilot_Business.ico、Mac とほかは
   CommandPilot_Business_1024.png。設定の `[gui] character` がオンのときだけ Character 版。保存での切り替えは app_icon.py）。
   pywebview 6 は Mac では Dock のアイコン、Windows では窓とタスクバーのアイコンに使う（Mac のタイトルの行には OS の作りで出ない）
@@ -77,6 +77,7 @@ PAGE: Final = "static/index.html"
 WEBVIEW_DIR_NAME: Final = "webview"
 DEBUG_ENV: Final = "COMMANDPILOT_GUI_DEBUG"
 EXIT_WAIT_SECONDS: Final = 2.0
+SHUTDOWN_WAIT_SECONDS: Final = 15.0  # 窓が閉じた後、アプリの後始末（AI の作業の終わり・端末ログの最後）が終わるのを待つ上限（bridge の上限の合計より長く）
 WEBVIEW_REMOVE_TRIES: Final = 10
 WEBVIEW_REMOVE_WAIT: Final = 0.2
 
@@ -105,6 +106,12 @@ class Startup:
     storage_session: StorageSession | None = None  # この起動の覚え方（モードに合わせて始めたもの）
     secret_store: SwitchableSecretStore | None = None  # OS の保管庫とメモリの保管庫を入れ替えられる保管庫（資格情報の処理と書き出し・取り込みへ渡す）
     gui: Gui = field(default_factory=Gui)  # 起動のときに読んだ [gui]（REQ-76。キャラクター。壊れているときは既定＝オフ）
+
+
+def debug_enabled(environ: Mapping[str, str], *, frozen: bool | None = None) -> bool:
+    """開発者の道具を開けるか。凍結した版（配った物）では環境変数を見ない（settings/paths.py の COMMANDPILOT_DATA と同じ扱い）。"""
+    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    return not frozen and environ.get(DEBUG_ENV) == "1"
 
 
 def page_url() -> str:
@@ -333,11 +340,13 @@ def run(startup: Startup, environ: Mapping[str, str] | None = None, *,
     if menu:
         start_options["menu"] = menu
     try:
-        webview.start(after_start, (window,) if after_start is not None else None, debug=environ.get(DEBUG_ENV) == "1",
+        webview.start(after_start, (window,) if after_start is not None else None, debug=debug_enabled(environ),
                       private_mode=True, storage_path=str(startup.webview_dir), icon=running_icon_file, **start_options)
     except Exception:
         api._shutdown()  # 画面を開けなかった：使用中の印などを残さない（Windows の報告 N8）
         raise
+
+    finish_after_close(api)
 
     if current_storage_mode(startup) != STORAGE_PERSISTENT:  # ②③：画面の部品の一時ファイル・キャッシュを、閉じるときに消す
         left = remove_webview_dir(startup.webview_dir)
@@ -350,6 +359,25 @@ def run(startup: Startup, environ: Mapping[str, str] | None = None, *,
         if thread is not threading.current_thread() and not thread.daemon:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
     os._exit(0)
+
+
+def finish_after_close(api: Api, wait: float = SHUTDOWN_WAIT_SECONDS) -> bool:
+    """窓が閉じた後、プロセスを終わらせる前に、アプリの後始末を済ませる。アプリのスレッドは裏のスレッド（daemon）なので、
+    スレッドの種類ではなく、後始末（``Api._shutdown``：AI の作業を取り消して終わりまで待つ・端末ログを閉じる・使用中の印を消す）が終わったかで待つ。
+    「閉じる前」の知らせで済んでいれば待つだけ。知らせを通らずに閉じたとき（Mac の destroy など）は、ここで行う。上限の秒数で先へ進む。終わっていれば真。"""
+    done: list[bool] = []
+
+    def run_shutdown() -> None:
+        try:
+            api._shutdown()
+        except Exception:  # noqa: BLE001 - 後始末の失敗で、終われなくしない
+            pass
+        done.append(True)
+
+    worker = threading.Thread(target=run_shutdown, name="shutdown-after-close", daemon=True)
+    worker.start()
+    worker.join(wait)
+    return bool(done) and api._wait_shutdown(0)
 
 
 FLAG_STARTED: Final = "--update-started"

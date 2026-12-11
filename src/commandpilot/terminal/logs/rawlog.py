@@ -63,6 +63,9 @@ def write_all(handle: BinaryIO, data: bytes) -> None:
 
 
 MAX_ESCAPE_CHARS: Final = 4096  # 終わりの来ないエスケープ列は、この長さで捨てる
+# 1行の長さの上限（文字）。カーソルの移動・挿入の数もこの値で切り詰める（pyte が画面の幅で切り詰めるのと同じ考え）。
+# これを越える行は、ここで確定して次の行へ進む（画面の折り返しと同じ。LF の無い長い出力で、仮の行を毎回大きく書き直さないため）
+MAX_LINE_CHARS: Final = 8192
 _CSI_FINAL = range(0x40, 0x7F)
 
 
@@ -72,6 +75,7 @@ class PlainText:
     エスケープ列（色・カーソル・窓の題・シェルの統合の印 OSC 3008 など）と制御文字を取り除き、Backspace・行の頭への戻り（CR）・
     行の消去（CSI K）・カーソルの左右（CSI C・D・G）・文字の削除（CSI P）を1行の中で当てて、**画面に見えたとおりの行**にする。
     行は LF で確定して返す（確定していない行は ``pending`` に持つ。閉じるときに ``flush`` で書く）。区切りをまたいだエスケープ列も続きから読む。
+    1行は ``MAX_LINE_CHARS`` 文字まで。越えたら、そこで確定して次の行へ進む（CSI の数も同じ値で切り詰める）。
     """
 
     def __init__(self) -> None:
@@ -85,10 +89,20 @@ class PlainText:
         return "".join(self._line)
 
     def flush(self) -> str:
-        """確定していない行を返して空にする（改行は付けない）。"""
+        """確定していない行を返して空にする（改行は付けない）。読みかけのエスケープ列も捨てる。"""
         text = "".join(self._line)
         self._line, self._cursor = [], 0
+        self._escape = ""
+        self._after_cr = False
         return text
+
+    def snapshot(self) -> tuple[list[str], int, str, bool]:
+        """今の状態の写し（書けなかったときに、読む前の状態へ戻すため。行は上限があるので写しは小さい）。"""
+        return list(self._line), self._cursor, self._escape, self._after_cr
+
+    def restore(self, state: tuple[list[str], int, str, bool]) -> None:
+        line, self._cursor, self._escape, self._after_cr = state
+        self._line = list(line)
 
     def feed(self, text: str) -> str:
         out: list[str] = []
@@ -111,6 +125,9 @@ class PlainText:
             elif char == "\b":
                 self._cursor = max(0, self._cursor - 1)
             elif char == "\t" or (code >= 0x20 and code != 0x7F and not 0x80 <= code < 0xA0):
+                if self._cursor >= MAX_LINE_CHARS:  # 行の長さの上限：ここで確定して次の行へ（折り返し。行末の空白も残す）
+                    out.append("".join(self._line) + "\n")
+                    self._line, self._cursor = [], 0
                 self._put(char)
             # ほかの制御文字（BEL など）は捨てる
         return "".join(out)
@@ -141,9 +158,11 @@ class PlainText:
         if len(seq) < 3 or seq[1] != "[":
             return
         final, body = seq[-1], seq[2:-1]
-        try:
-            number = int(body) if body.isdigit() else 0
-        except ValueError:
+        # 数は行の長さの上限で切り詰める（`ESC[2000000000C` で大きな行を作らない。桁の多すぎる数も読まずに上限にする）
+        if body.isascii() and body.isdigit():
+            number = int(body) if len(body) <= 6 else MAX_LINE_CHARS
+            number = min(number, MAX_LINE_CHARS)
+        else:
             number = 0
         if final == "K":  # 行の消去：0（既定）カーソルから右・1 左・2 全部
             if number == 0:
@@ -154,16 +173,17 @@ class PlainText:
             elif number == 2:
                 self._line = []
         elif final == "C":
-            self._cursor += max(1, number)
+            self._cursor = min(self._cursor + max(1, number), MAX_LINE_CHARS)
         elif final == "D":
             self._cursor = max(0, self._cursor - max(1, number))
         elif final == "G":
-            self._cursor = max(0, max(1, number) - 1)
+            self._cursor = min(max(0, max(1, number) - 1), MAX_LINE_CHARS)
         elif final == "P":
             del self._line[self._cursor:self._cursor + max(1, number)]
-        elif final == "@":
-            for _ in range(max(1, number)):
-                self._line.insert(min(self._cursor, len(self._line)), " ")
+        elif final == "@":  # 挿入は1回でまとめて入れる（1文字ずつ入れると2乗の時間になる）。行は上限で切る
+            at = min(self._cursor, len(self._line))
+            self._line[at:at] = [" "] * max(1, number)
+            del self._line[MAX_LINE_CHARS:]
 
 
 @dataclass
@@ -188,6 +208,7 @@ class RawLog:
         self._plain = PlainText() if plain else None  # プレーンテキスト（制御文字を除き、見えたとおりの行にする）
         self._pending_bytes = 0  # プレーンテキストで、確定していない行を仮に書いたバイト数（続きが来たら、ファイルの末尾のその分を書き直す）
         self._pending_stamp: str | None = None  # 仮に書いた行の頭の時刻（書き直しても同じ時刻にする）
+        self._committed = size  # プレーンテキストで、確定した行まで書き終えたファイルの大きさ（仮の行はこの後ろ）
         self._size = size
         self._line_start = True
         self._marks: deque[_Mark] = deque()
@@ -201,12 +222,39 @@ class RawLog:
     def at_line_start(self) -> bool:
         return self._line_start
 
-    def attach(self, handle: BinaryIO, size: int) -> None:
-        """書けなくなった後で開き直したファイルに付け替える。覚えていた対応は、位置が信用できないので捨てる。"""
+    def attach(self, handle: BinaryIO, size: int, when: datetime | None = None) -> None:
+        """書けなくなった後で開き直したファイルに付け替える。覚えていた対応は、位置が信用できないので捨てる。
+
+        プレーンテキストでは、ファイルの末尾にある仮の行（書けなくなる前に仮に書いた分・書きかけで止まった分）を、確定した行の終わりまで
+        切り詰めて消し、覚えている仮の行を1行として確定して書き直す（書けない間に届いた文字は捨てているので、続きをその行へつなげない）。
+        ファイルが確定した行より短い（外で入れ替わった）ときは切り詰めず、新しい行から続ける。書けなければ ``OSError``。"""
         self._handle = handle
         self._size = size
         self._marks.clear()
         self._remembered = 0
+        if self._plain is None:
+            return
+        if size >= self._committed:
+            if size > self._committed:
+                handle.truncate(self._committed)
+                handle.seek(self._committed)
+            self._size = self._committed
+            self._line_start = True
+        else:  # 外で入れ替わった：末尾が行の途中かもしれないので、改行してから続ける
+            self._committed = size
+            self._line_start = size == 0
+        self._pending_bytes = 0  # 仮の行はもうファイルに無い（finish が書き直す）
+        if not self._line_start:
+            write_all(handle, b"\n")
+            self._size += 1
+            self._committed = self._size
+            self._line_start = True
+        self.finish(when if when is not None else datetime.now().astimezone())
+
+    def gap(self, when: datetime) -> None:
+        """受け取った文字が途中で欠けた（人の一時停止の後）。読みかけのエスケープ列を捨て、仮の行を確定する
+        （欠けた後の文字を、前の行やエスケープ列の続きとして読まない）。書けなければ ``OSError``。"""
+        self.finish(when)
 
     def write(self, text: str, char_start: int, when: datetime) -> None:
         if not text:
@@ -230,41 +278,61 @@ class RawLog:
         """プレーンテキスト：確定した行を書き、確定していない行は仮に書く（前に仮に書いた行は、ファイルの末尾から消して書き直す）。
         ファイルはいつも、画面に見えている今の状態と同じになる（プロンプト・パスワードの問いも、すぐファイルに出る）。"""
         assert self._plain is not None
+        # 書けなかったときに、読む前の状態へ戻す（この塊は書けなかった分として捨てる。ファイルの確定した行は消さない）
+        before = self._plain.snapshot()
+        saved_stamp = self._pending_stamp
         done = self._plain.feed(text)
         pending = self._plain.pending
         if not done and pending == "" and self._pending_bytes == 0:
             return
-        if self._pending_bytes:
-            new_size = self._size - self._pending_bytes
-            self._handle.truncate(new_size)
-            self._handle.seek(new_size)
-            self._size = new_size
-            self._line_start = True
+        stamp_now = tera_term_stamp(when) if self._timestamps else None
+        pending_stamp = self._pending_stamp
         out: list[str] = []
         for line in done.splitlines(keepends=True):
-            stamp = self._pending_stamp or (tera_term_stamp(when) if self._timestamps else None)
-            self._pending_stamp = None
+            stamp = pending_stamp or stamp_now
+            pending_stamp = None
             out.append((stamp or "") + line)
         pending_text = ""
         if pending:
-            if self._pending_stamp is None and self._timestamps:
-                self._pending_stamp = tera_term_stamp(when)
-            pending_text = (self._pending_stamp or "") + pending
+            if pending_stamp is None and self._timestamps:
+                pending_stamp = stamp_now
+            pending_text = (pending_stamp or "") + pending
         data_done = encode("".join(out))
         data_pending = encode(pending_text)
-        write_all(self._handle, data_done + data_pending)
-        self._size += len(data_done) + len(data_pending)
+        # 先に内部の状態を変えずに、切り詰める → 書く。どちらかで失敗したら、状態は書く前のまま（確定した行の終わりの位置も変わらない）
+        try:
+            if self._pending_bytes:
+                self._handle.truncate(self._committed)
+                self._handle.seek(self._committed)
+            write_all(self._handle, data_done + data_pending)
+        except OSError:
+            self._plain.restore(before)
+            self._pending_stamp = saved_stamp
+            raise
+        self._committed += len(data_done)
+        self._size = self._committed + len(data_pending)
         self._pending_bytes = len(data_pending)
+        self._pending_stamp = pending_stamp
         self._line_start = not pending_text
 
     def finish(self, when: datetime) -> None:
-        """閉じる前に、プレーンテキストで仮に書いた最後の行（プロンプトなど）を確定する（改行を付ける）。"""
+        """閉じる前に、プレーンテキストで仮に書いた最後の行（プロンプトなど）を確定する（改行を付ける）。
+        仮の行がファイルに無い（開き直した後）ときは、行ごと書く。読みかけのエスケープ列は捨てる。書けなければ ``OSError``（状態はそのまま）。"""
         if self._plain is None:
             return
-        rest = self._plain.flush()
-        if rest or self._pending_bytes:
-            write_all(self._handle, b"\n")
-            self._size += 1
+        rest = self._plain.pending
+        if self._pending_bytes:
+            data = b"\n"
+        elif rest:
+            stamp = self._pending_stamp or (tera_term_stamp(when) if self._timestamps else None)
+            data = encode((stamp or "") + rest + "\n")
+        else:
+            data = b""
+        if data:
+            write_all(self._handle, data)
+            self._size += len(data)
+        self._plain.flush()
+        self._committed = self._size
         self._pending_bytes = 0
         self._pending_stamp = None
         self._line_start = True

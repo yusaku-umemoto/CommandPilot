@@ -11,9 +11,10 @@ import hashlib
 import os
 import platform as platform_module
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 PACKAGING_DIR: Final = Path(__file__).resolve().parent
 REPO_ROOT: Final = PACKAGING_DIR.parent
@@ -139,6 +140,50 @@ def sums_bytes(entries: Mapping[str, str] | Iterable[tuple[str, str]]) -> bytes:
             raise ValueError(f"名前に使えない文字があります：{name}")
         lines.append(f"{digest}  {name}\n")
     return "".join(lines).encode("ascii")
+
+
+# 配布物を作るときの依存の版の固定（決定者 2026-12-09）。pip install -c で使い、build.py が PyInstaller の前に入っている版と照らす
+CONSTRAINTS_PATH: Final = PACKAGING_DIR / "constraints.txt"
+# 1行の形：「名前==版」、OS を限るときだけ「 ; sys_platform == "darwin"」（"win32" も可）。ほかの書き方（範囲・ほかの印・-e・--hash）は読まない
+_CONSTRAINT_LINE: Final = re.compile(
+    r'([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][A-Za-z0-9.+!-]*)(?:\s*;\s*sys_platform\s*==\s*"(darwin|win32)")?')
+
+
+class Pin(NamedTuple):
+    """固定した依存の1つ。name は pip の正規化した名前（小文字、``-`` 区切り）、platform は限る OS（``sys.platform`` の値）か None（どの OS も）。
+
+    dataclass にしないのは、sys.modules に入れずにファイルの場所で読み込む使い方（tests/test_update_req89.py など）でも読めるようにするため。"""
+
+    name: str
+    version: str
+    platform: str | None = None
+
+    def applies(self, sys_platform: str | None = None) -> bool:
+        return self.platform is None or self.platform == (sys_platform or sys.platform)
+
+
+def canonical_name(name: str) -> str:
+    """pip と同じ名前の正規化（``jaraco.classes`` と ``jaraco-classes`` を同じに見る）。"""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def read_constraints(path: Path = CONSTRAINTS_PATH) -> list[Pin]:
+    """constraints.txt を読む。空の行と ``#`` の行は飛ばす。読めない形の行・同じ名前の2行は ``ValueError``（行の番号つき）。"""
+    pins: list[Pin] = []
+    seen: set[str] = set()
+    for number, raw in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        found = _CONSTRAINT_LINE.fullmatch(line)
+        if found is None:
+            raise ValueError(f"{Path(path).name} の {number} 行目は「名前==版」（OS を限るときだけ ; sys_platform == \"darwin\"）の形ではありません")
+        name = canonical_name(found.group(1))
+        if name in seen:
+            raise ValueError(f"{Path(path).name} の {number} 行目：{name} が2回あります")
+        seen.add(name)
+        pins.append(Pin(name, found.group(2), found.group(3)))
+    return pins
 
 
 def check_machine(platform: str, machine: str | None = None) -> None:

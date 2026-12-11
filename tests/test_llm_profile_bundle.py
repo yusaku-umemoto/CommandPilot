@@ -526,7 +526,7 @@ def test_an_import_that_cannot_write_leaves_the_file_alone(tmp_path: Path, llm: 
     monkeypatch.setattr("commandpilot.settings.llm_profiles.os.replace", fail)
     with pytest.raises(bundle.BundleError):
         bundle.import_bundle(source, found.digest, names, llm, CHECKS)
-    assert snapshot(llm) == before and sorted(p.name for p in llm.parent.iterdir()) == ["llm-profiles.json"]
+    assert snapshot(llm) == before and sorted(p.name for p in llm.parent.iterdir()) == [".llm-profiles.json.lock", "llm-profiles.json"]  # 排他のロックファイルだけが増える
 
 
 # --- 確認の一覧と画面に出す文字 ---

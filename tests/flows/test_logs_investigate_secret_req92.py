@@ -29,6 +29,9 @@ MARKER = "HIDDEN-OUTPUT"  # 秘密のコマンドの出力に入れる、LLM に
 # check の項目は、対応表で例にする（表に無い項目があれば、下の試験が落ちる＝一覧が増えたら気づける）
 CHECK_EXAMPLES = {
     "kubectl_get_shows_secret_data": "kubectl get secret db-credentials -o yaml",
+    # 2026-12-09 のバグ調査の直しで足した
+    "names_raw_device": "head -c 512 /dev/sda",
+    "ps_shows_environment": "ps eww",
 }
 
 
@@ -143,7 +146,8 @@ def test_the_old_provisional_judgement_still_stops_what_it_stopped(tmp_path: Pat
 
 
 def test_a_command_the_old_judgement_misses_but_the_list_catches_is_excluded(tmp_path: Path):
-    command = "cat /etc/ssh/ssh_host_ed25519_key"  # 仮の判定の一覧には無い（linux.yaml の secret_file にはある）
+    # 仮の判定の一覧には無い（linux.yaml の secret_file にはある）。ssh_host_*_key は 2026-12-09 のバグ調査の直しで仮の判定にも足したので、別の例にした
+    command = "cat /etc/NetworkManager/system-connections/home.nmconnection"
     assert not reads_secret_file(command)
     folder = tmp_path / "new"
     folder.mkdir()

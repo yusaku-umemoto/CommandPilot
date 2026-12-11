@@ -24,7 +24,7 @@ def test_the_six_doors_are_public_and_the_javascript_calls_each_from_one_place_o
     source = js_source()
     for name in VOICE_NAMES:
         assert name in PUBLIC_NAMES and f"api().{name}(" in source, name
-    assert len(PUBLIC_NAMES) == 137
+    assert len(PUBLIC_NAMES) == 138
     assert source.count("api().voice_open(") == 1 and source.count("api().voice_start(") == 1 and source.count("api().voice_stop(") == 1
     assert source.count("api().voice_cancel(") == 1 and source.count("api().voice_settings_save(") == 1
 

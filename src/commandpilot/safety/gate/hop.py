@@ -16,7 +16,16 @@ REQ-63 の AI 用のシェル（``ai_shell.py``）と同じ作りの、**送信�
    - ユーザー名を聞く形 → 認証情報のユーザー名を送る（Telnet）
    - パスワードを聞く形 → 認証情報があり、コマンドのユーザーが登録のユーザーと同じなら送る。そうでなければ人に回す
    - 同じ形がもう一度出た（送った後に）→ ログイン失敗
-3. 乗り込み元のプロンプトに戻った → 失敗（Permission denied・Host key verification failed など。もう元に戻っている）
+   - 送ってよい窓（2026-12-09 決定者：直前に CommandPilot が送ったのが乗り込みのコマンドのときだけ送る）：
+     (a) 送信ゲートがこの乗り込みのコマンド（``plan.text``）を送った直後から (b) 乗り込みの成功・失敗が決まる（この ``enter`` を抜ける）まで
+     (c) その間に、人の打鍵・貼り付け・登録コマンド・中止・AI のほかの送信が無く、人が手動に切り替えていない（``GateLink.last_sent_line_is``）
+     (d) ユーザー名・パスワードは1回ずつまで（2回目の問いはログイン失敗）。
+     問いの形は、行の終わりで、出力が止まったときだけ見る（見張り役の「止まった」の後の最後の行）。``[sudo]`` の形、乗り込みのコマンドと違う
+     ユーザーの ``ユーザー@ホスト's password:``・``(ユーザー@ホスト) Password:``、Telnet の乗り込みに出たその形は、乗り込みのログインの問いではない。
+     送る直前に、画面のカーソルの行がまだ同じ問いの形で、打ちかけが無いことを確かめる。
+     どれかが外れたら送らず、人に回す（帯に、何をすればよいかの文）。人が端末で打てない呼び出し（CLI）は ``unexpected_prompt`` で失敗にする
+3. 乗り込み元のプロンプトに戻った → 失敗（Permission denied・Host key verification failed など。もう元に戻っている）。
+   届いた文字の区切れ目の最後の行だけでは決めず、文字が止まった後も最後の行が乗り込み元のプロンプトのときに決める（行き先のバナーの行との取り違えを避ける）
 4. 行き先のシェルのプロンプトが出た → ログインできた。ホスト名を行き先の機器の登録名と比べる（合わなければ戻って止める。未登録なら警告だけ）
 5. 待つ時間：自動の間は送ってから 15 秒（``LOGIN_WAIT_SECONDS``）、人に回した後は 5 分（``HUMAN_WAIT_SECONDS``）。
    人に回す間は AI の番を返し、人の打鍵が機器へ届くようにする。待ちが終わったら番を取り直す。CLI（人が端末で打てない呼び出し）では人に回さず失敗にする。
@@ -28,6 +37,7 @@ REQ-63 の AI 用のシェル（``ai_shell.py``）と同じ作りの、**送信�
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -78,6 +88,7 @@ FAIL_ABORTED: Final = "aborted"
 FAIL_CANNOT_TYPE: Final = "cannot_type"  # 人が端末で入力できない呼び出し（CLI）
 FAIL_TARGET: Final = "target_mismatch"
 FAIL_SEND: Final = "send_failed"
+FAIL_UNEXPECTED_PROMPT: Final = "unexpected_prompt"  # 乗り込みのログインの問いと確認できない問い（送ってよい窓の外・ほかの出どころの形。2026-12-09）
 
 WAIT_PASSWORD: Final = "password"
 WAIT_CONFIRM: Final = "confirm"
@@ -86,6 +97,10 @@ WAIT_USERNAME: Final = "username"
 TEXT_WAIT_PASSWORD: Final = "パスワードの入力を待っています"
 TEXT_WAIT_CONFIRM: Final = "乗り込み先の確認の質問に、端末で答えてください"
 TEXT_WAIT_USERNAME: Final = "ユーザー名の入力を待っています"
+TEXT_WAIT_UNEXPECTED: Final = (
+    "乗り込みのログインの問いと確認できなかったため、ユーザー名・パスワードを自動では送信しません。"
+    "乗り込み先のログインであれば端末で入力し、違う場合は Ctrl+C で中止してください"
+)
 
 _WAIT_TEXTS: Final = {WAIT_PASSWORD: TEXT_WAIT_PASSWORD, WAIT_CONFIRM: TEXT_WAIT_CONFIRM, WAIT_USERNAME: TEXT_WAIT_USERNAME}
 _FAIL_TEXTS: Final = {
@@ -97,10 +112,21 @@ _FAIL_TEXTS: Final = {
     FAIL_CANNOT_TYPE: "端末で入力できないため、人に回せませんでした",
     FAIL_TARGET: "行き先のプロンプトのホスト名が、機器一覧の登録と合いませんでした",
     FAIL_SEND: "ログインの文字を送れませんでした",
+    FAIL_UNEXPECTED_PROMPT: (
+        "乗り込みのログインの問いと確認できなかったため、ユーザー名・パスワードを自動では送信しませんでした。"
+        "画面で問いの出どころを確認し、必要なら端末から手動で乗り込んでください"
+    ),
 }
 
 # ホスト鍵が変わった知らせ（ssh はこの後すぐ元に戻る。人に回す形：AI にも CommandPilot にも答えさせない）
 _HOST_KEY_WORDS: Final = ("REMOTE HOST IDENTIFICATION HAS CHANGED", "Host key verification failed")
+
+# 乗り込みのログインの問いではない形（2026-12-09）。大文字・小文字は区別しない。行の終わりで当てる
+_SUDO_PROMPT: Final = re.compile(r"\[sudo\]", re.IGNORECASE)
+_SSH_USER_PROMPTS: Final = (
+    re.compile(r"([^\s@()]+)@[^\s']+'s\s+password\s*[:：]\s*$", re.IGNORECASE),  # OpenSSH の パスワード認証
+    re.compile(r"\(([^\s@()]+)@[^\s()]+\)\s*password\s*[:：]\s*$", re.IGNORECASE),  # OpenSSH の キーボード対話の認証
+)
 
 
 def release_turn(link: GateLink) -> None:
@@ -290,7 +316,15 @@ class HopSession:
                     verdict = watch.check(now)
                 if verdict is None:
                     continue
-                if verdict.kind == FINISHED:  # 乗り込み元のプロンプトに戻った（Permission denied など）。もう元に戻っている
+                if verdict.kind == FINISHED and chunk is not None:
+                    # 届いた文字の最後の行が乗り込み元のプロンプトの形でも、すぐには決めない（行き先のバナーの行が、たまたま区切れ目に来ただけかもしれない）。
+                    # その行から見張り直し、文字が止まった後も同じ行のままなら（下の check の側で）戻ったと決める
+                    line_now = watch.last_line()
+                    watch = self._new_watch(prepared, now)
+                    if line_now.strip():
+                        watch.receive(line_now, now)  # 改行を含まないので、ここでは決まらない
+                    continue
+                if verdict.kind == FINISHED:  # 乗り込み元のプロンプトに戻った（Permission denied など）。文字が止まった後も同じ。もう元に戻っている
                     text = "SSH のホストキーが変わった警告が出て、乗り込み元に戻りました" if _host_key_trouble(recent) else ""
                     return self._failed(FAIL_LOGIN, back=True, detail=text)
                 if verdict.kind == SHELL_CHANGED:
@@ -315,8 +349,10 @@ class HopSession:
                     if sent[SEND_USERNAME]:
                         return self._back_out_failed(FAIL_LOGIN)
                     name = self._login.username
-                    if not name:
-                        step = self._hand_over(WAIT_USERNAME)
+                    # 送ってよい窓の外・送る直前に画面の問いが消えた：送らずに人に回す（2026-12-09）
+                    unexpected = not self._is_hop_login(line) or (bool(name) and not self._cue_on_screen(SEND_USERNAME))
+                    if unexpected or not name:
+                        step = self._hand_over(WAIT_USERNAME, unexpected=unexpected)
                         if isinstance(step, HopFailed):
                             return step
                         human, deadline = True, wait.clock() + self._human_wait
@@ -331,7 +367,14 @@ class HopSession:
                 if cue == SEND_PASSWORD or (waiting_kind == PASSWORD and cue is None):
                     if sent[SEND_PASSWORD]:
                         return self._back_out_failed(FAIL_LOGIN)
-                    if cue == SEND_PASSWORD and self._can_send_password():
+                    # 送ってよい窓の外・ほかの出どころの形・送る直前に画面の問いが消えた：送らずに人に回す（2026-12-09）
+                    auto = cue == SEND_PASSWORD and self._can_send_password()
+                    if not self._is_hop_login(line) or (auto and not self._cue_on_screen(SEND_PASSWORD)):
+                        step = self._hand_over(WAIT_PASSWORD, unexpected=True)
+                        if isinstance(step, HopFailed):
+                            return step
+                        human, deadline = True, wait.clock() + self._human_wait
+                    elif auto:
                         reader = self._login.read_password
                         assert reader is not None
                         failed = self._send_secret(WHAT_PASSWORD, reader)
@@ -356,6 +399,32 @@ class HopSession:
                 # どの形にも当たらない（バナー・読み込み中など）：決まった時間まで待つ（次の周へ）
         finally:
             link.close_feed()
+
+    def _is_hop_login(self, line: str) -> bool:
+        """今の問いが、この乗り込みのログインの問いと言えるか（2026-12-09 決定者）。
+
+        送ってよい窓：直前に機器へ送った入力が、送信ゲートが送ったこの乗り込みのコマンドで、その後に人・AI のほかの入力が無く、人が手動に切り替えていない。
+        （成功・失敗が決まった後は、この部品はもう送らない。1回ずつの決まりは呼ぶ側が見る。）
+        形：``[sudo]`` の形、乗り込みのコマンドと違うユーザーの ``ユーザー@ホスト's password:``・``(ユーザー@ホスト) Password:``、
+        Telnet の乗り込みに出たその形は、ほかの出どころ。"""
+        link = self._link
+        check = getattr(link, "last_sent_line_is", None)
+        if not callable(check) or not check(self._plan.text) or link.manual_switched:
+            return False
+        if _SUDO_PROMPT.search(line):
+            return False
+        for pattern in _SSH_USER_PROMPTS:
+            found = pattern.search(line)
+            if found is not None:
+                return self._plan.kind == "ssh" and self._command_user is not None and found.group(1) == self._command_user
+        return True
+
+    def _cue_on_screen(self, what: str) -> bool:
+        """送る直前に、画面のカーソルの行がまだ ``what`` を聞く形で終わっていて、打ちかけ・全画面の表示が無いか（受け取りと画面が食い違うときは送らない）。"""
+        screen = self._link.screen_state()
+        if screen is None or screen.has_unsent_typing or screen.in_fullscreen:
+            return False
+        return classify_line(screen.last_line, self._username_cues, self._password_cues) == what and self._is_hop_login(screen.last_line)
 
     def _can_send_password(self) -> bool:
         """パスワードを自動で送ってよいか：認証情報があり、コマンドのユーザーが登録のユーザーと同じ（ssh）。Telnet はユーザー名を聞かれた後なので、登録があれば送る。"""
@@ -384,13 +453,15 @@ class HopSession:
             return self._failed(FAIL_SEND, back=False, banner=midway_banner(self.dest), detail="ログインの文字を送れませんでした")
         return None
 
-    def _hand_over(self, kind: str) -> HopFailed | None:
-        """人に回す：AI の番を返し、帯に待ちの文を出す。人が端末で打てない呼び出し（CLI）では回さず失敗にする。"""
+    def _hand_over(self, kind: str, *, unexpected: bool = False) -> HopFailed | None:
+        """人に回す：AI の番を返し、帯に待ちの文を出す。人が端末で打てない呼び出し（CLI）では回さず失敗にする。
+        ``unexpected``：乗り込みのログインの問いと確認できなかった（2026-12-09）。帯には何をすればよいかの文、CLI は ``unexpected_prompt`` で失敗。"""
         if not self._can_type:
-            return self._back_out_failed(FAIL_CANNOT_TYPE)
-        self._events.put(record.HOP_LOGIN, source=self.source, dest=self.dest, what=kind, by="human", handed_over=True)
+            return self._back_out_failed(FAIL_UNEXPECTED_PROMPT if unexpected else FAIL_CANNOT_TYPE)
+        extra = {"unexpected_prompt": True} if unexpected else {}
+        self._events.put(record.HOP_LOGIN, source=self.source, dest=self.dest, what=kind, by="human", handed_over=True, **extra)
         self._link.give_back_turn()
-        self._status(HopStatus("waiting", self.source, self.dest, _WAIT_TEXTS[kind], wait=kind))
+        self._status(HopStatus("waiting", self.source, self.dest, TEXT_WAIT_UNEXPECTED if unexpected else _WAIT_TEXTS[kind], wait=kind))
         return None
 
     def _arrived(self, state: PromptState) -> HopEntered | HopFailed:
@@ -555,8 +626,8 @@ class HopSession:
             return False
         try:
             return bool(self._should_cancel())
-        except Exception:  # noqa: BLE001 - 印の見張りの誤りで、乗り込みを壊さない
-            return False
+        except Exception:  # noqa: BLE001 - 印を読めないときは、中止の印が立ったとみなす（安全側：ログインの文字を送り続けない）
+            return True
 
     def _status(self, status: HopStatus) -> None:
         if self._on_status is None:
@@ -593,6 +664,7 @@ def _host_key_trouble(recent: str) -> bool:
 
 __all__ = [
     "AUTO_WAIT_SECONDS",
+    "FAIL_UNEXPECTED_PROMPT",
     "HUMAN_WAIT_SECONDS",
     "NO_LOGIN",
     "HopEntered",

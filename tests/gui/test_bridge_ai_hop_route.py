@@ -44,7 +44,7 @@ def test_the_start_door_takes_the_check_as_its_last_argument_with_the_default_of
     parameters = inspect.signature(Api.ai_start).parameters
     assert list(parameters)[-2:] == ["hop_in_session", "platform"] and parameters["hop_in_session"].default is False  # REQ-80：機種は、チェックの後ろに足した
     assert parameters["platform"].default is None
-    assert len(PUBLIC_NAMES) == 137  # 新しい口は増やさない（承認を通す口でもない）
+    assert len(PUBLIC_NAMES) == 138  # 新しい口は増やさない（承認を通す口でもない）
 
 
 def test_the_default_is_off(attach, spy):

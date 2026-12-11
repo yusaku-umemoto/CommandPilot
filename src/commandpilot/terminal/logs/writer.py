@@ -38,6 +38,7 @@ from commandpilot.terminal.logs.naming import (
     open_log_file,
 )
 from commandpilot.terminal.logs.rawlog import RawLog, write_all
+from commandpilot.terminal.normalize import last_line, matching_copy
 from commandpilot.terminal.prompts import raw_ends_with_password_prompt
 from commandpilot.terminal.sendport import (
     AI,
@@ -94,6 +95,13 @@ _BY = {KEYS: records.BY_HUMAN, PASTE: records.BY_PASTE, REGISTERED: records.BY_R
 # 1行ぶん（Enter か Ctrl+C で終わる）か、その手前の切れ端
 _UNIT = re.compile(r"[^\r\n\x03]*(?:\r\n|\r|\n|\x03)|[^\r\n\x03]+")
 _ENDS = ("\r", "\n", "\x03")
+# 打った後にパスワードを聞かれると分かっている行（enable・su・sudo・ssh など）。この行の直後の1行は、問いが届く前に先打ちしても
+# ②に書かない（判定は「打鍵が届いた時点の受信の末尾」なので、問いより先に打ったパスワードが平文で残らないように）
+_SECRET_NEXT = re.compile(r"^\s*(?:en|ena|enab|enabl|enable|su|sudo|ssh|telnet|login|rlogin|passwd|super|ftp|sftp|scp)(?:\s.*)?$",
+                          re.IGNORECASE | re.DOTALL)
+# 新しいプロンプトが出たとみなす行の終わり（機器・シェルのプロンプト）。これが出ていれば、先打ちではない
+_NEW_PROMPT = re.compile(r"[#$>%\]]\s*$")
+_LINE_KEEP: Final = 512  # 打った行を覚えておく長さ（コマンドの頭を見るだけなので短くてよい）
 
 
 @dataclass(frozen=True)
@@ -173,6 +181,9 @@ class TerminalLogWriter:
         self._pw_active = False
         self._pw_by = records.BY_HUMAN
         self._pw_typed = False
+        self._line_typed: list[str] = []  # 今の行で打った文字（パスワードの問いが続くコマンドかを、Enter のときに見る）
+        self._line_len = 0
+        self._expect_seq: int | None = None  # パスワードの問いが続くコマンドを送った時点の受信の通し番号
 
         self._hbuf: list[str] = []
         self._h_first: datetime | None = None
@@ -259,7 +270,7 @@ class TerminalLogWriter:
             raise
         self._raw_handle = raw_handle
         self._events = events_handle
-        self._raw.attach(raw_handle, size)
+        self._raw.attach(raw_handle, size, self._clock())  # プレーンテキストの仮の行を、確定した行の終わりから書き直す
 
     def _drop_partial_line(self, events_handle: BinaryIO) -> None:
         """②の末尾が改行で終わっていなければ（ディスクがいっぱいで1行が途中まで書かれて止まった）、
@@ -345,24 +356,61 @@ class TerminalLogWriter:
         self._flush_human()
         self._pw_reset()
         self._armed = False
+        self._expect_seq = None
+        self._forget_line()
         if what in records.LOGIN_SEND_NOTES:
             self._record(records.login_send(self._clock(), what))
 
     def _unit(self, by: str, unit: str, name: str | None = None) -> None:
-        if not self._pw_active and self._armed and raw_ends_with_password_prompt(self._tail, self._extra):
+        if not self._pw_active and ((self._armed and raw_ends_with_password_prompt(self._tail, self._extra))
+                                    or self._typed_ahead()):
             self._flush_human()
             self._pw_active = True
             self._pw_by = by
             self._pw_typed = False
         self._armed = False
+        self._expect_seq = None  # 見るのは、パスワードの問いが続くコマンドの直後の1行だけ
         if self._pw_active:
+            self._forget_line()
             self._password_unit(unit)
             return
+        self._track_line(unit)
         if by == records.BY_HUMAN:
             self._human_unit(unit)
             return
         self._flush_human()
         self._record(records.send(self._clock(), by, unit, name=name))
+
+    def _track_line(self, unit: str) -> None:
+        """打った行を覚え、Enter で終わったら、パスワードの問いが続くコマンドか（`_SECRET_NEXT`）を見る。"""
+        end = unit[-1]
+        if end == "\x03":
+            self._forget_line()
+            return
+        if end not in ("\r", "\n"):
+            if self._line_len < _LINE_KEEP:
+                self._line_typed.append(unit)
+                self._line_len += len(unit)
+            return
+        line = _typed_text("".join(self._line_typed) + unit)
+        self._forget_line()
+        if _SECRET_NEXT.match(line):
+            self._expect_seq = self._next_seq
+
+    def _forget_line(self) -> None:
+        self._line_typed = []
+        self._line_len = 0
+
+    def _typed_ahead(self) -> bool:
+        """パスワードの問いが続くコマンドの直後の行を、機器が新しいプロンプトを出す前に打ったか（先打ちのパスワードとみなして伏せる）。
+        コマンドを送った後に機器から届いた文字の最後の行が、プロンプトの終わり（# $ > % ]）で終わっていれば、先打ちではない。"""
+        if self._expect_seq is None:
+            return False
+        count = self._next_seq - self._expect_seq
+        if count <= 0:
+            return True  # 機器からまだ何も届いていない
+        since = self._tail[-count:] if count < len(self._tail) else self._tail
+        return _NEW_PROMPT.search(last_line(matching_copy(since))) is None
 
     def _password_unit(self, unit: str) -> None:
         """パスワードの入力中。中身は②に書かない。"""
@@ -556,6 +604,12 @@ class TerminalLogWriter:
             self._next_retry = 0.0  # すぐ試し直す
             return True
         now = self._clock()
+        if self._raw is not None:
+            try:  # 止めている間の文字は①に無い。仮の行を確定し、読みかけのエスケープ列を捨てる（続きを前の行につなげない）
+                self._raw.gap(now)
+            except OSError as exc:
+                self._fail(exc)
+                return True
         self._record(records.log_paused(now, start or now, now))
         return True
 
@@ -655,6 +709,18 @@ class TerminalLogWriter:
         token, self._hold_token = self._hold_token, None
         if token is not None:
             self._control.release(token)
+
+
+def _typed_text(text: str) -> str:
+    """打った文字から、Backspace を当て、改行・制御文字・エスケープ列を除いた行（コマンドの頭を見るためだけ）。"""
+    out: list[str] = []
+    for char in re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b.", "", text):
+        if char in "\x7f\x08":
+            if out:
+                out.pop()
+        elif ord(char) >= 0x20:
+            out.append(char)
+    return "".join(out)
 
 
 def _complete_length(path: Path) -> int | None:

@@ -1,4 +1,7 @@
-"""書き出しファイル・控えを書く（REQ-32）。同じフォルダの一時ファイルに書いて fsync し、置き換える。一時ファイルは本人だけが読める（0600）。"""
+"""書き出しファイル・控えを書く（REQ-32）。同じフォルダの一時ファイルに書いて fsync し、置き換える。一時ファイルは本人だけが読める（0600）。
+
+書く先がシンボリックリンクなら、リンクを普通のファイルで置き換えずに、リンクの先（実体）へ書く（利用者が置いたリンクを残す。
+モード②の書き戻し先を、同期のフォルダなどへのリンクにしている場合など）。"""
 
 from __future__ import annotations
 
@@ -14,6 +17,8 @@ def write_new_file(target: Path, data: bytes, *, before_replace: Callable[[], No
     """同じフォルダの一時ファイルに書いて fsync し、置き換える（一時ファイルは本人だけが読める）。
     ``before_replace`` は、置き換える直前に呼ぶ関数（監査ログに書く。失敗したら例外のまま出て、置き換えない）。"""
     tmp_name: str | None = None
+    if target.is_symlink():
+        target = Path(os.path.realpath(target))
     try:
         if not target.parent.is_dir():
             raise TransferError("write_error", f"エクスポート先のフォルダがありません：{target.parent}")

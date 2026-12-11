@@ -4,10 +4,10 @@
 呼び方の取り決めは PartsPilot の ``docs/voice/calling.md``（写しが ``third_party_src/partspilot-a1ef5d5/`` にある）。
 
 - 起動：依頼のファイル（``voice-serve``。``llm`` は ``off``）を一時フォルダに書き、``<CLI> pilot-call voice-serve --request <ファイル>`` を起こす。
-  標準エラーは捨てる。環境変数（``PARTSPILOT_VOICE_TEST_AUDIO`` など）はそのまま子へ渡す。依頼のファイルは、子が終わったら消す
+  標準エラーは捨てる。環境変数（``PARTSPILOT_VOICE_TEST_AUDIO`` など）は、API キーの類を除いて子へ渡す。依頼のファイルは、子が終わったら消す
 - 読む：別のスレッドで1行ずつ。**部品の出力は信用しないデータ**：1行が 1MiB を超えた行・JSON でない行・オブジェクトでない行・知らない ``type`` の行は
   捨てて続ける。知っている ``type`` の行だけを ``on_event`` に渡す（渡すだけ。中の文をコマンドとして動かさない）
-- 書く：``start``・``stop``・``cancel``・``llm_response`` を1行の JSON にして、鍵の中で書く
+- 書く：``start``・``stop``・``cancel``・``llm_response`` を1行の JSON にして、書き込み用の鍵の中で書く（止めるほうは、この鍵を待たない）
 - 止める：標準入力を閉じることだけ。閉じて ``stop_wait`` 秒（既定 30）で終わらなければ、子のまとめを終わらせる
 - ``stopped`` も ``error`` も無いまま終わったら「落ちた」（``on_closed`` に ``crashed``）
 """
@@ -105,7 +105,8 @@ class VoiceService:
         self._stop_wait = stop_wait
         self._spawn = spawn if spawn is not None else peer.spawn
         self._engine = engine
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # 状態（_process・_stopping・_closed_sent）を守る。短い間しか持たない
+        self._write_lock = threading.Lock()  # 標準入力への書き込みを1つずつにする（子が読まないと、持ったまま詰まりうる。stop は待たない）
         self._process: Any = None
         self._reader: threading.Thread | None = None
         self._request_dir: Path | None = None
@@ -196,10 +197,11 @@ class VoiceService:
             return False
         if len(line) > MAX_LINE_BYTES:
             return False
-        with self._lock:
-            process = self._process
-            if process is None or self._stopping or process.stdin is None or process.poll() is not None:
-                return False
+        with self._write_lock:
+            with self._lock:
+                process = self._process
+                if process is None or self._stopping or process.stdin is None or process.poll() is not None:
+                    return False
             try:
                 process.stdin.write(line)
                 process.stdin.flush()
@@ -216,16 +218,25 @@ class VoiceService:
             if process is None:
                 return
             self._stopping = True
-            stdin = process.stdin
-            if stdin is not None:
-                try:
-                    stdin.close()
-                except (OSError, ValueError):
-                    pass
         seconds = self._stop_wait if wait is None else wait
+        stdin = process.stdin
+        stuck = False
+        if self._write_lock.acquire(blocking=False):
+            try:
+                if stdin is not None:
+                    try:
+                        stdin.close()
+                    except (OSError, ValueError):
+                        pass
+            finally:
+                self._write_lock.release()
+        else:
+            stuck = True  # 書き込みが詰まっている（子が標準入力を読まない）：閉じるのも待たされるので、待たずに子のまとめを終わらせる
         try:
+            if stuck:
+                raise TimeoutError
             process.wait(timeout=seconds)
-        except Exception:  # noqa: BLE001 - 時間切れ
+        except Exception:  # noqa: BLE001 - 時間切れ・書き込みの詰まり
             peer.kill_tree(process)
         reader = self._reader
         if reader is not None and reader is not threading.current_thread():

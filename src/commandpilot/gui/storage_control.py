@@ -97,7 +97,7 @@ class StorageControl:
         return self._outcome(self._session.start_empty())
 
     def create_file(self, request: object) -> dict[str, Any]:
-        spec, error = parse_file_spec(request)
+        spec, error = parse_file_spec(request, self._transfer.check_save_target)  # 保存先の確かめは書き出しと同じ
         if error is not None or spec is None:
             return error or _failure("invalid_input", "入力内容を読み取れません")
         try:
@@ -150,7 +150,7 @@ class StorageControl:
             return self._restore_start(plan)
         spec: FileSpec | None = None
         if after == STORAGE_FILE:
-            spec, error = parse_file_spec(request)
+            spec, error = parse_file_spec(request, self._transfer.check_save_target)
             if error is not None:
                 return error
         remove_local = request.get("remove_local")

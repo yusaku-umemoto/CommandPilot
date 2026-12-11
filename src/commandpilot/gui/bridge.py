@@ -5,7 +5,7 @@
 - Python → 画面：`ScreenNotifier`（notifier.py）の1本のスレッドから `window.commandpilot.receive(event)` だけ
 
 pywebview は読まない（画面を開かずにテストできる）。pywebview は js_api の `_` で始まらない属性を画面に出すので、
-**公開するのは `PUBLIC_NAMES` の137だけ**にして、中の値と関数はすべて `_` で始める。
+**公開するのは `PUBLIC_NAMES` の138だけ**にして、中の値と関数はすべて `_` で始める。
 
 **セッションの ID とタブ（REQ-20）**：接続するたびに振る通し番号（`gen`）を、そのままセッションの ID にする。窓の中で重ならず、
 つなぎ直すと新しい番号になる。Python が知っているのは「番号 → 開いた端末」の表だけで、どのタブがどの番号かは画面が覚える。
@@ -63,8 +63,8 @@ WKWebView が画面の側の読み取りを断るため）。切断でタブを�
 `log_switch_defaults`・`log_switch`・`log_choose_folder`）は、そのタブの端末ログへ頼む。状態が変わると `log_state` の知らせを出す。
 パスワードは Python に持たない（開く処理へ渡したら捨てる）。「知らない鍵」の確認の間だけ、画面の入力欄に残り、受け入れたら画面が
 もう一度送る。機器一覧から選んだ接続は、パスワードを先には聞かず、認証で要るときだけ小さな窓で聞く（asker.py）。
-AI に頼む欄（REQ-45）：依頼の確かめ（`ai_options`）・始める（`ai_start`）・中止（`ai_stop`）・手動で操作（`ai_manual`。作業は終わらせず人の番で待つ）・AI に戻す（`ai_resume`）・会話（`ai_conversations`・`ai_open_conversation`・`ai_new_conversation`・`ai_conversation_report`。REQ-86）・人の答え（`ai_answer`）・
-再起動の後の記録（`ai_unfinished`・`ai_record_close`）・報告の書き出し（`ai_report_export`）の8つの口を持つ（中身は gui/ai_pane.py・ai_asker.py・ai_view.py）。
+AI に頼む欄（REQ-45）：依頼の確かめ（`ai_options`）・始める（`ai_start`）・中止（`ai_stop`）・手動で操作（`ai_manual`。作業は終わらせず人の番で待つ）・AI に戻す（`ai_resume`）・会話（`ai_conversations`・`ai_open_conversation`・`ai_new_conversation`・`ai_conversation_report`。REQ-86）・人の答え（`ai_answer`）・描き終えた合図（`ai_drawn`。2026-12-09）・
+再起動の後の記録（`ai_unfinished`・`ai_record_close`）・報告の書き出し（`ai_report_export`）の口を持つ（中身は gui/ai_pane.py・ai_asker.py・ai_view.py）。
 **承認を受ける口は `ai_answer` だけ**：そのタブの、画面に出した問いの ID と一致する答え（承認はさらに照合値が一致するもの）だけを受ける。
 LLM が機器へ直接打つことはなく、機器へ送るのは送信ゲートを通したものだけ。切断・タブを閉じる・アプリを閉じるとき、そのタブの AI を取り消す。
 AI にアプリの操作を頼む（REQ-96。ADR-0046）：接続していないタブでも AI の欄を使える。**欄の番号**（接続の通し番号と同じ数え方で `ai_app_options` が振る。重ならない）で呼ぶ3つの口
@@ -325,6 +325,7 @@ PUBLIC_NAMES: Final = (
     "ai_conversation_report",
     "ai_insert_command",
     "ai_answer",
+    "ai_drawn",  # 2026-12-09：承認などの問いを描き終えた合図（1秒はここから数える）
     "ai_always_plan",
     "folder_always_remove",
     "rules_row",
@@ -383,12 +384,23 @@ SECRET_ERRORS: Final = {
     "too_large": "長すぎます（1024 文字まで）",
     "forbidden_char": "改行・タブ・制御文字は使用できません",
     "not_text": "内部エラー：要求の形式が正しくありません（コード：value）",
+    "reserved": "この値はパスワードとして使用できません",
 }
 AI_CONNECT_TIMEOUT_SECONDS: Final = 5.0  # AI が新しいタブを開くときの、TCP の接続の待ち（段ごと。ADR-0036 決定1）
 MAX_PENDING: Final = 16  # 同時に覚えるホスト鍵の確認待ちの数
 MAX_NAME_ATTEMPTS: Final = 3  # 受け入れ直しで機器の名前を打ち間違えてよい回数（3回目の間違いで確認を捨てる）
 MAX_PLANS: Final = 8  # 同時に覚える、確認待ちの保護された設定の変更の数
 MAX_RULE_COMMAND_CHARS: Final = 2000  # コマンドの分類ルールの窓で、当たる行を探すコマンドの長さの上限（REQ-84）
+MAX_DISPLAY_DONE_CHARS: Final = 1 << 24  # 画面が「描き終えた」と知らせる1回の文字の数の上限（これより大きい・負の数は受けない）
+MAX_LOG_NAME_WISH_CHARS: Final = 2000  # 端末ログのファイル名の規則を LLM に頼むときの、希望の文の長さの上限
+MAX_LOG_FILE_NAME_CHARS: Final = 200  # ログの切り替えで受ける新しいファイルの名前の長さの上限
+MAX_APP_PANES: Final = 64  # 接続していないタブの AI の欄の番号を覚える数の上限（超えたら、動いていない古いものから捨てる）
+MAX_CLOSED_REPORTS: Final = 16  # 閉じた接続の AI の欄を捨てた後も、報告の書き出しのために覚えておく報告の数
+SHUTDOWN_AI_WAIT_SECONDS: Final = 5.0  # 閉じるとき、取り消した AI の作業が終わるのを待つ上限（作業記録・監査ログの終わりの行を書かせるため）
+SHUTDOWN_CLOSE_WAIT_SECONDS: Final = 5.0  # 閉じるとき、端末（セッション・端末ログの書き手）を閉じ終わるのを待つ上限
+SHUTDOWN_WAIT_SECONDS: Final = SHUTDOWN_AI_WAIT_SECONDS + SHUTDOWN_CLOSE_WAIT_SECONDS + 2.0  # 後始末を2回目に呼んだ側が、1回目の終わりを待つ上限
+PANE_RETIRE_POLL_SECONDS: Final = 0.2  # 閉じた接続の AI の作業が止まったかを見る間隔（止まってから欄を捨てる）
+MAX_CHOSEN_LOG_PLACES: Final = 16  # ログの切り替えの［参照］で選んだ場所を覚える数
 # 画面へ「ログの状態」を知らせる端末ログの知らせ（人が止めた・再開した・切り替えた・書けなくなった・書けるようになった）
 LOG_STATE_REASONS: Final = (LOG_USER_PAUSED, LOG_USER_RESUMED, LOG_SWITCHED, LOG_WRITE_FAILED, LOG_RECOVERED)
 MAX_TAB_TOKEN: Final = 64  # 画面のタブの印の長さの上限
@@ -454,6 +466,24 @@ def ensure_serial_folder(paths: ProtectedPaths, audit: AuditLog | None) -> str:
     except change.ChangeError as exc:
         return exc.message
     return ""
+
+
+def _place_key(place: Path) -> str:
+    """場所を比べるための形（シンボリックリンクと大文字・小文字の扱いを OS に合わせてそろえる）。"""
+    try:
+        resolved = place.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = Path(os.path.abspath(place))
+    return os.path.normcase(str(resolved))
+
+
+def _log_file_name_ok(name: str) -> bool:
+    """ログの切り替えの新しいファイルの名前として受けてよいか：空白だけでない・長すぎない・区切り（/・\\）・``..``・制御文字を含まない。"""
+    if not name.strip() or len(name) > MAX_LOG_FILE_NAME_CHARS:
+        return False
+    if "/" in name or "\\" in name or ".." in name:
+        return False
+    return not any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "  " for ch in name)
 
 
 def _bad_request(code: str) -> dict[str, Any]:
@@ -767,7 +797,7 @@ class Api:
                            tabs_provider=lambda: self._ai_tabs,  # 経路 A（AI が新しいタブを開く）の口（REQ-67）
                            app_host=AppHost(  # REQ-96：AI の欄から頼むアプリの操作が通る、画面のボタンと同じ処理への口（ログの口の中身はそのまま呼ぶ）
                                tabs=self._app_tabs, devices=self._app_devices, log_pause=self.log_pause, log_resume=self.log_resume,
-                               log_switch_defaults=self.log_switch_defaults, log_switch=self.log_switch, open_log_file=self.open_log_file,
+                               log_switch_defaults=self.log_switch_defaults, log_switch=self._log_switch_requested, open_log_file=self.open_log_file,
                                open_log_folder=self.open_log_folder, blocked=self._app_blocked,
                                # REQ-97：機器の一括登録・戻し。登録は画面の取り込みと別の確認待ち（AI 用）を使い、どちらも出どころ import・requested_by ai で共通の流れへ渡す
                                device_list=self._app_device_list, defaults=self._import_defaults, known_credentials=self._app_known_credentials,
@@ -867,6 +897,11 @@ class Api:
         self._generation = 0
         self._pending: OrderedDict[str, _Pending] = OrderedDict()
         self._replace_pending: OrderedDict[str, _PendingReplace] = OrderedDict()
+        self._chosen_log_places: list[str] = []  # ログの切り替えの［参照］で人が選んだ場所（切り替えの保存先として受けるのは、ここと今・設定の置き場所だけ）
+        # 閉じた接続の AI の欄は、作業が止まってから捨てる（添付の原文などを終了まで持たない）。捨てた後も、報告の書き出しのために報告の文だけ覚える
+        self._closed_reports: OrderedDict[int, tuple[str, str]] = OrderedDict()  # 接続の通し番号 → (作業の ID, 報告の文)
+        self._shutdown_started = False
+        self._shutdown_done = threading.Event()  # 閉じるときの後始末が終わった印（launch.py がこれを待ってから終わる）
 
     # ------------------------------------------------------------ 画面から呼ぶもの（PUBLIC_NAMES）
 
@@ -1054,7 +1089,8 @@ class Api:
 
     def display_done(self, count: int, generation: int) -> dict[str, Any]:
         """画面が描き終えた文字の数。接続の通し番号が開いているセッションのものと同じときだけ、そのセッションの水位に渡す。"""
-        if isinstance(count, bool) or not isinstance(count, int) or isinstance(generation, bool):
+        if (isinstance(count, bool) or not isinstance(count, int) or isinstance(generation, bool)
+                or not 0 <= count <= MAX_DISPLAY_DONE_CHARS):  # 負の数・あり得ない大きさは、水位を狂わせないよう受けない
             return _bad_request("count, generation")
         live = self._live_of(generation) if isinstance(generation, int) else None
         if live is not None and live.opened is not None:
@@ -1152,7 +1188,7 @@ class Api:
             return failure("invalid_input", "シリアルポートを選択してください")
         if data_bits not in (7, 8) or stop_bits not in (1, 2) or parity not in ("none", "even", "odd", "mark", "space"):
             return failure("invalid_input", "データビット・パリティ・ストップビットの値を読み取れません")
-        if any(opened.info.kind == "serial" for opened in self._opened().values()):
+        if any(opened.info.kind == "serial" for opened in self._opened.values()):  # _opened は属性（呼ばない）
             return failure("serial_in_use", "シリアルで接続中のタブがあります。切断してから検出してください")
         from commandpilot.terminal.errors import Unreachable
         from commandpilot.terminal.link import resolve_serial_device
@@ -1175,8 +1211,12 @@ class Api:
             return failure("no_settings", "設定フォルダが決まっていないため、AI アシスタントを開始できません")
         from commandpilot.flows.log_name_suggest import suggest
 
+        if not isinstance(wish, str):
+            return _bad_request("wish")
+        if len(wish) > MAX_LOG_NAME_WISH_CHARS:
+            return failure("invalid_input", f"希望の文が長すぎます（{MAX_LOG_NAME_WISH_CHARS} 文字まで）")
         hooks = self._ai_hooks_for_llm()
-        result = suggest(self._locations, wish if isinstance(wish, str) else "", **hooks)
+        result = suggest(self._locations, wish, **hooks)
         if not result.get("ok"):
             return failure(str(result.get("code") or "llm_failed"), str(result.get("message") or "ファイル名の形式を作成できませんでした"))
         example = _log_name_example(result["rule"])
@@ -1208,16 +1248,30 @@ class Api:
     def log_switch(self, gen: int, name: str, directory: str) -> dict[str, Any]:
         """止めている間に、新しい①②へ切り替えて再開する。`name` は新しいファイルの名前（拡張子なし。使えない文字は ``_`` に直す）、
         `directory` は置き場所（絶対パス。空なら今の置き場所）。上書きしない（同じ名前なら ``_2``）。記録中・名前が使えない・作れないときは、
-        止めたまま・古いファイルもそのままで、誤りを返す。"""
+        止めたまま・古いファイルもそのままで、誤りを返す。
+        画面から受ける保存先は、今の置き場所・設定の置き場所・［参照］（Python のフォルダを選ぶ窓）で選んだ場所だけ（画面の申告だけで好きな場所へ書かせない）。"""
+        return self._switch_log(gen, name, directory, check_place=True)
+
+    def _log_switch_requested(self, gen: int, name: str, directory: str) -> dict[str, Any]:
+        """AI の欄から頼まれたログの切り替え（REQ-96。内部の口。画面の JS からは呼べない）。保存先は、利用者が依頼の文（か AI の問いへの答え）に
+        書いた道だけを、呼ぶ側（gui/app_actions.py）が確かめて渡すので、［参照］で選んだ場所に限る確かめはしない。名前の確かめは画面と同じ。"""
+        return self._switch_log(gen, name, directory, check_place=False)
+
+    def _switch_log(self, gen: int, name: str, directory: str, *, check_place: bool) -> dict[str, Any]:
         target = self._log_target(gen)
         if isinstance(target, dict):
             return target
         _, opened = target
         if not isinstance(name, str) or not isinstance(directory, str):
             return _bad_request("name, directory")
+        if not _log_file_name_ok(name):
+            return failure("invalid_input", "ファイル名に使えない文字（/・\\・..・制御文字）が含まれているか、空です")
         chosen = Path(os.path.expanduser(directory.strip())) if directory.strip() else opened.log.directory
         if not chosen.is_absolute():
             return failure("invalid_input", "保存先は絶対パスで入力してください")
+        if check_place and not self._log_place_allowed(chosen, opened):
+            # 画面（や AI の頼み）が渡した好きな場所へは書かない。受けるのは、今の置き場所・設定の置き場所・［参照］で選んだ場所だけ
+            return failure("invalid_input", "保存先は、今の保存先・設定の保存先か、［参照］で選んだフォルダにしてください")
         try:
             settings = self._log_settings  # 新しいファイルは、今の設定（時刻・プレーンテキスト・ページャ）で書く
             opened.log.switch_files(name, chosen, timestamps=settings.timestamps, plain=settings.plain, omit_pager=settings.omit_pager)
@@ -1240,7 +1294,20 @@ class Api:
             chosen = self._folder_chooser(str(opened.log.directory))
         except Exception as exc:  # noqa: BLE001 - 窓が開けなかっただけ
             return failure("not_supported", f"フォルダ選択ダイアログを開けませんでした（{type(exc).__name__}）")
-        return {"ok": True, "directory": chosen if isinstance(chosen, str) and chosen else None}
+        picked = chosen if isinstance(chosen, str) and chosen else None
+        if picked is not None:
+            with self._lock:  # ［参照］で人が選んだ場所だけを、切り替えの保存先として受けるために覚える
+                self._chosen_log_places.append(_place_key(Path(os.path.expanduser(picked))))
+                del self._chosen_log_places[:-MAX_CHOSEN_LOG_PLACES]
+        return {"ok": True, "directory": picked}
+
+    def _log_place_allowed(self, place: Path, opened: OpenedTerminal) -> bool:
+        """ログの切り替えの保存先として受けてよいか：今の置き場所・設定の置き場所・［参照］で選んだ場所のどれか。"""
+        key = _place_key(place)
+        if key in (_place_key(opened.log.directory), _place_key(self._log_settings.directory)):
+            return True
+        with self._lock:
+            return key in self._chosen_log_places
 
     def device_tree(self, query: str = "") -> dict[str, Any]:
         """機器一覧（フォルダの木と機器）。呼ばれるたびに devices.json を読み直す。`query` は機器名の部分一致の絞り込み。"""
@@ -1361,6 +1428,7 @@ class Api:
             return failure("invalid_input", "入力内容を読み取れません")
         secret = params.pop("secret", None)  # 呼び出しの入れ物にも残さない
         enable = params.pop("enable", None)
+        no_password = params.get("no_password") is True  # パスワードなし（Enter だけでログインする機器。決定者 2026-12-09）
         try:
             auth = params.get("auth")
             key_file = params.get("key_file")
@@ -1368,7 +1436,7 @@ class Api:
                 _text(params.get("name")), _text(params.get("username")), auth if isinstance(auth, str) else "",
                 _secret_or_none(secret, empty_is_missing=auth != "password"),
                 key_file=_text(key_file) if auth == "key_file" else None,
-                enable=_secret_or_none(enable, empty_is_missing=True))
+                enable=_secret_or_none(enable, empty_is_missing=True), no_password=no_password)
         except CredentialError as exc:
             return _credential_failure(exc)
         finally:
@@ -1395,14 +1463,15 @@ class Api:
 
     def credentials_set_secret(self, name: str, kind: str, value: str) -> dict[str, Any]:
         """秘密を入れ直す。kind は password（パスワードの資格情報はログインのパスワード、鍵ファイルの資格情報はパスフレーズ）か
-        enable（特権のパスワード）。value が空のとき、特権のパスワードとパスフレーズは持たない状態に戻す。"""
+        enable（特権のパスワード）か no_password（ログインのパスワードを「パスワードなし」にする。value は空）。
+        value が空のとき、特権のパスワードとパスフレーズは持たない状態に戻す。"""
         book = self._book
         if book is None:
             return failure("credentials_error", "認証情報の保存先が決まっていません")
-        if not isinstance(name, str) or kind not in ("password", "enable") or not isinstance(value, str):
+        if not isinstance(name, str) or kind not in ("password", "enable", "no_password") or not isinstance(value, str):
             return failure("invalid_input", "入力内容を読み取れません")
         try:
-            updated = book.set_secret(name, value if value else None, enable=kind == "enable")
+            updated = book.set_secret(name, value if value else None, enable=kind == "enable", no_password=kind == "no_password")
         except CredentialError as exc:
             return _credential_failure(exc)
         finally:
@@ -1796,9 +1865,7 @@ class Api:
             return self._apply(plan)
         with self._lock:
             self._plans[plan.token] = plan
-            while len(self._plans) > MAX_PLANS:
-                dropped, _ = self._plans.popitem(last=False)
-                self._always_tokens.pop(dropped, None)
+            self._drop_old_plans()
         return {"ok": True, "applied": False, "confirm": True, "token": plan.token, **operations.protected_confirm_view(plan)}
 
     def protected_apply(self, token: str) -> dict[str, Any]:
@@ -2046,8 +2113,10 @@ class Api:
                       source: str = placement.SOURCE_SCREEN, requested_by: str | None = None) -> dict[str, Any]:
         """機器一覧の直しの共通の流れ：計画（何も書かない）→ 確認が要らなければすぐ書く／要るなら札と中身を返す。
         source は足した機器の置き場所の記録の出どころ（画面の取り込みは import。REQ-78）。requested_by は AI から頼まれた登録・戻しの印（ai。REQ-97）。"""
+        # 取り込みで足す機器が、保存済みの認証情報を使うときは確認を出す（保存したパスワードを、ファイルの用意した接続先へ送らせないため。Python 側で決める）
+        check = importer.saved_credential_check(self._credentials_file) if source == placement.SOURCE_IMPORT else None
         try:
-            plan = change.plan_devices_edit(self._paths, operate, source, requested_by)
+            plan = change.plan_devices_edit(self._paths, operate, source, requested_by, check)
         except change.ChangeError as exc:
             return failure(exc.code, exc.message, errors=exc.errors, **exc.extra)
         if not plan.devices_changed and not plan.records:
@@ -2056,9 +2125,15 @@ class Api:
             return self._apply(plan)
         with self._lock:
             self._plans[plan.token] = plan
-            while len(self._plans) > MAX_PLANS:
-                self._plans.popitem(last=False)
+            self._drop_old_plans()
         return {"ok": True, "applied": False, "confirm": True, "token": plan.token, **operations.edit_confirm_view(plan)}
+
+    def _drop_old_plans(self) -> None:
+        """確認待ちの計画が上限を超えたら、古いものから捨てる（鍵の中で呼ぶ）。その札に結んだ「常に承認」の印と、書けたときの処理も一緒に捨てる。"""
+        while len(self._plans) > MAX_PLANS:
+            dropped, _ = self._plans.popitem(last=False)
+            self._always_tokens.pop(dropped, None)
+            self._plan_hooks.pop(dropped, None)
 
     def _after_confirm(self, token: str, callback: Callable[[dict[str, Any]], None]) -> None:
         """機器一覧の直しの確認の札に、書けたときに呼ぶ処理を結ぶ（札が使われず捨てられたら、処理も捨てる。呼ぶのは ``_apply`` が書けた後だけ）。"""
@@ -2410,13 +2485,27 @@ class Api:
         result = self._ai.app_options()
         if not result.get("ok"):
             return result
+        stale: list[int] = []
         with self._lock:
             if pane_id == 0:
                 self._generation += 1
                 pane_id = self._generation
                 self._app_panes.add(pane_id)
+                if len(self._app_panes) > MAX_APP_PANES:  # 上限を超えた：動いていない古い番号から捨てる（番号は増える一方なので、小さいほど古い）
+                    stale = sorted(self._app_panes - {pane_id})
             elif pane_id not in self._app_panes:
                 return failure("no_tab", "このタブは開いていません")
+        excess = len(stale) + 1 - MAX_APP_PANES
+        for old in stale:
+            if excess <= 0:
+                break
+            pane = self._ai.pane(old)
+            if pane is not None and not self._pane_idle(pane):
+                continue  # 動いている欄は捨てない
+            self._ai.forget(old)
+            with self._lock:
+                self._app_panes.discard(old)
+            excess -= 1
         return {**result, "pane": pane_id}
 
     def ai_app_start(self, pane_id: int, ask: str, profile_id: str | None = None) -> dict[str, Any]:
@@ -2551,6 +2640,13 @@ class Api:
             return failure("not_connected", "接続していません")
         return self._ai.answer(gen, question_id, answer, binding_hash)
 
+    def ai_drawn(self, gen: int, question_id: str) -> dict[str, Any]:
+        """画面が問いを描き終えた合図（2026-12-09 決定者）。承認などの問いの「1秒は押せない」は、ここで受けた時刻から数える（合図が来ていない問いの答えは
+        ``ai_answer`` が断る）。画面から受けるのはタブと問いの ID だけ（時刻は受けない）。問いごとに最初の1回だけ効く。知らない ID・古い ID は捨てる（gui/ai_asker.py）。"""
+        if self._ai_live(gen) is None and not self._is_app_pane(gen):  # 接続していないタブの欄の番号（REQ-96）も受ける
+            return failure("not_connected", "接続していません")
+        return self._ai.drawn(gen, question_id)
+
     def ai_always_plan(self, gen: int, question_id: str, boundary: int) -> dict[str, Any]:
         """承認の画面で「常に承認」を押したとき。画面から受けるのは、タブ・問いの ID・**境目の番号（先頭から何語までを同じとするか）だけ**。
         覚える語の並びは、待っている問いの申し出（ゲートが作ったもの）から作る（画面から語の文字は受けない）。
@@ -2580,9 +2676,7 @@ class Api:
         with self._lock:
             self._plans[plan.token] = plan
             self._always_tokens[plan.token] = (gen, question_id)
-            while len(self._plans) > MAX_PLANS:
-                dropped, _ = self._plans.popitem(last=False)
-                self._always_tokens.pop(dropped, None)
+            self._drop_old_plans()
         return {"ok": True, "applied": False, "confirm": True, "token": plan.token, "folder": offer.folder, "entry": entry.display(),
                 **operations.protected_confirm_view(plan)}
 
@@ -2647,9 +2741,7 @@ class Api:
             return self._apply(plan)
         with self._lock:
             self._plans[plan.token] = plan
-            while len(self._plans) > MAX_PLANS:
-                dropped, _ = self._plans.popitem(last=False)
-                self._always_tokens.pop(dropped, None)
+            self._drop_old_plans()
         return {"ok": True, "applied": False, "confirm": True, "token": plan.token, **operations.protected_confirm_view(plan)}
 
     def ai_unfinished(self) -> dict[str, Any]:
@@ -2677,19 +2769,26 @@ class Api:
 
     def ai_report_export(self, gen: int) -> dict[str, Any]:
         """報告のテキストを、保存先を決める窓で選んだファイルへ書く。書く中身は Python が持っている報告（画面から受けた文字は書かない）。"""
-        pane = self._ai.pane(gen) if isinstance(gen, int) and not isinstance(gen, bool) else None
-        if pane is None or not pane.report_text:
+        if isinstance(gen, bool) or not isinstance(gen, int):
+            return failure("no_report", "保存できるレポートがまだありません")
+        pane = self._ai.pane(gen)
+        if pane is not None:
+            task_id, report_text = pane.task_id or "", pane.report_text
+        else:  # 閉じた接続の欄は捨てた後：覚えておいた報告の文を使う
+            with self._lock:
+                task_id, report_text = self._closed_reports.get(gen, ("", ""))
+        if not report_text:
             return failure("no_report", "保存できるレポートがまだありません")
         if self._text_saver is None:
             return failure("no_saver", "保存先を選択するダイアログを使用できません")
         try:
-            chosen = self._text_saver(f"{pane.task_id or 'report'}.txt")
+            chosen = self._text_saver(f"{task_id or 'report'}.txt")
         except Exception:  # noqa: BLE001
             return failure("save_failed", "保存先を選択できませんでした")
         if not chosen:
             return {"ok": True, "saved": False}
         try:
-            Path(chosen).write_text(pane.report_text + "\n", encoding="utf-8")
+            Path(chosen).write_text(report_text + "\n", encoding="utf-8")
         except OSError as exc:
             return failure("save_failed", f"保存できませんでした（{exc.strerror or type(exc).__name__}）")
         return {"ok": True, "saved": True, "file": Path(chosen).name}
@@ -2826,19 +2925,45 @@ class Api:
     # ------------------------------------------------------------ 窓を閉じるとき（画面からは呼べない）
 
     def _shutdown(self) -> None:
-        self._voice.shutdown()  # 音声入力の子プロセスを必ず止める（残さない）
-        self._ai.cancel_all()
-        self._asker.cancel_all()
+        """閉じるときの後始末（何度呼んでもよい）。2回目からは、1回目が終わるのを上限つきで待つだけ。
+        AI の作業は取り消した後、終わるまで（上限 ``SHUTDOWN_AI_WAIT_SECONDS``）待つ（作業記録・監査ログの終わりの行、LLM の「送信中」の印の片付け、
+        CLI 型の LLM の子プロセスの後始末を、プロセスを終わらせる前に済ませるため）。端末を閉じる（端末ログの最後を書く）のも上限つきで待つ。"""
         with self._lock:
-            gens = list(self._live)
-            self._pending.clear()
-            self._replace_pending.clear()
-        for gen in gens:
-            self._close_live(gen)
-        marker, self._in_use = self._in_use, None  # 閉じた後に、遅れて来る切断の知らせが印を書き直さないよう、先に外す
-        if marker is not None:
-            marker.remove()  # 閉じるときに使用中の印を消す（REQ-61）
-        self._notifier.stop()
+            first = not self._shutdown_started
+            self._shutdown_started = True
+        if not first:
+            self._shutdown_done.wait(SHUTDOWN_WAIT_SECONDS)
+            return
+        try:
+            self._voice.shutdown()  # 音声入力の子プロセスを必ず止める（残さない）
+            self._ai.cancel_all()
+            self._asker.cancel_all()
+            self._ai.join_all(timeout=SHUTDOWN_AI_WAIT_SECONDS)  # 取り消した作業が終わりの行を書いて止まるまで待つ（固まっても上限で先へ進む）
+            with self._lock:
+                gens = list(self._live)
+                self._pending.clear()
+                self._replace_pending.clear()
+
+            def close_all() -> None:
+                for gen in gens:
+                    try:
+                        self._close_live(gen)
+                    except Exception:  # noqa: BLE001 - 1つの後始末の失敗で、ほかの端末を閉じ損ねない
+                        pass
+
+            closer = threading.Thread(target=close_all, name="shutdown-close", daemon=True)
+            closer.start()
+            closer.join(SHUTDOWN_CLOSE_WAIT_SECONDS)  # セッション・端末ログの書き手が閉じ終わるまで（固まっても上限で先へ進む）
+            marker, self._in_use = self._in_use, None  # 閉じた後に、遅れて来る切断の知らせが印を書き直さないよう、先に外す
+            if marker is not None:
+                marker.remove()  # 閉じるときに使用中の印を消す（REQ-61）
+            self._notifier.stop()
+        finally:
+            self._shutdown_done.set()
+
+    def _wait_shutdown(self, timeout: float) -> bool:
+        """閉じるときの後始末が終わるまで待つ（launch.py が呼ぶ）。終わっていれば真。"""
+        return self._shutdown_done.wait(timeout)
 
     # ------------------------------------------------------------ 使用中の印（REQ-61。画面からは呼べない）
 
@@ -2900,7 +3025,49 @@ class Api:
                 live.opened.close()
             except Exception:  # noqa: BLE001 - 後始末の失敗で止めない
                 pass
+        if live is not None:
+            self._notifier.forget(gen)  # 画面への知らせの、この接続の文字の数え（もう使わない）
+            self._retire_pane(gen)  # この接続の AI の欄は、作業が止まってから捨てる（添付の原文・前の資料・履歴を終了まで持たない）
         self._refresh_in_use()  # 接続を閉じた・捨てた
+
+    @staticmethod
+    def _pane_idle(pane: Any) -> bool:
+        """AI の欄で、作業（調査・アプリの操作・始める前の確かめ）が動いていないか。"""
+        thread = getattr(pane, "thread", None)
+        return not pane.running and not pane.reserved and not (thread is not None and thread.is_alive())
+
+    def _retire_pane(self, gen: int) -> None:
+        """閉じた接続の AI の欄を捨てる。動いている間は捨てず（作業記録を書き終えるまで、欄の中身を使う）、止まってから捨てる（裏のスレッドで待つ）。
+        捨てる前に、報告の文だけを覚える（切断の後も［レポートを保存］を使えるように。数に上限あり）。"""
+        pane = self._ai.pane(gen)
+        if pane is None:
+            return
+        if self._pane_idle(pane):
+            self._forget_pane(gen, pane)
+            return
+
+        def wait_and_forget() -> None:
+            while not self._pane_idle(pane):
+                thread = getattr(pane, "thread", None)
+                if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                    thread.join(PANE_RETIRE_POLL_SECONDS)
+                else:
+                    threading.Event().wait(PANE_RETIRE_POLL_SECONDS)
+            self._forget_pane(gen, pane)
+
+        threading.Thread(target=wait_and_forget, name=f"ai-retire-{gen}", daemon=True).start()
+
+    def _forget_pane(self, gen: int, pane: Any) -> None:
+        if self._ai.pane(gen) is not pane:  # もう別の欄に入れ替わった・捨てた
+            return
+        with self._lock:
+            if gen in self._live:  # 同じ番号の接続がまだある（ふつうは起きない）：捨てない
+                return
+            if pane.report_text:
+                self._closed_reports[gen] = (pane.task_id or "", pane.report_text)
+                while len(self._closed_reports) > MAX_CLOSED_REPORTS:
+                    self._closed_reports.popitem(last=False)
+        self._ai.forget(gen)
 
     def _send_paste(self, live: _Live, text: str) -> None:
         assert live.opened is not None
@@ -2916,6 +3083,8 @@ class Api:
         return None
 
     def _connect(self, params: dict[str, Any], accept: tuple[str, str] | None) -> dict[str, Any]:
+        if not isinstance(params, dict):  # 中身を読む前に形を確かめる（null・文字などで落ちない）
+            return _bad_request("params")
         # REQ-67：AI が開いたタブの接続（頼みの番号つき）。**接続の準備の前に**頼みを受け付ける（準備での失敗も、待っている頼みに答えるため）。
         # 待っている頼みに当たるときだけ、TCP の待ちを5秒にして、結果を AI の作業へ答える
         ai_request = self._ai_tabs.claim(params.get("ai_request"), params.get(PARAM_DEVICE_NAME))
@@ -3023,8 +3192,8 @@ class Api:
         合言葉が違えば、覚えている確認をすべて捨てる。"""
         if self._config_error:
             return failure("config_error", f"設定ファイルを読み込めないため接続できません：{self._config_error}")
-        if not isinstance(passcode, str) or not isinstance(typed_name, str):
-            return _bad_request("passcode, typed_name")
+        if not isinstance(params, dict) or not isinstance(passcode, str) or not isinstance(typed_name, str):
+            return _bad_request("params, passcode, typed_name")
         try:
             request = self._parse(params)
         except FormError as exc:

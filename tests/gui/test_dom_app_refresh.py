@@ -19,4 +19,4 @@ def test_not_reloading_the_tree_is_noticed(tmp_path: Path):
 
 
 def test_keeping_a_refused_pane_number_is_noticed(tmp_path: Path):
-    assert_scenario_check_fails(NAME, tmp_path, "if (!retried && tab.appPane === null) refreshAppOptions(tab, true);", "")
+    assert_scenario_check_fails(NAME, tmp_path, "if (!retried && tab.appPane === null) await loadAppOptions(tab, true);", "")

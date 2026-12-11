@@ -84,7 +84,7 @@ def _request(source: Path, folder: str = "本社", **extra) -> dict:
 
 def test_the_three_new_names_are_public_and_nothing_else_leaks():
     assert {"devices_import_choose_file", "devices_import_preview", "devices_import"} <= set(PUBLIC_NAMES)
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
 
 
 def test_preview_then_import_writes_devices_json_and_the_audit_log(rig, tmp_path):

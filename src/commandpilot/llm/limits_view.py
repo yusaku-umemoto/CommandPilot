@@ -8,6 +8,8 @@
 - ``save_limits``：上限の種類・上限の値・コンテキスト長・このモデルの単価・為替を、llm-usage.toml に1回で書く。
   選べない上限の種類は、ここでも断る（画面の口・ファイルの読み込み・CLI のどこから来ても通らない）
 - 読み込みのとき（ファイルに選べない上限の種類が書いてあるとき）は ``problem`` に理由の文を出す。コマンドや画面は失敗にしない
+- ``unsettled_report``・``settle_unsettled``・``release_unsettled``：前のプロセスが残した「送信中」の記録（精算されていない呼び出し）を
+  見せて、人の確認で精算する口（2026-12-09）。残った記録は自動では外さない（usage.py）。外す口は、ここと関所の中だけ
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from commandpilot.llm.gateway.usage import UsageFileError, UsageStore, usage_file_path
+from commandpilot.llm.gateway.usage import UnsettledCall, UsageFileError, UsageStore, usage_file_path
 from commandpilot.settings import llm_limits as ll
 from commandpilot.settings.llm_profiles import LlmProfile
 from commandpilot.settings.llm_usage import (
@@ -190,7 +192,7 @@ def context_text(tokens: int | None, source: str | None, max_chars: int) -> str:
 
 
 def pc_usage_line(usage: UsageNumbers) -> str:
-    return f"PC 全体：今月 {usage.calls:,}回・{ll.tokens_text(usage.tokens)}トークン・{usage.cost_yen:,.0f}円"
+    return f"PC 全体：今月 {usage.calls:,}回・{ll.tokens_text(usage.tokens)}トークン・{ll.yen_text(usage.cost_yen)}円"
 
 
 def _numbers(store: UsageStore, profile_id: str | None) -> UsageNumbers:
@@ -429,3 +431,51 @@ __all__ = [
     "save_limits",
     "tokens_reported_text",
 ]
+
+
+# --- 精算されていない呼び出し（前のプロセスが残した「送信中」の記録） ---
+
+
+def _store_of(locations: Locations) -> UsageStore:
+    return UsageStore(usage_file_path(locations.data_dir))
+
+
+def unsettled_report(locations: Locations) -> dict[str, Any]:
+    """精算されていない「送信中」の記録の一覧（このプロセスで送信中のものは含まない）。送らない・数えない・直さない。
+
+    ``{"calls": [{"usage_id": 印, "when": 予約した時刻（エポック秒）, "profile_id": id か None}, ...], "problem": 文か None}``。
+    数えるファイルが読めないときは ``calls`` を空にして ``problem`` に1行の文を入れる（失敗にはしない）。
+    別のプロセスがいま送っている最中の記録も並ぶ（記録からは見分けられない）ので、画面・コマンドは、
+    ほかに CommandPilot が動いていないことを人に確かめてから精算させる。
+    """
+    try:
+        calls: list[UnsettledCall] = _store_of(locations).unsettled_details()
+    except UsageFileError as exc:
+        return {"calls": [], "problem": f"{exc.path.name} を読み込めません：{exc.reason}"}
+    return {
+        "calls": [{"usage_id": c.usage_id, "when": c.when, "profile_id": c.profile_id} for c in calls],
+        "problem": None,
+    }
+
+
+def settle_unsettled(
+    locations: Locations,
+    usage_id: str,
+    *,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cost_yen: float | None = None,
+) -> None:
+    """精算されていない呼び出し1件を、人の確認で精算する（送ったと分かった・送ったか分からないとき）。
+
+    分かった使用量（接続先の管理画面などで確かめた料金・トークン）があれば渡す。何も渡さないときは「使用量が分からない」として、
+    その月の上限の判定では上限に来たとみなす（安全側）。失敗は ``UsageFileError``（usage.py。``reason`` が人の読む文）。
+    """
+    _store_of(locations).resolve_inflight(
+        usage_id, input_tokens=input_tokens, output_tokens=output_tokens, cost_yen=cost_yen
+    )
+
+
+def release_unsettled(locations: Locations, usage_id: str) -> None:
+    """精算されていない呼び出し1件を、金額を足さずに外す（送られていなかったと人が確かめたときだけ）。失敗は ``UsageFileError``。"""
+    _store_of(locations).release(usage_id)

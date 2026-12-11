@@ -137,4 +137,4 @@ def test_the_prompt_color_setting_text_names_the_ai_shell_and_the_ai_command():
 
 
 def test_the_public_door_count_is_123_with_open_log_file_and_the_five_chat_doors_added():
-    assert len(PUBLIC_NAMES) == 137 and "open_log_file" in PUBLIC_NAMES
+    assert len(PUBLIC_NAMES) == 138 and "open_log_file" in PUBLIC_NAMES

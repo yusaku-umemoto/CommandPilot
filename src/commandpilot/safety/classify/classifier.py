@@ -12,13 +12,14 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
-from commandpilot.safety.classify.checks import CheckContext, path_matches_target
-from commandpilot.safety.classify.lexer import Parsed, Redirect, Simple, parse
+from commandpilot.safety.classify.checks import CheckContext, names_private_ssh_file, path_matches_target
+from commandpilot.safety.classify.lexer import MAX_LINE_LENGTH, Parsed, Redirect, Simple, parse
 from commandpilot.safety.classify.loader import Rules
 from commandpilot.safety.classify.management import touches_management
 from commandpilot.safety.classify.matcher import Entry, entry_matches, entry_positionals
@@ -39,6 +40,10 @@ from commandpilot.safety.classify.types import (
 from commandpilot.safety.classify.wrappers import WRAPPER_NAMES, command_name, unwrap
 
 MAX_SUBSTITUTION_DEPTH = 8
+ROUGH_SECTION = "読めない行の中の危険"  # 理由の区分の名前（粗く区切る決まり。決定者 2026-12-09）
+# 粗く区切るときの区切り：つなぎ・括弧・リダイレクト・置き換え・展開・引用符・\\・空白以外の制御文字
+_ROUGH_QUOTES = re.compile(r"['\"\\\\]")
+_ROUGH_SEPARATORS = re.compile(r"[;|&()<>`{}$'\"\\\x00-\x08\x0e-\x1f\x7f]")
 TRUSTED_DIRS = frozenset({"/bin", "/usr/bin", "/sbin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"})
 PART = "パーツ"  # 一覧の外の決まり（パーツのコード）
 DANGER_WORD_SECTION = "後半に危険なコマンド名を含む"  # 理由の区分の名前（網の目の決まり）
@@ -117,6 +122,11 @@ class _Acc:
         )
 
 
+def _stdin_terminal(simple: Simple, right: bool) -> bool:
+    """段の標準入力が端末のままか（パイプの左の段で、``<``・``0<``・``<&`` などの入力のリダイレクトが無い）。"""
+    return not right and not any("<" in redirect.op for redirect in simple.redirects)
+
+
 def _is_harmless_stderr_redirect(redirect: Redirect) -> bool:
     """読み取りから外す記号に数えないリダイレクト（ADR-0014 注記。この2つの形だけ）。
 
@@ -163,7 +173,13 @@ def classify(
         return classify_network(line, rules, prompt_mode)
     acc = _Acc()
     worker = _Classifier(rules, management, tuple(standing_reads))
-    worker.line(line, acc, 0)
+    try:
+        worker.line(line, acc, 0)
+    except RecursionError:
+        # 入れ子の上限（lexer の MAX_NESTING）で先に止まるはずだが、念のため：例外を外へ出さず「分類不明」にする（2026-12-09 のバグ調査の直し）
+        acc = _Acc()
+        acc.unknown(Reason(PART, "当て方", "入れ子", "入れ子が深すぎて語に分けられません。参照系にしません"))
+        worker._marks_from_words(line[:MAX_LINE_LENGTH].split(), acc)
     result = acc.result(line)
     if worker.port_probe(line, acc):
         reason = Reason(PART, PORT_PROBE_SECTION, "nc -z", PORT_PROBE_TEXT)
@@ -196,7 +212,10 @@ class _Classifier:
         self.management = management
         self.standing_reads = standing_reads
         self.standing_ok = False  # 「常に承認」を当てられる行か（1つのパイプだけで、$( ) の中ではない）
+        self.rough = False  # 粗く区切った部分を分類している最中か（その中では、もう一度粗く区切らない）
         self.context = CheckContext(danger_targets=rules.target_patterns())
+        # 行の中の cd・pushd で移った先（秘密ファイルの印を、相対のパスにも当てるため。cd /etc && cat shadow。None は移っていない）
+        self.cwd: str | None = None
 
     # ---- 行 ----
 
@@ -209,7 +228,8 @@ class _Classifier:
             acc.unknown(Reason(PART, "当て方", "語に分けられない・決められない形", problem))
         if parsed.aborted:
             acc.unknown()
-            self._marks_from_words(parsed.loose_words, acc)
+            self._marks_from_words(parsed.loose_words, acc, track_cd=True)
+            self._rough_danger(line, acc, "語に分けられない行")
             return
         if not parsed.pipelines and not parsed.problems:
             acc.unknown(Reason(PART, "当て方", "空の行", "コマンドがありません"))
@@ -230,11 +250,72 @@ class _Classifier:
         for pipeline in parsed.pipelines:
             for position, stage in enumerate(pipeline.stages):
                 self.simple(stage, acc, right=position > 0)
+                self._track_cd([word.text for word in stage.words])
+
+    def _track_cd(self, words: Sequence[str]) -> None:
+        """``cd``・``pushd`` の行き先を覚える（引数なしは家のフォルダ。``cd -`` は分からないので忘れる）。"""
+        if not words or command_name(words[0]) not in ("cd", "pushd"):
+            return
+        targets = [word for word in words[1:] if not word.startswith("-") or word == "-"]
+        target = targets[0] if targets else "~"
+        if target == "-":
+            self.cwd = None
+        elif target.startswith(("/", "~")):
+            self.cwd = target
+        else:
+            self.cwd = posixpath.join(self.cwd or "", target)
+
+    def _with_cwd(self, text: str) -> list[str]:
+        """``cd`` で移った先から見た、相対のパスの語（``=`` の右側も）。移っていなければ空。"""
+        if self.cwd is None:
+            return []
+        result = []
+        for part in (text, text.split("=", 1)[1] if "=" in text else ""):
+            if part and not part.startswith(("/", "~", "$", "-")):
+                result.append(posixpath.join(self.cwd, part))
+        return result
+
+    # ---- 読めない行の中の危険（決定者 2026-12-09）----
+
+    def _rough_danger(self, text: str, acc: _Acc, what: str) -> None:
+        """読めない行の中に、危険の一覧に当たる部分があれば「危険」にする。
+
+        語に分けられない行や、前に付く変数（``PAGER='sh -c …'`` など）で何が動くか決められない行は「分類不明」になる。そのため、承認モードが自動で
+        「分類不明」の承認を切っていると、中に ``rm -rf /`` があっても OK なしで送られてしまう。そこで、行を記号（つなぎ・括弧・リダイレクト・
+        展開・引用符など）で粗く区切り（引用符と \\ を消してから区切ったものも見る）、区切った部分のどの語からでもコマンドが始まるものとして、ふつうの決まりで分類する。どこかが「危険」なら
+        行を「危険」にする（多めに付く側に倒す。一覧の条件はそのまま効くので、``rm`` だけの部分は危険にならない）。「危険」以外の結果は使わない。
+        """
+        if self.rough:
+            return
+        self.rough = True
+        previous = self.standing_ok
+        try:
+            unquoted = _ROUGH_QUOTES.sub("", text)  # 'r'm・r\\m のように引用符と \\ でつないだ語も、1語として見る
+            segments = [*_ROUGH_SEPARATORS.split(text), *_ROUGH_SEPARATORS.split(unquoted)]
+            for segment in dict.fromkeys(segments):
+                words = segment.split()
+                for start in range(len(words)):
+                    part = " ".join(words[start:])
+                    sub = _Acc()
+                    self.line(part, sub, MAX_SUBSTITUTION_DEPTH)
+                    if sub.category is Category.DANGER:
+                        acc.raise_to(Category.DANGER)
+                        acc.reason(Reason(PART, ROUGH_SECTION, part,
+                                          f"{what}を記号で粗く区切ると、危険に当たる部分（{part}）があるので、「危険」にします"))
+                        return
+        finally:
+            self.rough = False
+            self.standing_ok = previous
 
     # ---- 印（語から）----
 
-    def _marks_from_words(self, texts: Iterable[str], acc: _Acc) -> None:
+    def _marks_from_words(self, texts: Iterable[str], acc: _Acc, *, track_cd: bool = False) -> None:
+        """語から印を付ける。``track_cd`` は、語に分けられなかった行の粗い語で、``cd <先>`` の並びを追うとき。"""
+        previous = ""
         for text in texts:
+            if track_cd and previous in ("cd", "pushd"):
+                self._track_cd([previous, text])
+            previous = text
             lowered = text.lower()
             for scheme, source in self.rules.url_schemes:
                 position = lowered.find(scheme)
@@ -247,10 +328,15 @@ class _Classifier:
             if external is not None:
                 source = next(src for pattern, src in self.rules.external_paths if pattern == external)
                 acc.mark(Mark.EXTERNAL_SEND, Reason(source, "フラグ（外部への送信）", external, f"外部へ接続するパスの形（{external}）があります（bash はこのパスで外部へ接続する）"))
-            hit = secret_match(text, tuple(pattern for pattern, _ in self.rules.secret_paths))
+            secret_patterns = tuple(pattern for pattern, _ in self.rules.secret_paths)
+            hit = next((found for candidate in (text, *self._with_cwd(text)) if (found := secret_match(candidate, secret_patterns)) is not None), None)
             if hit is not None:
                 source = next(src for pattern, src in self.rules.secret_paths if pattern == hit)
                 acc.mark(Mark.SECRET_FILE, Reason(source, "フラグ（秘密ファイル）", hit, f"秘密ファイルの形（{hit}）に当たります。出力は LLM に送信しません"))
+            elif any(names_private_ssh_file((candidate,), self.context) for candidate in (text, *self._with_cwd(text))):
+                # 秘密鍵の名前は自由に付けられる（~/.ssh/mykey）。.ssh の中の、公開しても困らない名前以外のファイル（2026-12-09 のバグ調査の直し）
+                acc.mark(Mark.SECRET_FILE, Reason(PART, "フラグ（秘密ファイル）", "~/.ssh/*",
+                                                  f"{text} は .ssh の中のファイル（known_hosts・authorized_keys・config・*.pub 以外）で、秘密鍵かもしれません。出力は LLM に送信しません"))
 
     # ---- 1つの段 ----
 
@@ -311,9 +397,12 @@ class _Classifier:
             # 後ろのコマンドは決められないが、印は取りこぼさない（どの語からでもコマンドが始まるものとして調べる。多めに付く側に倒す）
             for start in range(len(unwrapped.words)):
                 self._entry_marks(command_name(unwrapped.words[start].text), tuple(w.text for w in unwrapped.words[start + 1 :]), Category.UNKNOWN, False, acc)
+            self._rough_danger(" ".join(word.text for word in unwrapped.words), acc, "前に付くもので何が動くか決められない行")
             return Category.UNKNOWN
         if unwrapped.bare is not None:
             acc.reason(Reason(PART, "当て方", unwrapped.bare, f"単独の {unwrapped.bare} は環境や設定を表示するだけなので、参照系です"))
+            if unwrapped.bare == "env":  # 環境変数を全部出す（printenv と同じ。トークンや鍵が入っていることがある）
+                acc.mark(Mark.SECRET_FILE, Reason(PART, "フラグ（秘密ファイル）", "env", "単独の env は環境変数を全部出します（トークンやパスワードが入っていることがあります）。出力は LLM に送信しません"))
             return Category.READ
         words = unwrapped.words
         name_text = words[0].text
@@ -323,7 +412,7 @@ class _Classifier:
         if hit is not None:  # 「常に承認」に当たった部分：読み取り（印・リダイレクトなど、ほかの決まりは行の側で今までどおり効く）
             acc.standing = acc.standing or hit
             acc.reason(Reason("許可リスト", STANDING_SECTION, hit.text(), f"許可リスト（フォルダ「{hit.folder}」）の「{hit.text()}」に一致しました"))
-            self._entry_marks(name, args, Category.READ, unwrapped.timeout, acc)
+            self._entry_marks(name, args, Category.READ, unwrapped.timeout, acc, stdin_terminal=_stdin_terminal(simple, right))
             return Category.READ
         category = self._category(words, name_text, name, args, acc, right=right)
         category = heavier(category, self._expansion_floor(words, acc))
@@ -332,7 +421,7 @@ class _Classifier:
             category = heavier(category, Category.UNKNOWN)
         if name == "xargs":
             category = heavier(category, self._xargs_following(args, acc))
-        self._entry_marks(name, args, category, unwrapped.timeout, acc)
+        self._entry_marks(name, args, category, unwrapped.timeout, acc, stdin_terminal=_stdin_terminal(simple, right))
         return category
 
     def _expansion_floor(self, words, acc: _Acc) -> Category:  # noqa: ANN001
@@ -382,9 +471,10 @@ class _Classifier:
             self._entry_marks(name, rest, Category.UNKNOWN, False, acc)
         return category
 
-    def _first_match(self, entries: tuple[Entry, ...], name: str, args: tuple[str, ...]) -> Entry | None:
+    def _first_match(self, entries: tuple[Entry, ...], name: str, args: tuple[str, ...], mode: str = "strict") -> Entry | None:
+        """``mode`` は照らし方（matcher の説明。読み取りの一覧は read、変更の一覧は plain、ほかは strict）。"""
         for entry in entries:
-            if entry_matches(entry, name, args, self.context):
+            if entry_matches(entry, name, args, self.context, mode):
                 return entry
         return None
 
@@ -400,7 +490,7 @@ class _Classifier:
         trusted = "/" not in name_text or name_text.rsplit("/", 1)[0] in TRUSTED_DIRS
         pipe_word = right and name in self.rules.pipe_words
         if right and trusted:
-            filter_entry = self._first_match(self.rules.pipe_filters, name, args)
+            filter_entry = self._first_match(self.rules.pipe_filters, name, args, "read")
             if filter_entry is not None:
                 acc.reason(_entry_reason(filter_entry, "パイプの右に許す道具", f"パイプの右に許す道具（{filter_entry.source}）の「{filter_entry.item}」に当たりました"))
                 return Category.READ
@@ -421,14 +511,14 @@ class _Classifier:
             acc.other_unknown = True
             acc.reason(_entry_reason(override, "分類不明（上書き）", f"分類不明の上書き（{override.source}）の「{override.item}」に当たりました。LLM に問い合わせず「分類不明」にします"))
             return Category.UNKNOWN
-        read =self._first_match(self.rules.read, name, args)
+        read = self._first_match(self.rules.read, name, args, "read")
         if read is not None:
             if trusted:
                 acc.reason(_entry_reason(read, "参照系", f"参照系の一覧（{read.source}）の「{read.item}」に当たりました"))
                 return Category.READ
             acc.other_unknown = True
             acc.reason(Reason(PART, "当て方", name_text, f"{name} は参照系の一覧にありますが、決まったフォルダ以外のパスなので中身が分からず、参照系にしません"))
-        change = self._first_match(self.rules.change, name, args)
+        change = self._first_match(self.rules.change, name, args, "plain")
         if change is not None:
             acc.reason(_entry_reason(change, "変更", f"変更の一覧（{change.source}）の「{change.item}」に当たりました"))
             return Category.CHANGE
@@ -484,7 +574,7 @@ class _Classifier:
             return False
         name = words[0].text
         args = tuple(word.text for word in words[1:])
-        entry = self._first_match(self.rules.read, name, args)
+        entry = self._first_match(self.rules.read, name, args, "read")
         if entry is None or entry.with_any != ("-z",) or not set(entry.commands) & PORT_PROBE_COMMANDS:
             return False
         positionals = entry_positionals(entry, args)
@@ -533,7 +623,8 @@ class _Classifier:
 
     # ---- 印（コマンドから）----
 
-    def _entry_marks(self, name: str, args: tuple[str, ...], category: Category, ends_by_time: bool, acc: _Acc) -> None:
+    def _entry_marks(self, name: str, args: tuple[str, ...], category: Category, ends_by_time: bool, acc: _Acc, *, stdin_terminal: bool = False) -> None:
+        """印を付ける。``stdin_terminal`` は、この段の標準入力が端末のままか（ファイルを渡さない ``cat`` などの「終わらない」の印に使う）。"""
         rules = self.rules
         for entry in rules.external_send:
             if entry_matches(entry, name, args, self.context):
@@ -545,8 +636,9 @@ class _Classifier:
             if entry_matches(entry, name, args, self.context):
                 acc.mark(Mark.HEAVY_READ, _entry_reason(entry, "フラグ（高負荷の参照系）", f"高負荷の参照系の一覧（{entry.source}）の「{entry.item}」に当たりました"))
         if not ends_by_time:
+            stdin_context = replace(self.context, stdin_terminal=stdin_terminal)
             for entry in rules.never_ends:
-                if entry_matches(entry, name, args, self.context):
+                if entry_matches(entry, name, args, stdin_context):
                     acc.mark(Mark.NEVER_ENDS, _entry_reason(entry, "フラグ（終了しない）", f"終了しない形式の一覧（{entry.source}）の「{entry.item}」に当たりました。回数や時間を付けて実行し直します"))
                     for before, after in entry.examples:
                         example = NeverEndsExample(before, after)

@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+import os
 import secrets
+import stat
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -32,6 +34,14 @@ INVALID_TEXT: Final = "入力内容を読み取れません"
 NO_TEMPLATE_DIALOG_TEXT: Final = "保存先を選ぶダイアログを開けません。ターミナルの commandpilot-cli devices template <ファイル> でひな形を書けます"
 NO_TEMPLATE_DIALOG_FAILED_TEXT: Final = "保存先を選ぶダイアログを開けませんでした。ターミナルの commandpilot-cli devices template <ファイル> でひな形を書けます"
 NO_TOKEN_TEXT: Final = "取り込みの確認が見つかりません。もう一度、取り込みの確認からやり直してください"
+
+# 画面が渡したパスで読んでよい表の形（ファイルを選ぶ窓の形と同じ。.xls は「読めない」と案内するために受ける）。窓で人が選んだファイルは形を問わない
+TABLE_SUFFIXES: Final = frozenset({".csv", ".tsv", ".xlsx", ".xls"})
+MAX_TABLE_BYTES: Final = 20 * 1024 * 1024  # 取り込む表のファイルの大きさの上限（Excel の上限と同じ）
+MAX_CHOSEN_FILES: Final = 16
+BAD_SUFFIX_TEXT: Final = "取り込めるのは機器一覧の表（.csv・.tsv・.xlsx）だけです"
+NOT_FILE_TEXT: Final = "取り込むファイルが通常のファイルではありません"
+TOO_LARGE_TEXT: Final = f"取り込むファイルが大きすぎます（{MAX_TABLE_BYTES // (1024 * 1024)}MiB まで）"
 
 # 機種の選び方（画面の値）。空は「取り込まない」
 _PICKABLE: Final = frozenset(model.PLATFORMS)
@@ -71,6 +81,7 @@ class DeviceImport:
         self._edit_devices = edit_devices
         self._lock = threading.Lock()
         self._held: _Held | None = None
+        self._chosen: list[str] = []  # ファイルを選ぶ窓で人が選んだ表の場所
 
     # ---------------------------------------------------------------- ファイルを選ぶ
     def choose_file(self, current: object) -> dict[str, Any]:
@@ -83,7 +94,29 @@ class DeviceImport:
             chosen = self._table_chooser(current)
         except Exception:  # noqa: BLE001 - 窓の失敗は、画面に知らせるだけ
             return failure("unavailable", NO_DIALOG_FAILED_TEXT)
+        if isinstance(chosen, str) and chosen:
+            with self._lock:
+                self._chosen.append(_place_key(Path(chosen).expanduser()))
+                del self._chosen[:-MAX_CHOSEN_FILES]
         return {"ok": True, "path": chosen}
+
+    def _source_problem(self, source: Path) -> dict[str, Any] | None:
+        """画面が渡したパスを読む前の確かめ：表の形の拡張子（窓で選んだファイルは問わない）・通常のファイル・大きさの上限。
+        無いファイルは、読む処理が「見つからない」と答える。"""
+        if source.suffix.casefold() not in TABLE_SUFFIXES:
+            with self._lock:
+                chosen = _place_key(source) in self._chosen
+            if not chosen:
+                return failure("table_error", BAD_SUFFIX_TEXT)
+        try:
+            info = source.stat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return failure("table_error", NOT_FILE_TEXT)
+        if info.st_size > MAX_TABLE_BYTES:
+            return failure("table_error", TOO_LARGE_TEXT)
+        return None
 
     # ---------------------------------------------------------------- ひな形を保存（REQ-95）
     def save_template(self) -> dict[str, Any]:
@@ -118,8 +151,12 @@ class DeviceImport:
         file, folder, platforms = parsed
         if self._devices_file is None:
             return failure("devices_error", "機器一覧のパスが決まっていません")
+        source = Path(file).expanduser()
+        problem = self._source_problem(source)
+        if problem is not None:
+            return problem
         try:
-            loaded = importer.load_source(Path(file).expanduser())
+            loaded = importer.load_source(source)
         except TableError as exc:
             return failure("table_error", str(exc))
         return self.preview_loaded(loaded, folder, platforms)
@@ -184,13 +221,23 @@ class DeviceImport:
         return result
 
 
+def _place_key(path: Path) -> str:
+    """場所を比べるための形（シンボリックリンクと大文字・小文字の扱いを OS に合わせてそろえる）。"""
+    try:
+        resolved = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        resolved = Path(os.path.abspath(path))
+    return os.path.normcase(str(resolved))
+
+
 def _operate(plan: importer.ImportPlan) -> Callable[[model.DeviceList], editing.EditResult]:
     """足す機器と作るフォルダを、機器一覧の直しにする（確かめ・既定・重なりは、計画を作るときに済んでいる）。"""
     names = tuple(device.name for device in plan.add)
     folders = plan.new_folders
+    counts = (len(plan.add), len(plan.new_folders), 0, len(plan.skipped))  # 変える既存の機器は無い（取り込みは足すだけ）。監査ログの devices_imported
 
     def operate(devices: model.DeviceList) -> editing.EditResult:
-        return editing.EditResult(importer.apply_plan(plan, devices), editing.EditChange(added=names, folders_added=folders))
+        return editing.EditResult(importer.apply_plan(plan, devices), editing.EditChange(added=names, folders_added=folders, imported=counts))
 
     return operate
 

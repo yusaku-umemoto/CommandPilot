@@ -88,7 +88,7 @@ def world(tmp_path):
 def test_the_three_new_doors_are_public_and_the_approval_door_is_still_only_ai_answer():
     for name in NEW_DOORS:
         assert name in PUBLIC_NAMES and callable(getattr(Api, name)) and inspect.ismethod(getattr(Api, name)) is False
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137  # 133 + 3 + ai_app_undo（REQ-97）
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138  # 133 + 3 + ai_app_undo（REQ-97）
     assert "ai_answer" in PUBLIC_NAMES and not [name for name in PUBLIC_NAMES if name.startswith("ai_app") and ("answer" in name or "approv" in name)]  # 承認を受ける口は ai_answer のまま
     assert not [name for name in PUBLIC_NAMES if name.startswith("ai_app_") and name not in (*NEW_DOORS, "ai_app_undo")]  # 接続の答え専用の新しい口は無い（REQ-97 の ai_app_undo は元に戻すだけ）
 
@@ -287,7 +287,7 @@ def test_log_switch_with_the_current_form_pauses_switches_and_the_recording_goes
 def test_log_switch_with_a_name_and_a_place_creates_the_files_there(log_world, tmp_path):
     place = tmp_path / "elsewhere"
     w, _server, gen = log_world(act("log_switch", name="after_ai", directory=str(place)))
-    lines = run_log_request(w, gen)
+    lines = run_log_request(w, gen, f"ログを after_ai で {place} に切り替えて")  # 保存先は依頼の文に書いた道だけ使う
     assert lines == ["core-sw01 の端末ログを切り替えました（after_ai.log）"]
     assert (place / "after_ai.log").exists() and opened_log(w, gen).directory == place
 
@@ -299,7 +299,7 @@ def test_log_switch_with_a_name_and_a_place_creates_the_files_there(log_world, t
 def test_log_switch_that_fails_resumes_the_recording_in_the_original_file(log_world, action, reason):
     w, server, gen = log_world(action)
     old = opened_log(w, gen).directory
-    lines = run_log_request(w, gen)
+    lines = run_log_request(w, gen, "ログを relative/place に切り替えて")  # 保存先は依頼の文に書いた道だけ使う
     assert lines[0] == "core-sw01：元のファイルで記録を再開しました" and reason in lines[1]
     assert opened_log(w, gen).state == "recording" and opened_log(w, gen).directory == old
     w.api.send_input(gen, "still\r")
@@ -310,7 +310,7 @@ def test_log_switch_to_a_place_that_cannot_be_written_resumes_the_recording(log_
     blocker = tmp_path / "afile"
     blocker.write_text("x", encoding="utf-8")
     w, _server, gen = log_world(act("log_switch", name="x", directory=str(blocker / "sub")))  # ファイルの下は作れない
-    lines = run_log_request(w, gen)
+    lines = run_log_request(w, gen, f"ログを {blocker / 'sub'} に切り替えて")
     assert lines[0] == "core-sw01：元のファイルで記録を再開しました"
     assert opened_log(w, gen).state == "recording"
 

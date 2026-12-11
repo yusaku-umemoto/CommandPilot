@@ -33,6 +33,10 @@ def test_the_registry_has_the_names_the_data_uses():
         "sed_script_is_safe", "awk_program_is_safe", "kill_targets_init_or_all", "missing_count", "writes_to_danger_target",
         "destination_is_danger_target", "no_shell_macro", "kubectl_get_shows_secret_data", "apt_simulate_without_value",
         "find_exec_runs_reads", "find_runs_other_commands", "sets_dangerous_variable",
+        # 2026-12-09 のバグ調査の直しで足した
+        "sfdisk_lists_only", "sfdisk_changes", "sgdisk_prints_only", "sgdisk_changes", "service_name_is_plain", "nft_script_flushes_ruleset",
+        "kills_everything", "stdin_is_terminal", "names_raw_device", "ps_shows_environment", "ping_runs_long", "ping_is_heavy",
+        "names_private_ssh_file", "moves_danger_directory",
     }
 
 

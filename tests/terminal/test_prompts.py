@@ -53,7 +53,7 @@ def test_user_added_shapes_match_when_the_line_contains_them_ignoring_case():
 def test_user_added_shapes_never_remove_the_fixed_ones():
     assert is_password_prompt("Password:", ["something else"])
     assert is_password_prompt("[sudo] password for admin:", ())
-    assert len(PASSWORD_PROMPT_PATTERNS) == 3
+    assert len(PASSWORD_PROMPT_PATTERNS) >= 3  # 2026-12-09 に形を広げた（数は決まっていない）
 
 
 def test_an_added_shape_with_trailing_spaces_matches_a_line_that_ends_there():

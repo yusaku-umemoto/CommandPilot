@@ -42,10 +42,18 @@ from commandpilot.terminal.completion.prompt_track import (
     is_prompt_line,
     judge_last_line,
     learn_new_prompt,
-    reception_copy,
 )
 from commandpilot.terminal.completion.types import PromptState
-from commandpilot.terminal.normalize import last_line, matching_copy, strip_trailing_interrupts
+from commandpilot.terminal.normalize import (
+    BEL,
+    BS,
+    ESC,
+    NUL,
+    _csi_end,
+    last_line,
+    matching_copy,
+    strip_trailing_interrupts,
+)
 
 # 判定の種類
 FINISHED: Final = "finished"  # 終わった
@@ -110,6 +118,159 @@ def prepare_command(
     )
 
 
+_OSC_END: Final = re.compile("\x07|\x1b\\\\")  # OSC の終わり（BEL か ESC \）
+_OVERWRITE: Final = re.compile("[\n\r\x08]")  # 上書きで意味を持つ文字（LF・CR・BS）
+
+
+class _ReceptionTail:
+    """受け取った全部の照合の写し（``reception_copy``）の、最後の行と改行の有無を、届いた分だけ読んで保つ。
+
+    文字が届くたびに全部を写し直すと、出力が長いとき時間が2乗になる（2026-12-09 のバグ調査）。結果は
+    ``reception_copy(受け取った全部)`` と1文字も違わない。持ち越すものは次の3つだけ：
+
+    - エスケープ列：終わっていないかもしれない列（CSI の途中・末尾の ESC）の文字。OSC の中は、中身が写しに
+      残らないので文字は持たず、「OSC の中か」と「最後の文字が ESC か（次の塊の ``\\`` で終わる）」だけを持つ。
+      写しを読むときは、終わっていない列は写しに入れない（``strip_escapes`` が末尾の終わっていない列を除くのと同じ）。
+    - 上書き：書きかけの最後の行と、その中のカーソルの位置。行は LF ごとに独立している（CR の直後の LF を見る
+      先読みは、どちらでも行の中身が同じになる）。
+    - 末尾の割り込みの行の取り除き：終わった行について、「その行までで取り除きを始めたら、何行残り、残った最後の
+      行は何か」を、最後の2行の分だけ持つ（取り除きは最後の行と、その1つ前の行しか見ないため）。
+    """
+
+    def __init__(self, interrupt: re.Pattern[str] | None) -> None:
+        self._interrupt = interrupt
+        self._pending = ""  # 終わっていないかもしれないエスケープ列（次の塊とつないで読み直す）
+        self._in_osc = False
+        self._osc_esc = False  # OSC の中で、最後に読んだ文字が ESC
+        self._row: list[str] = []  # 書きかけの最後の行
+        self._cursor = 0
+        self._lines = 0  # 終わった行の数（k）
+        self._kept: tuple[int, str] = (0, "")  # 終わった k 行で取り除きを始めたときの（残る行の数, 残った最後の行）
+        self._kept_before: tuple[int, str] = (0, "")  # 同じく k-1 行のとき（k が1以上のときだけ使う）
+        self._last_hit = False  # k 行目（終わった最後の行）が割り込みの行か
+
+    def feed(self, chunk: str) -> None:
+        self._overwrite(self._strip(chunk))
+
+    def tail(self) -> tuple[bool, str]:
+        """（写しに改行があるか, 写しの最後の行）。``reception_copy`` の結果に ``"\\n" in``・``last_line`` を当てたものと同じ。"""
+        last = "".join(self._row)
+        pattern = self._interrupt
+        if pattern is None:
+            kept = (self._lines + 1, last)
+        elif pattern.search(last):
+            kept = self._kept
+        elif self._lines >= 1 and last == "" and self._last_hit:
+            kept = self._kept_before
+        else:
+            kept = (self._lines + 1, last)
+        return kept[0] >= 2, kept[1].rstrip(" \t")
+
+    # ---- エスケープ列を除く（normalize.strip_escapes と同じ読み方を、届いた分だけ）
+
+    def _strip(self, chunk: str) -> str:
+        start = 0
+        if self._in_osc:
+            start = self._skip_osc(chunk, 0)
+            if self._in_osc:
+                return ""
+        data = self._pending + chunk[start:]
+        self._pending = ""
+        out: list[str] = []
+        index = 0
+        size = len(data)
+        while index < size:
+            found = data.find(ESC, index)
+            if found == -1:
+                out.append(data[index:])
+                break
+            out.append(data[index:found])
+            if found + 1 == size:  # 末尾の ESC：次の塊とつないで読む
+                self._pending = ESC
+                break
+            nxt = data[found + 1]
+            if nxt == "[":
+                end = _csi_end(data, found + 1)
+                if end is None:  # 形が崩れた：ESC だけを除き、続きはふつうの文字として読む
+                    index = found + 1
+                elif end == size:  # 終わっていないかもしれない：持ち越す（終わっていても、読み直せば同じ）
+                    self._pending = data[found:]
+                    break
+                else:
+                    index = end
+            elif nxt == "]":
+                self._in_osc = True
+                self._osc_esc = False
+                index = self._skip_osc(data, found + 2)
+                if self._in_osc:
+                    break
+            elif "\x40" <= nxt <= "\x5f":
+                index = found + 2
+            else:
+                index = found + 1
+        return "".join(out).replace(BEL, "").replace(NUL, "")
+
+    def _skip_osc(self, data: str, start: int) -> int:
+        """OSC の中を読み飛ばす。終わりが見つかればその次の位置を返して OSC を出る。無ければ ``len(data)``。"""
+        if self._osc_esc and data.startswith("\\", start):
+            self._in_osc = False
+            self._osc_esc = False
+            return start + 1
+        match = _OSC_END.search(data, start)
+        if match is not None:
+            self._in_osc = False
+            self._osc_esc = False
+            return match.end()
+        if start < len(data):
+            self._osc_esc = data[-1] == ESC
+        return len(data)
+
+    # ---- 上書き（normalize.apply_overwrite と同じ当て方を、届いた分だけ）
+
+    def _overwrite(self, text: str) -> None:
+        position = 0
+        for match in _OVERWRITE.finditer(text):
+            self._put(text[position : match.start()])
+            char = match.group()
+            if char == "\n":
+                self._end_line()
+            elif char == "\r":
+                self._cursor = 0
+            else:
+                assert char == BS
+                self._cursor = max(self._cursor - 1, 0)
+            position = match.end()
+        self._put(text[position:])
+
+    def _put(self, piece: str) -> None:
+        if not piece:
+            return
+        cursor = self._cursor
+        if cursor == len(self._row):
+            self._row.extend(piece)
+        else:
+            self._row[cursor : cursor + len(piece)] = piece
+        self._cursor = cursor + len(piece)
+
+    def _end_line(self) -> None:
+        """行が終わった。normalize.strip_trailing_interrupts の取り除きを、この行までで始めたときの結果を足す。"""
+        line = "".join(self._row)
+        self._row = []
+        self._cursor = 0
+        pattern = self._interrupt
+        hit = pattern is not None and pattern.search(line) is not None
+        if hit:
+            kept = self._kept
+        elif pattern is not None and self._lines >= 1 and line == "" and self._last_hit:
+            kept = self._kept_before
+        else:
+            kept = (self._lines + 1, line)
+        self._kept_before = self._kept
+        self._kept = kept
+        self._last_hit = hit
+        self._lines += 1
+
+
 class CommandWatch:
     def __init__(
         self,
@@ -153,7 +314,10 @@ class CommandWatch:
         enabled = auto_answer_default(actor) if auto_answer is None else auto_answer
         self._counter = PagerCounter(auto_answer=enabled, page_limit=page_limit)
         self._last_at = started_at
-        self._raw = ""
+        # 受け取った文字（合図を除いたもの）。塊の並びで持ち、要るときだけつなぐ（文字列を足し続けると長さの2乗になる）
+        self._raw_parts: list[str] = []
+        self._raw_size = 0
+        self._tail = _ReceptionTail(self._pattern)  # 照合の写しの最後の行（届いた分だけ読む）
         self._done = False
         self._counted_at = -1  # 最後にページを数えたときの受け取りの長さ
         self._answered_at = -1  # 最後に答えを返したときの受け取りの長さ
@@ -186,10 +350,10 @@ class CommandWatch:
         if self._done:
             return ReceiveResult(scan.text, None, scan.signals)
         if scan.found_at is not None:
-            self._raw += scan.text[: scan.found_at]
+            self._keep(scan.text[: scan.found_at])
             verdict = self._finish(FINISHED, decided_by=BY_MARKER, state=self._state, exit_code=scan.exit_code)
             return ReceiveResult(scan.text, verdict, scan.signals)
-        self._raw += scan.text
+        self._keep(scan.text)
         verdict = None
         if self._prepared.marker_id is None and not self._settle_only:
             verdict = self._prompt_returned()
@@ -197,7 +361,13 @@ class CommandWatch:
 
     def last_line(self) -> str:
         """受け取った文字（伏せ字の前）の、照合の写しの最後の行（REQ-42：長く止まったときに、人へ見せる画面の最後の行に使う）。"""
-        return last_line(reception_copy(self._raw, self._pattern))
+        return self._tail.tail()[1]
+
+    def _keep(self, text: str) -> None:
+        if text:
+            self._raw_parts.append(text)
+            self._raw_size += len(text)
+            self._tail.feed(text)
 
     def flush(self) -> str:
         """受け取りの流れが終わるとき、預かっていた文字（合図にならなかった文字）を返す。"""
@@ -205,10 +375,10 @@ class CommandWatch:
 
     def _prompt_returned(self) -> Verdict | None:
         """目印を付けないとき：送った後に改行が届き、最後の行が覚えたプロンプトに当たれば終わり（決め手はプロンプト）。"""
-        copy = reception_copy(self._raw, self._pattern)
-        if "\n" not in copy:
+        has_newline, line = self._tail.tail()
+        if not has_newline:
             return None
-        judged = judge_last_line(last_line(copy), self._state, self._planned)
+        judged = judge_last_line(line, self._state, self._planned)
         if judged.kind in (PROMPT, RENAMED):
             return self._finish(FINISHED, decided_by=BY_PROMPT, state=judged.state)
         return None
@@ -225,7 +395,7 @@ class CommandWatch:
         idle = now - self._last_at
         if idle < self._stall:
             return None
-        line = last_line(reception_copy(self._raw, self._pattern))
+        line = self._tail.tail()[1]
         waiting = classify_last_line(
             line,
             in_alt_screen=self._alt.inside,
@@ -240,7 +410,7 @@ class CommandWatch:
         long_stall = idle >= self._long
         answer: str | None = None
         if waiting.kind == PAGER and waiting.answer is not None:
-            at = len(self._raw)
+            at = self._raw_size
             if self._counted_at != at:  # 新しい止まり：ページを数えて、答えを決める
                 self._counted_at = at
                 answer = self._counter.stopped(waiting.answer)
@@ -316,7 +486,7 @@ class CommandWatch:
 
     def _output(self, before: PromptState, after: PromptState) -> str:
         """全ページをつないだ出力。割り込みの syslog の行は出力として残す。"""
-        copy = matching_copy(self._raw)
+        copy = matching_copy("".join(self._raw_parts))
         trimmed, interrupts = strip_trailing_interrupts(copy, self._pattern)
         tail = last_line(trimmed)
         prompt_lines = tuple(

@@ -345,6 +345,7 @@ def test_link_files_with_additions_keep_every_line_of_the_source(name):
             "                self._refuse(DONT if command in (WILL, WONT) else WONT, c)",
             "            self._sock.sendall(IAC + reply + option)",
             "        sock = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)",  # REQ-67：待ちを引数 connect_timeout で渡す
+            "            while not self._ended and select.select([self._sock], [], [], 0)[0]:",  # 2026-12-09：届いているかは _readable（poll が使えれば poll。fd が 1024 以上でも落ちない）で見る
         )
     if name == "ssh":  # REQ-17 までの足しで、次の行だけが変わった（vendor.toml の ssh.py の項）
         allowed = (

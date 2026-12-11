@@ -164,6 +164,7 @@ def parse_content(content: Mapping[str, Any]) -> Bundle:
     """中身を確かめて ``Bundle`` にする。形が違えば ``BundleError``（どこが違うかを出す）。ホスト鍵の記録は辞書のまま持つ。"""
     if not isinstance(content, Mapping):
         raise BundleError("中身は表（JSON のオブジェクト）にしてください")
+    _check_no_surrogates(content)
     for key in content:
         if key not in _TOP_KEYS:
             raise BundleError(f"中身の {key} は知らない欄です")
@@ -208,6 +209,30 @@ def parse_content(content: Mapping[str, Any]) -> Bundle:
         except model.FieldError as exc:
             raise BundleError(f"機器一覧: {exc}") from None
     return Bundle(contents, devices, credentials, passwords, host_keys, commands)
+
+
+def _has_surrogate(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _check_no_surrogates(content: object) -> None:
+    """中身のどこかの文字（表の名前を含む）に、対になっていないサロゲート（JSON の ``"\\ud800"`` など）があれば断る。
+    UTF-8 で書けないので、取り込みの途中（ファイル・保管庫へ書くところ）で落ちないよう、読むときに断る。再帰を使わずに見る。"""
+    stack: list[object] = [content]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if _has_surrogate(item):
+                raise BundleError("中身に、使えない文字（対になっていないサロゲート）があります。壊れているか、設定のファイルではありません")
+        elif isinstance(item, Mapping):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
 
 
 def _check_folder_depth(data: object) -> None:

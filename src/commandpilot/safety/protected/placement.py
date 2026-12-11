@@ -43,6 +43,7 @@ D_LOGIN_USERNAME: Final = "login_prompts.username"
 D_LOGIN_PASSWORD: Final = "login_prompts.password"
 
 KIND_PLACED: Final = "device_placed"
+KIND_IMPORTED: Final = "devices_imported"  # 機器一覧の取り込み（件数だけ。効く値の計算には使わない）
 KIND_CHANGED: Final = "protected_setting_changed"
 KIND_FOLDER_MOVED: Final = "folder_moved"  # REQ-30：フォルダを別のフォルダの中へ移した（記録するだけ。効く値の計算には使わない）
 
@@ -88,6 +89,9 @@ def build_records(pre: Effective, change: EditChange, new_devices: DeviceList,
     あれば、置き場所の記録（device_placed）と保護された設定の変更の記録（protected_setting_changed）に、同じ名前の欄で入れる。無ければ欄を作らない。"""
     saved = pre.saved
     records: list[AuditRecord] = []
+    if change.imported is not None:  # 機器一覧の取り込み：件数だけの記録を最初に1件（機器の名前は、下の device_placed が1台ずつ残す）
+        added, folders_added, changed, skipped = change.imported
+        records.append(AuditRecord(KIND_IMPORTED, {"added": added, "changed": changed, "folders_added": folders_added, "skipped": skipped}))
     old_of = {model.name_key(new): old for old, new in change.renamed}
     moved_names = {model.name_key(name) for name, _, _ in change.moved}
 

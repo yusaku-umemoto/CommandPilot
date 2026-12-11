@@ -28,6 +28,7 @@ from commandpilot.terminal.hostkeys import HostKeyInfo, host_key_target
 from commandpilot.terminal.known_hosts import KnownHost, KnownHostsError, load_known_hosts
 from commandpilot.terminal.reach import classify_reach
 from commandpilot.terminal.link.hostkey import CONNECT_TIMEOUT
+from commandpilot.terminal.link.ssh import INTERACTIVE_SEND_TIMEOUT
 from commandpilot.terminal.link import (
     Question,
     SshAuth,
@@ -146,7 +147,8 @@ def open_ssh_link(target: SshTarget, *, known_hosts: Path, password: str = "", p
                     link = SshLink.open(hop.host, hop.port, username=hop.username, accepted_key=accepted,
                                         legacy=hop.legacy, term=term, width=width, height=height,
                                         keepalive_seconds=hop.keepalive_seconds, sock=sock, auth=auth,
-                                        upstream=tuple(opened), connect_timeout=connect_timeout)
+                                        upstream=tuple(opened), connect_timeout=connect_timeout,
+                                        send_timeout=INTERACTIVE_SEND_TIMEOUT)
                     opened = []  # 閉じる役目は SshLink へ移った
                     return link
                 opened.append(SshHop.open(hop.host, hop.port, username=hop.username, accepted_key=accepted,

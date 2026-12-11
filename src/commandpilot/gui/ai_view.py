@@ -860,11 +860,12 @@ def _step_text(step: StepRecord) -> str:
 def report_view(report: Report) -> dict[str, Any]:
     """報告の画面用の中身。layout が、画面に描く並び（結論→表→未解明→次の対応→乗り込み→詳しい根拠。REQ-77）。ほかの欄は今までどおり残す。"""
     layout = build_layout(report, line=shown, text=shown_text)
+    # 色の調子は、値（結果の状態）を見てコードが決める。知らない状態は「未確認」と同じ黄にする（例外で終わりの知らせを止めない）
     for row in layout["rows"]:
-        row["tone"] = STATUS_TONES[row["status"]]  # 色の調子は、値（結果の状態）を見てコードが決める
-    layout["achievement"]["tone"] = STATUS_TONES.get(layout["achievement"]["status"], TONE_WARN)
+        row["tone"] = STATUS_TONES.get(row.get("status", ""), TONE_WARN)
+    layout["achievement"]["tone"] = STATUS_TONES.get(layout["achievement"].get("status", ""), TONE_WARN)
     for item in layout["criteria"]:
-        item["tone"] = STATUS_TONES[item["status"]]
+        item["tone"] = STATUS_TONES.get(item.get("status", ""), TONE_WARN)
     return {
         "layout": layout,
         "conclusion": shown(report.conclusion, MAX_REPORT_CHARS),
@@ -881,7 +882,7 @@ def report_view(report: Report) -> dict[str, Any]:
 def outcome_view(outcome: InvestigateOutcome) -> dict[str, Any]:
     """流れの結果（終了コード・終わり方・報告）。報告が無いとき（中止・断った・失敗）は ``report`` が None。"""
     return {
-        "exit_code": outcome.exit_code, "end_kind": outcome.end_kind, "end_text": END_TEXTS.get(outcome.end_kind, outcome.end_kind),
+        "exit_code": outcome.exit_code, "end_kind": outcome.end_kind, "end_text": END_TEXTS.get(outcome.end_kind, shown(outcome.end_kind)),
         "end_badge": end_badge(outcome.end_kind, outcome.report),
         "stop_text": shown(outcome.stop_text), "detail": shown(human_detail(outcome.detail or "")), "task_id": outcome.task_id or "",
         "report": report_view(outcome.report) if outcome.report is not None else None,

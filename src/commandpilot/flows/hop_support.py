@@ -7,7 +7,8 @@
 - ``rules_for``：機器の機種に合う、コマンドの分類の一覧（行き先の機種で読み直す）
 - ``login_for``：機器のログインの材料（ユーザー名・パスワードを読む関数・聞く形。秘密そのものは持たない）
 - ``username_for``：ssh に足すユーザー名（機器一覧の欄 → 認証情報の順）
-- ``secrets_for``：伏せる秘密（行き先の認証情報の秘密。既定は空）
+- ``secrets_for``：伏せる秘密（行き先の認証情報の秘密。既定は空）。認証情報はあるのに読めないときは ``HopSecretsUnavailable``
+  （伏せ字の一覧に行き先のパスワードが入らないまま乗り込まないため。呼ぶ側は乗り込みを止める）
 - ``can_type``：人が端末で打てるか（画面は真。CLI は偽：人に回さず失敗にする）
 - ``find_open``・``open_new``（REQ-67。ADR-0036）：道を選ぶための口。画面と CLI が作る（渡さなければ、経路 A は使わず経路 B だけ＝REQ-65 のまま）
   - ``find_open(device)``：X のタブがもう開いていて使い回せるなら、その ``OpenedDevice``。無ければ None
@@ -55,6 +56,10 @@ class OpenedDevice(Protocol):
     def close(self) -> None: ...
 
     def notice_stuck(self, text: str) -> None: ...  # AI 用のシェルを抜けられなかったとき：その接続（新しいタブ）の帯に出す文を渡す（元のタブへは何も知らせない）
+
+
+class HopSecretsUnavailable(Exception):
+    """行き先の認証情報の秘密を読めなかった（認証情報の一覧・保管庫の誤り）。伏せ字の一覧を作れないので、乗り込みを止める。文に秘密は入れない。"""
 
 
 @dataclass(frozen=True)
@@ -142,16 +147,21 @@ def build_hop_support(
 
     def secrets_for(device: Device) -> tuple[str, ...]:
         """行き先の認証情報の秘密（ログインのパスワード・鍵のパスフレーズ・特権のパスワードのうち、あるもの）。伏せ字の一覧に足す（REQ-66）。
-        保管庫が無い・認証情報が無い・一覧が読めない・読むときに誤りが出たときは、例外にせず空を返す。"""
+        保管庫が無い・認証情報が無いときは空。認証情報の一覧が読めない・秘密を読むときに誤りが出たときは ``HopSecretsUnavailable``
+        （空を返して乗り込みを続けると、行き先のパスワードが伏せ字の一覧に入らないまま、行き先の出力を LLM へ送ってしまうため）。"""
         if book is None:
             return ()
         try:
-            credential = identify_hop(device, lookup()).credential
+            credentials = book.list()
+        except Exception as exc:  # noqa: BLE001 - 一覧が読めない：どの認証情報か決められない
+            raise HopSecretsUnavailable("認証情報の一覧を読めません") from exc
+        try:
+            credential = identify_hop(device, CredentialLookup(credentials)).credential
             if credential is None:
                 return ()
             return tuple(book.known_secrets(credential.name))
-        except Exception:  # noqa: BLE001 - 伏せ字を足せないだけで、乗り込み自体は止めない
-            return ()
+        except Exception as exc:  # noqa: BLE001 - 秘密を読めない：伏せ字の一覧を作れない
+            raise HopSecretsUnavailable("認証情報の秘密を読めません") from exc
 
     return HopSupport(
         rules_for=rules_for, login_for=login_for, username_for=username_for, secrets_for=secrets_for, can_type=can_type,
@@ -159,4 +169,4 @@ def build_hop_support(
     )
 
 
-__all__ = ["REACH_FIRST_TIMEOUT_SECONDS", "HopSupport", "OpenFailure", "OpenRequest", "OpenedDevice", "build_hop_support"]
+__all__ = ["REACH_FIRST_TIMEOUT_SECONDS", "HopSecretsUnavailable", "HopSupport", "OpenFailure", "OpenRequest", "OpenedDevice", "build_hop_support"]

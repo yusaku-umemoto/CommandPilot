@@ -40,6 +40,7 @@ from commandpilot.terminal.sendport import (
     DROP_ENCODE,
     DROP_HELD,
     DROP_LOG_PAUSED,
+    DROP_PASTE_LINE,
     DROP_PRIORITY,
     DROP_TOKEN,
     DROPPED,
@@ -73,6 +74,7 @@ _DROP_REASONS: Final = {
     DROP_LOG_PAUSED: reasons.LOG_PAUSED,
     DROP_HELD: reasons.LOG_UNWRITABLE,
     DROP_PRIORITY: reasons.ABORTED,  # 中止・Ctrl+C でふだんの列の残りを捨てた
+    DROP_PASTE_LINE: reasons.UNSENT_TYPING,  # 貼り付けの送りかけの行が入力行に残っている（2026-12-09）
     "ai_turn_ended": reasons.NO_TURN,  # 人が手動に切り替えて AI の番が終わった
 }
 
@@ -132,6 +134,10 @@ class GateLink:
         self._closed = False
         self._manual_switched = False  # 直近の AI の番が、人の手動への切り替えで終わった（REQ-63：作業の終わりに exit を混ぜないため）
         self._human_sends = 0  # 人（打鍵・貼り付け・登録コマンド）が実際に機器へ送った回数（REQ-63：AI 用のシェルの見直しに使う）
+        # 2026-12-09（決定者）：乗り込みのパスワードは、直前に CommandPilot が送ったのが乗り込みのコマンドのときだけ送る。その見分けに使う
+        self._last_ai_line: str | None = None  # 直近の AI の送信が send_line の1行なら、その文。send_chars・中止の後は None
+        self._human_sends_at_ai_send = 0  # 直近の AI の送信の時点の、人が送った回数
+        self._cancels_at_ai_send = 0  # 直近の AI の送信の時点の、中止を受けた回数
         session.add_receiver(RECEIVER_AI, self._on_text)
         add_sent = getattr(session, "add_sent_handler", None)
         if callable(add_sent):
@@ -310,6 +316,28 @@ class GateLink:
         if source in (KEYS, PASTE, REGISTERED) and text:
             self._human_sends += 1
 
+    def last_sent_line_is(self, text: str) -> bool:
+        """直近に機器へ送った入力が、AI（CommandPilot）が ``send_line`` で送った ``text`` の1行か（2026-12-09：乗り込みのパスワードを送ってよい窓）。
+
+        その後に、人の打鍵・貼り付け・登録コマンド・中止（人の Ctrl+C を含む）・AI のほかの送信（``send_line``・``send_chars``・``interrupt``）が
+        あれば偽。ログインの口（``send_login_secret``）で送ったユーザー名・パスワードは、乗り込みのログインの続きなので数えない。"""
+        return (
+            self._last_ai_line is not None and self._last_ai_line == text and self._human_sends == self._human_sends_at_ai_send
+            and self._cancels_now() == self._cancels_at_ai_send
+        )
+
+    def _cancels_now(self) -> int:
+        try:
+            return int(getattr(self._session, "abort_count", 0) or 0)
+        except Exception:  # noqa: BLE001 - 数えられないときは「中止があった」側（窓を閉じる）
+            return -1
+
+    def _mark_ai_send(self, line: str | None) -> None:
+        """AI が機器へ送る直前に、何を送ったか（1行ならその文）と、その時点の人の送信・中止の回数を覚える。"""
+        self._last_ai_line = line
+        self._human_sends_at_ai_send = self._human_sends
+        self._cancels_at_ai_send = self._cancels_now()
+
     def _forget_since_send(self) -> None:
         """AI が機器へ送る直前に、送った後の文字を空に戻す（空にしてから渡すので、機器がすぐ答えても返事は消えない）。"""
         with self._lock:
@@ -327,15 +355,18 @@ class GateLink:
     def send_line(self, text: str) -> Any:
         """1行を送る（Enter を付ける）。結果は札で返す。"""
         self._forget_since_send()
+        self._mark_ai_send(text)
         return self._session.send_ai(self._token or "", text + "\n")
 
     def send_chars(self, text: str) -> Any:
         """Enter を付けずに文字を送る（ページャへの Space・q）。結果は札で返す。"""
         self._forget_since_send()
+        self._mark_ai_send(None)
         return self._session.send_ai(self._token or "", text)
 
     def interrupt(self) -> None:
         """中止する。人の中止ボタンと同じ（ふだんの列の残りを捨て、Ctrl+C を先に送る）。"""
+        self._last_ai_line = None
         self._session.send_ctrl_c()
 
     # ---- 乗り込み（REQ-65。口はこの2つだけ。文字列の引数は持たない：送るものの名前と、秘密を読む関数だけ） ----

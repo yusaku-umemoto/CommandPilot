@@ -9,6 +9,8 @@
 - 名前を直す：新しい名前で keyring に書く → credentials.toml → devices.json の参照 → 古い名前を keyring から消す。
   途中で失敗したら、書いた分をできる範囲で戻し、どこまで変わったかを知らせる。古い名前を消せなかったら、残ったことを知らせる
 - 消す：まず使っている機器の名前を返す（呼ぶ側が人に確かめる）。keyring を消してからファイルから外す。keyring を消せなければファイルは変えない
+- credentials.toml の読み→直し→書き（足す・直す・入れ直す・消す・設定の取り込み）は、``credentials_lock`` の中で行う（画面と CLI が同時に書いても、
+  片方の変更を消さないため）
 - 表示のためだけに鍵を読まない（REQ-69）：保存・置き換え・削除のとき、保管庫の層（settings/storage/indexed_secrets.py）が
   秘密でない控え（settings/secret_index.py）を書く。``secret_states`` は控えだけを見る。鍵を読むのは、使うとき・``check``（確かめる）だけ
 """
@@ -19,15 +21,18 @@ import json
 import os
 import re
 import tempfile
+import threading
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
+from commandpilot.settings import file_lock
 from commandpilot.settings.credentials.errors import CredentialError, KeyringUnavailable, SecretValueRejected
 from commandpilot.settings.credentials.naming import check_ref, credential_username, ref_key
-from commandpilot.settings.credentials.store import SecretStore
+from commandpilot.settings.credentials.store import EMPTY_PASSWORD_MARK, SecretStore
 from commandpilot.settings.devices.jumps import JumpError, jump_chain
 from commandpilot.settings.devices.model import Device, DeviceList
 from commandpilot.settings.devices.store import DevicesFileError, load_devices, save_devices
@@ -51,7 +56,12 @@ TYPE_ENABLE: Final = "enable"
 SECRET_TYPES: Final = (TYPE_LOGIN, TYPE_PASSPHRASE, TYPE_ENABLE)
 
 MAX_SECRET_CHARS: Final = 1024
-_CONTROL: Final = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]")  # 制御文字（改行・タブを含む）と行の区切りの文字
+# 制御文字（改行・タブを含む）と行の区切りの文字。対になっていないサロゲート（U+D800〜DFFF）も断る（UTF-8 で書けず、
+# 保存の途中で UnicodeEncodeError になるため。Python の文字は対になったサロゲートを持たないので、この範囲の文字はどれも対になっていない）
+_CONTROL: Final = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\ud800-\\udfff]")
+LOCK_NAME: Final = ".credentials.lock"  # credentials.toml の読み→直し→書きを、画面と CLI の間でも順番にするロックのファイル（隣に置く）
+_PROCESS_LOCK = threading.RLock()
+_LOCK_DEPTH = threading.local()  # このスレッドが credentials_lock を持っている深さ
 
 _TOP_KEYS: Final = {"schema_version", "credential"}
 _ITEM_KEYS: Final = {"name", "username", "auth", "key_file", "has_enable"}
@@ -98,7 +108,9 @@ def _has_control(text: str) -> bool:
 
 
 def check_secret(value: object, *, allow_empty: bool = False) -> str:
-    """秘密の値の確かめ：1〜1024文字、改行・タブ・制御文字は不可。`SecretValueRejected`（検査のコードだけ。値は入れない）。"""
+    """秘密の値の確かめ：1〜1024文字、改行・タブ・制御文字・対になっていないサロゲートは不可。パスワードなしの印（store.py の
+    ``EMPTY_PASSWORD_MARK``）と同じ文字も不可（保管庫から読むと空のパスワードに化けるため。コードは ``reserved``）。
+    `SecretValueRejected`（検査のコードだけ。値は入れない）。"""
     if not isinstance(value, str):
         raise SecretValueRejected(("not_text",))
     errors: list[str] = []
@@ -108,6 +120,8 @@ def check_secret(value: object, *, allow_empty: bool = False) -> str:
         errors.append("too_large")
     if _has_control(value):
         errors.append("forbidden_char")
+    if value == EMPTY_PASSWORD_MARK:
+        errors.append("reserved")
     if errors:
         raise SecretValueRejected(errors)
     return value
@@ -118,7 +132,7 @@ def check_username(value: object) -> str:
         raise CredentialsInputError("ユーザー名は空にできません")
     name = value.strip()
     if _has_control(name):
-        raise CredentialsInputError("ユーザー名に制御文字は使えません")
+        raise CredentialsInputError("ユーザー名に制御文字・使えない文字は使えません")
     return name
 
 
@@ -127,7 +141,7 @@ def check_key_file_path(value: object) -> str:
         raise CredentialsInputError("秘密鍵ファイルのパスは空にできません")
     path = value.strip()
     if _has_control(path):
-        raise CredentialsInputError("秘密鍵ファイルのパスに制御文字は使えません")
+        raise CredentialsInputError("秘密鍵ファイルのパスに制御文字・使えない文字は使えません")
     return path
 
 
@@ -253,25 +267,81 @@ def render_credentials(items: Iterable[Credential]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def save_credentials(path: Path, items: Iterable[Credential]) -> None:
-    """一覧を credentials.toml に書く。同じフォルダの一時ファイルに書いて fsync し、置き換える。"""
+def check_credentials(items: Iterable[Credential]) -> tuple[Credential, ...]:
+    """一覧を書く前の確かめ（何も書かない）：1件ずつの確かめ・名前の重なり・UTF-8 で書けるか。誤りは ``CredentialsInputError``。
+    設定の取り込みは、保管庫と一覧を変え始める前にこれを呼び、途中で値の誤りに当たらないようにする。"""
     checked = tuple(_check_credential(item) for item in items)
     keys = [ref_key(item.name) for item in checked]
     if len(set(keys)) != len(keys):
         raise CredentialsInputError("同じ名前の認証情報があります（大文字小文字は区別しません）")
+    try:
+        render_credentials(checked).encode("utf-8")
+    except UnicodeEncodeError:
+        raise CredentialsInputError("認証情報の一覧に、ファイルに書けない文字があります") from None
+    return checked
+
+
+def _write_target(path: Path) -> Path:
+    """書き戻す先。利用者が置いたシンボリックリンクなら、リンクを普通のファイルで置き換えずに、リンクの先（実体）へ書く。"""
+    return Path(os.path.realpath(path)) if path.is_symlink() else path
+
+
+@contextmanager
+def credentials_lock(path: Path) -> Iterator[None]:
+    """credentials.toml の読み→直し→書きを順番にする鍵（同じプロセスの鍵と、隣の ``.credentials.lock`` のファイルの鍵）。
+    画面と CLI が同時に足す・消すときに、片方の書き込みがもう片方を上書きしないため。モード②③（メモリの置き場所）と、
+    フォルダが無い・ロックのファイルを開けないときは、プロセスの鍵だけを取る。"""
+    with _PROCESS_LOCK:
+        if getattr(_LOCK_DEPTH, "depth", 0) > 0:  # 入れ子：このスレッドがもう持っている（ファイルの鍵を掛け直すと、同じプロセスの中で待ち続ける）
+            _LOCK_DEPTH.depth += 1
+            try:
+                yield
+            finally:
+                _LOCK_DEPTH.depth -= 1
+            return
+        handle = None
+        if not memory.is_placed(path) and path.parent.is_dir():
+            try:
+                handle = open(path.parent / LOCK_NAME, "ab")  # noqa: SIM115 - 下で閉じる
+            except OSError:
+                handle = None
+        try:
+            locked = False
+            if handle is not None:
+                try:
+                    file_lock.lock(handle)
+                    locked = True
+                except OSError:
+                    locked = False
+            _LOCK_DEPTH.depth = 1
+            try:
+                yield
+            finally:
+                _LOCK_DEPTH.depth = 0
+                if locked and handle is not None:
+                    file_lock.unlock(handle)
+        finally:
+            if handle is not None:
+                handle.close()
+
+
+def save_credentials(path: Path, items: Iterable[Credential]) -> None:
+    """一覧を credentials.toml に書く。同じフォルダの一時ファイルに書いて fsync し、置き換える。"""
+    checked = check_credentials(items)
     text = render_credentials(checked)
     tmp_name: str | None = None
     try:
         if memory.is_placed(path):
             memory.write(path, text.encode("utf-8"))
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        target = _write_target(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
+        os.replace(tmp_name, target)
     except OSError as exc:
         if tmp_name is not None:
             Path(tmp_name).unlink(missing_ok=True)
@@ -360,17 +430,27 @@ class CredentialBook:
         return states
 
     # ------------------------------------------------ 秘密を読む（使うときだけ。覚えない）
+    def _stored_name(self, name: str) -> str:
+        """保管庫を引くときの名前。機器の欄は大文字・小文字が一覧と違ってもよい（``Admin`` と ``admin`` は同じ資格情報）が、
+        保管庫の項目は一覧の綴りで作るので、一覧にあればその綴りに直す。一覧に無い・読めないときは、確かめた名前のまま。"""
+        ref = _check_name(name)
+        try:
+            item = self.get(ref)
+        except CredentialsFileError:
+            return ref
+        return item.name if item is not None else ref
+
     def read_secret(self, name: str, secret_type: str) -> str | None:
         """keyring から読む。無ければ None。keyring が使えなければ `KeyringUnavailable`。"""
         if secret_type not in SECRET_TYPES:
             raise ValueError(f"秘密の種類が違う: {secret_type!r}")
-        return self._store.get(credential_username(_check_name(name), secret_type))
+        return self._store.get(credential_username(self._stored_name(name), secret_type))
 
     def known_secrets(self, name: str) -> tuple[str, ...]:
         """伏せ字に渡す既知の秘密（パスワード・パスフレーズ・特権のパスワードのうち、あるもの）。読めなければ読めた分だけ。"""
         found: list[str] = []
         try:
-            ref = _check_name(name)
+            ref = self._stored_name(name)
         except CredentialsInputError:
             return ()
         for secret_type in SECRET_TYPES:
@@ -389,8 +469,8 @@ class CredentialBook:
             hops: tuple[Device, ...] = (*jump_chain(devices, device), device)
         except JumpError:
             hops = (device,)
-        for hop in hops:
-            if hop.credential is not None and hop.credential not in names:
+        for hop in hops:  # 大文字・小文字だけが違う参照は同じ資格情報（ref_key でそろえる。綴りは known_secrets が一覧に直す）
+            if hop.credential is not None and all(ref_key(hop.credential) != ref_key(name) for name in names):
                 names.append(hop.credential)
         secrets: list[str] = []
         for name in names:
@@ -401,15 +481,27 @@ class CredentialBook:
 
     # ------------------------------------------------ 足す
     def add(self, name: str, username: str, auth: str, secret: str | None, *, key_file: str | None = None,
-            enable: str | None = None) -> Credential:
+            enable: str | None = None, no_password: bool = False) -> Credential:
+        """資格情報を足す（``credentials_lock`` の中で ``_add``）。"""
+        with credentials_lock(self._file):
+            return self._add(name, username, auth, secret, key_file=key_file, enable=enable, no_password=no_password)
+
+    def _add(self, name: str, username: str, auth: str, secret: str | None, *, key_file: str | None = None,
+             enable: str | None = None, no_password: bool = False) -> Credential:
         """資格情報を足す。`secret` は password ならログインのパスワード（必須）、key_file ならパスフレーズ（無ければ None）。
-        `enable` は特権のパスワード（無ければ None）。keyring に先に書き、あとでファイルに書く。"""
+        `enable` は特権のパスワード（無ければ None）。keyring に先に書き、あとでファイルに書く。
+        `no_password` が真なら、パスワードなし（Enter だけでログインする機器。Si-R の admin など）として保存する（password のときだけ。
+        `secret` は空か None。打ち忘れの空と分けるため、空のパスワードはこの印があるときだけ受け付ける。決定者 2026-12-09）。"""
         item = _check_credential(Credential(name, username, auth, key_file, enable is not None))
         existing = self.list()
         if any(ref_key(c.name) == ref_key(item.name) for c in existing):
             raise CredentialsInputError("同じ名前の認証情報がもうあります（大文字小文字は区別しません）")
         writes: list[tuple[str, str]] = []
-        if auth == AUTH_PASSWORD:
+        if no_password:
+            if auth != AUTH_PASSWORD or secret:
+                raise CredentialsInputError("パスワードなしにできるのは、認証方式がパスワードで、パスワードの欄が空のときだけです")
+            writes.append((TYPE_LOGIN, EMPTY_PASSWORD_MARK))
+        elif auth == AUTH_PASSWORD:
             writes.append((TYPE_LOGIN, check_secret(secret)))
         elif secret is not None:
             writes.append((TYPE_PASSPHRASE, check_secret(secret)))
@@ -438,6 +530,12 @@ class CredentialBook:
     # ------------------------------------------------ 直す
     def update(self, name: str, *, new_name: str | None = None, username: str | None = None,
                key_file: str | None = None) -> RenameResult:
+        """名前・ユーザー名・鍵ファイルのパスを直す（``credentials_lock`` の中で ``_update``）。"""
+        with credentials_lock(self._file):
+            return self._update(name, new_name=new_name, username=username, key_file=key_file)
+
+    def _update(self, name: str, *, new_name: str | None = None, username: str | None = None,
+                key_file: str | None = None) -> RenameResult:
         """名前・ユーザー名・鍵ファイルのパスを直す。名前を変えるときの手順は、このファイルの説明のとおり。"""
         items = list(self.list())
         index = self._index(items, name)
@@ -538,9 +636,15 @@ class CredentialBook:
         return tuple(d.name for d in users)
 
     # ------------------------------------------------ 秘密を入れ直す
-    def set_secret(self, name: str, value: str | None, *, enable: bool = False) -> Credential:
+    def set_secret(self, name: str, value: str | None, *, enable: bool = False, no_password: bool = False) -> Credential:
+        """秘密を入れ直す（``credentials_lock`` の中で ``_set_secret``）。"""
+        with credentials_lock(self._file):
+            return self._set_secret(name, value, enable=enable, no_password=no_password)
+
+    def _set_secret(self, name: str, value: str | None, *, enable: bool = False, no_password: bool = False) -> Credential:
         """秘密を入れ直す。`enable` が偽なら、パスワードの資格情報はログインのパスワード、鍵ファイルの資格情報はパスフレーズ
-        （`value` が None なら、パスフレーズを持たない状態に戻す）。`enable` が真なら特権のパスワード（None で持たない状態に戻す）。"""
+        （`value` が None なら、パスフレーズを持たない状態に戻す）。`enable` が真なら特権のパスワード（None で持たない状態に戻す）。
+        `no_password` が真なら、パスワードの資格情報のログインのパスワードを「パスワードなし」にする（`value` は空か None）。"""
         items = list(self.list())
         index = self._index(items, name)
         current = items[index]
@@ -548,10 +652,13 @@ class CredentialBook:
             secret_type = TYPE_ENABLE
         else:
             secret_type = TYPE_LOGIN if current.auth == AUTH_PASSWORD else TYPE_PASSPHRASE
-        if value is None and secret_type == TYPE_LOGIN:
+        if no_password:
+            if secret_type != TYPE_LOGIN or value:
+                raise CredentialsInputError("パスワードなしにできるのは、認証方式がパスワードの認証情報のログインのパスワードで、欄が空のときだけです")
+        elif value is None and secret_type == TYPE_LOGIN:
             raise SecretValueRejected(("empty",))
         key = credential_username(current.name, secret_type)
-        new_value = check_secret(value) if value is not None else None
+        new_value = EMPTY_PASSWORD_MARK if no_password else (check_secret(value) if value is not None else None)
         flag = current.has_enable if secret_type != TYPE_ENABLE else new_value is not None
         updated = Credential(current.name, current.username, current.auth, current.key_file, flag)
         # 失敗したときに戻すための前の値は、credentials.toml が変わるとき（特権の有無が変わるとき）だけ読む（REQ-69。
@@ -572,7 +679,7 @@ class CredentialBook:
                         self._store.delete(key)
                         mark_missing(self._store, key)
                     else:
-                        self._store.set(key, previous)
+                        self._store.set(key, previous or EMPTY_PASSWORD_MARK)  # 前がパスワードなし（""）なら印に戻す
                 except CredentialError:
                     pass
                 raise
@@ -580,6 +687,11 @@ class CredentialBook:
 
     # ------------------------------------------------ 消す
     def remove(self, name: str) -> Credential:
+        """資格情報を消す（``credentials_lock`` の中で ``_remove``）。"""
+        with credentials_lock(self._file):
+            return self._remove(name)
+
+    def _remove(self, name: str) -> Credential:
         """keyring の項目を消してから、ファイルから外す。keyring を消せなければファイルは変えずに `KeyringUnavailable`。
         使っている機器の確かめは、呼ぶ側が `devices_using_report` で行う。"""
         items = list(self.list())

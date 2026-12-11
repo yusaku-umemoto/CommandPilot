@@ -76,6 +76,7 @@ settings/registered/model.py）。読むときは省ける（無ければ空。s
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -83,6 +84,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Final
 
+from commandpilot.settings import file_lock
 from commandpilot.settings.devices import model
 from commandpilot.settings.devices.model import (
     INHERIT,
@@ -148,12 +150,30 @@ def load_devices(path: Path) -> DeviceList:
         except OSError as exc:
             raise DevicesFileError(f"{path}: 読めません（{exc.strerror or type(exc).__name__}）") from None
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
     except UnicodeDecodeError:
         raise DevicesFileError(f"{path}: UTF-8 の文字ではありません") from None
+    except _DuplicateKeyError:
+        raise DevicesFileError(f"{path}: 同じ名前の欄が重なっています（どちらが正しいか決められないので読みません）") from None
+    except RecursionError:
+        raise DevicesFileError(f"{path}: 入れ子が深すぎて読めません") from None
     except ValueError:
         raise DevicesFileError(f"{path}: JSON として読めません") from None
     return _from_data(data, path)
+
+
+class _DuplicateKeyError(ValueError):
+    """JSON の表に同じキーが2回ある。"""
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """重なったキーは断る（後ろの値が黙って勝つと、保護された設定が見えない形で書き換わるため）。"""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKeyError(key)
+        result[key] = value
+    return result
 
 
 def devices_from_data(data: Any, label: str) -> DeviceList:
@@ -176,6 +196,13 @@ def _check_keys(item: dict[str, Any], expected: set[str], path: Path, where: str
 
 
 def _from_data(data: Any, path: Path) -> DeviceList:
+    try:
+        return _from_data_inner(data, path)
+    except RecursionError:  # 深さの上限（MAX_FOLDER_DEPTH）の前に、ほかの入れ子で落ちたとき
+        raise DevicesFileError(f"{path}: 入れ子が深すぎて読めません") from None
+
+
+def _from_data_inner(data: Any, path: Path) -> DeviceList:
     if not isinstance(data, dict):
         raise DevicesFileError(f"{path}: 一番外は表（JSON のオブジェクト）にしてください")
     for key in data:
@@ -189,16 +216,16 @@ def _from_data(data: Any, path: Path) -> DeviceList:
             raise _fail(path, key, "がありません")
         if not isinstance(data[key], list):
             raise _fail(path, key, "は並び（JSON の配列）にしてください")
-    roots = [_folder(item, path, f"folders[{i}]") for i, item in enumerate(data["folders"])]
+    roots = [_folder(item, path, f"folders[{i}]", 1) for i, item in enumerate(data["folders"])]
     result = DeviceList(roots=roots)
     try:
-        model.check_device_list(DeviceList(roots=roots))  # 兄弟のフォルダ名の重なり
+        model.check_device_list(DeviceList(roots=roots), loading=True)  # 兄弟のフォルダ名の重なり（読むときは今までと同じ見方）
     except FieldError as exc:
         raise _fail(path, "folders", f"{exc}") from None
     seen: set[str] = set()
     for i, item in enumerate(data["devices"]):
         device = _device(item, path, f"devices[{i}]", result)
-        key = model.name_key(device.name)
+        key = model.name_key(device.name, normalize=False)  # 読むときは NFC にそろえない（すでにある一覧を読めなくしない）
         if key in seen:
             raise _fail(path, f"devices[{i}].name", "が前の機器と同じです（大文字小文字は区別しません）")
         seen.add(key)
@@ -206,7 +233,9 @@ def _from_data(data: Any, path: Path) -> DeviceList:
     return result
 
 
-def _folder(item: Any, path: Path, where: str) -> Folder:
+def _folder(item: Any, path: Path, where: str, depth: int) -> Folder:
+    if depth > model.MAX_FOLDER_DEPTH:
+        raise _fail(path, where, f"フォルダの入れ子が深すぎます（{model.MAX_FOLDER_DEPTH} 段まで）")
     if not isinstance(item, dict):
         raise _fail(path, where, "は表（JSON のオブジェクト）にしてください")
     _check_keys(item, _FOLDER_KEYS, path, where, _FOLDER_OPTIONAL_KEYS)
@@ -247,7 +276,7 @@ def _folder(item: Any, path: Path, where: str) -> Folder:
         ai_shell_inherit_env=inherit_env,
         ai_shell_load_rc=load_rc,
         rag_cases=rag,
-        children=[_folder(child, path, f"{where}.folders[{i}]") for i, child in enumerate(children)],
+        children=[_folder(child, path, f"{where}.folders[{i}]", depth + 1) for i, child in enumerate(children)],
         login_prompts=(None if isinstance(prompts, str) and prompts == INHERIT
                        else _login_prompts(prompts, path, f"{where}.login_prompts", allow_inherit=True)),
     )
@@ -544,13 +573,24 @@ def update_folder_commands(path: Path, folder_path: tuple[str, ...],
     """あるフォルダの登録コマンドだけを書き換える（REQ-26）。devices.json を読み、そのフォルダの ``commands`` を ``change`` の返す並びに
     置き換えて書く。ほかの欄（保護された設定を含む）は読んだまま書き戻すだけで、値は変えない。登録コマンドは保護された設定ではない
     ので、画面の登録コマンドの編集がこの口を使う。書いた並びを返す。フォルダが無ければ ``FolderNotFoundError``。"""
-    devices = load_devices(path)
-    folder = devices.folder(folder_path)
-    if folder is None:
-        raise FolderNotFoundError(f"{path}: そのフォルダが機器一覧にありません")
-    folder.commands = change(folder.commands)
-    save_devices(path, devices)
-    return folder.commands
+    try:
+        with _write_lock(path):  # 読んでから書くまでの間、ほかのプロセスの保存を入れない
+            devices = load_devices(path)
+            folder = devices.folder(folder_path)
+            if folder is None:
+                raise FolderNotFoundError(f"{path}: そのフォルダが機器一覧にありません")
+            folder.commands = change(folder.commands)
+            save_devices(path, devices)
+            return folder.commands
+    except OSError as exc:
+        raise DevicesFileError(f"{path}: ロックを取れません（{exc.strerror or type(exc).__name__}）") from None
+
+
+def _write_lock(path: Path):  # noqa: ANN202
+    """メモリに置く場所（モード②③）はプロセスの中だけなのでファイルのロックは要らない。それ以外は隣のロックファイルで排他にする。"""
+    if memory.is_placed(path):
+        return contextlib.nullcontext()
+    return file_lock.locked(path)
 
 
 def render_devices(devices: DeviceList) -> str:
@@ -565,7 +605,10 @@ def save_devices(path: Path, devices: DeviceList) -> None:
         model.check_device_list(devices)
     except FieldError as exc:
         raise DevicesFileError(f"{path}: 書けません（{exc}）") from None
-    text = render_devices(devices)
+    try:
+        text = render_devices(devices)
+    except RecursionError:
+        raise DevicesFileError(f"{path}: 書けません（フォルダの入れ子が深すぎます）") from None
     tmp_name: str | None = None
     try:
         if memory.is_placed(path):

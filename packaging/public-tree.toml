@@ -28,11 +28,12 @@ exclude = [
     "third_party_src/*/docs/",   # 写したソフトの設計の文書（ADR・取り決め）。決定者 2026-11-23：設計の文書は公開しない
     "third_party_src/driftpilot-29bd154/tools/",   # REQ-89：写し元の署名の道具（秘密の鍵の既定の場所が書いてある）。公開の DriftPilot にも tools/ は無い。材料の中身は変えず、書き出しからだけ外す
     # 決定者 2026-12-03：まだ公開していないソフトの元のソースは入れない。表記（LICENSE・NOTICE）だけ残す
-    "third_party_src/convoypilot-2e09088/src/",
-    "third_party_src/convoypilot-2e09088/tests/",
-    "third_party_src/convoypilot-2e09088/README.md",
-    "third_party_src/unisonpilot-bc5574b/src/",
-    "third_party_src/unisonpilot-bc5574b/README.md",
+    # コミットの名前を決め打ちにしない（写しを新しい版に替えても、除く物が外れない）。* は名前の1か所の中の任意の文字
+    "third_party_src/convoypilot-*/src/",
+    "third_party_src/convoypilot-*/tests/",
+    "third_party_src/convoypilot-*/README.md",
+    "third_party_src/unisonpilot-*/src/",
+    "third_party_src/unisonpilot-*/README.md",
     "**/__pycache__/",
     "*.pyc",
     "**/*.egg-info/",
@@ -86,6 +87,73 @@ allowed_email_suffixes = [".test", ".invalid", ".example"]
 
 
 
+
+# 見本の値（架空）：私的な IPv6 のアドレスとホームのパスの見本。名前は見本の名前で、利用者の名前ではない（頭だけで指す）
+[[scan.exception]]
+file = "tests/safety/gate/test_hop_form.py"
+kind = "private_ipv6"
+match_prefix = "fe80"
+reason = "経由の形の試験の、リンクローカルの見本"
+
+[[scan.exception]]
+file = "tests/safety/gate/test_hop_form_options.py"
+kind = "private_ipv6"
+match_prefix = "fe80"
+reason = "経由の形の試験の、リンクローカルの見本"
+
+[[scan.exception]]
+file = "guide/ja/settings.md"
+kind = "user_path"
+match_prefix = "/Users/exa"
+reason = "ログの保存先の頼み方の見本（example という見本の名前）"
+
+[[scan.exception]]
+file = "tests/flows/attachments/test_attachments_flow.py"
+kind = "user_path"
+match_prefix = "/Users/some"
+reason = "添付の試験の見本のパス"
+
+[[scan.exception]]
+file = "tests/pilot_call/test_peer_find.py"
+kind = "user_path"
+match_prefix = "/Users/tes"
+reason = "他の Pilot の探し方の試験の見本のパス（tester という見本の名前）"
+
+[[scan.exception]]
+file = "tests/safety/classify/test_marks.py"
+kind = "user_path"
+match_prefix = "/Users/bo"
+reason = "分類の試験の見本のパス"
+
+[[scan.exception]]
+file = "tests/gui/dom_scenarios/ai_rag.js"
+kind = "user_path"
+match_prefix = "C:"
+reason = "画面の試験の Windows の見本のパス（x という見本の名前）"
+
+[[scan.exception]]
+file = "tests/gui/test_bridge_ai_rag.py"
+kind = "user_path"
+match_prefix = "C:"
+reason = "画面の口の試験の Windows の見本のパス（x という見本の名前）"
+
+[[scan.exception]]
+file = "tests/test_cli_locate.py"
+kind = "user_path"
+match_prefix = "C:"
+reason = "CLI の探し方の試験の Windows の見本のパス（t という見本の名前）"
+
+[[scan.exception]]
+file = "tests/test_config.py"
+kind = "user_path"
+match_prefix = "C:"
+reason = "設定の試験の Windows の見本のパス（me という見本の名前）"
+
+[[scan.exception]]
+file = "third_party_src/driftpilot-3eaf224/src/driftpilot/messages.py"
+kind = "user_path"
+match_prefix = "/Users/la"
+reason = "DriftPilot の写し（直さない）の、メッセージの見本のパス（lab という見本の名前）"
 
 # テストの偽の鍵（値は架空。本物の鍵ではない）
 [[scan.exception]]

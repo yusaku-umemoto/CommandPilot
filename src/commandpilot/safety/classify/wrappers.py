@@ -7,6 +7,9 @@
 - ``timeout <時間> <コマンド>`` は後ろで分類し、終わる形なので「終わらない」の印を付けない（時間が 0 のときは時間で終わらないので外さない）
 - ``env``・``nice``・``ionice``・``stdbuf``・``nohup``・``setsid`` と、行頭の「名前=値」は、後ろのコマンドで分類する（単独の env・nice・ionice は読み取り）。
   どの前置きを外したかは ``Unwrapped.wrappers`` に残す（分類器が「中身の見えない実行」の前置きかを見る。ADR-0030 決定1。REQ-38）
+- 環境を汚す変数（``PATH``・``LD_*`` など）を変える前置きは「わからない」。ページャの変数（``PAGER``・``SYSTEMD_PAGER``・``SYSTEMD_LESS``・
+  ``MANPAGER``・``GIT_PAGER``）は、値が空か ``cat`` のときだけ許す（値で動くコマンドが決まるため。UnisonPilot の REQ-242 の直し。2026-12-09）。
+  ``LESSOPEN``・``GIT_SSH_COMMAND``・``PYTHONPATH`` など名前だけで危険とするものも足した（UnisonPilot の REQ-242 の直し。2026-12-09）。export などの判定も同じ組を使う
 """
 
 from __future__ import annotations
@@ -22,7 +25,14 @@ WRAPPER_NAMES = frozenset({"sudo", "timeout", "env", "nice", "ionice", "stdbuf",
 OPAQUE_PREFIX_NAMES = WRAPPER_NAMES  # 「中身の見えない実行」の前置きとして書ける名前（外せる前置きだけ。ADR-0030 決定1）
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 _DURATION = re.compile(r"^(\d+(?:\.\d*)?|\.\d+)[smhd]?$")
-_DANGEROUS_VARS = frozenset({"PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "IFS", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "GCONV_PATH"})
+_DANGEROUS_VARS = frozenset({
+    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "IFS", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "GCONV_PATH",
+    "LESSOPEN", "LESSCLOSE", "GIT_EXTERNAL_DIFF", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "OPENSSL_CONF", "PYTHONPATH", "PERL5OPT",
+    "RUBYOPT", "NODE_OPTIONS",
+    "KUBECONFIG", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT", "CONTAINER_HOST", "CONTAINER_CONNECTION", "RIPGREP_CONFIG_PATH",
+})  # 名前だけで危険（UnisonPilot の REQ-242 の直し。2026-12-09 で後ろの 11 個を足した。
+# 2026-12-09 のバグ調査の直しで、別の設定・別の接続先を読ませる KUBECONFIG（中の exec でコマンドを動かせる）・DOCKER_HOST などを足した）
+_PAGER_VARS = frozenset({"PAGER", "SYSTEMD_PAGER", "SYSTEMD_LESS", "MANPAGER", "GIT_PAGER"})  # 値が空か cat のときだけ許す（UnisonPilot の REQ-242 の直し。2026-12-09）
 _DANGEROUS_PREFIXES = ("LD_", "DYLD_")
 
 
@@ -44,13 +54,19 @@ class Unwrapped:
     wrappers: tuple[str, ...] = ()  # 外した前置きの名前（外した順。名前=値は入れない）
 
 
-def _dangerous_var(name: str) -> bool:
+def _dangerous_var(name: str, value: str | None) -> bool:
+    if name in _PAGER_VARS:
+        return value not in ("", "cat")  # 値が無い（None）・+=・ほかの値は、何が動くか決められない
     return name in _DANGEROUS_VARS or name.startswith(_DANGEROUS_PREFIXES)
 
 
-def is_dangerous_variable(name: str) -> bool:
-    """環境を汚す変数の名前か（名前=値を前に付ける形・export など、同じ組を使う。REQ-63）。"""
-    return _dangerous_var(name)
+def is_dangerous_variable(name: str, value: str | None) -> bool:
+    """環境を汚す変数か（名前=値を前に付ける形・export など、同じ組を使う。REQ-63・UnisonPilot の REQ-242 の直し。2026-12-09）。
+
+    ``value`` は引用符を外した値。値の書かれていない形（``export PAGER``）と ``+=`` は None。
+    ページャの変数は、値が空か ``cat`` のときだけ許す。
+    """
+    return _dangerous_var(name, value)
 
 
 def _strip_assignments(words: list[Word], steps: list[str]) -> tuple[list[Word], str | None]:
@@ -60,7 +76,7 @@ def _strip_assignments(words: list[Word], steps: list[str]) -> tuple[list[Word],
         match = _ASSIGNMENT.match(words[index].text)
         if not match:
             break
-        if _dangerous_var(match.group(1)):
+        if _dangerous_var(match.group(1), words[index].text[match.end() :]):
             return words, match.group(1)
         index += 1
     if index:
@@ -191,7 +207,7 @@ def _env(rest: list[Word]) -> _Outcome | _Stop:
             return _Stop(f"env のオプション {text} は、何が起きるか決められません（-i・-u・--・名前=値だけ許します）")
         match = _ASSIGNMENT.match(text)
         if match:
-            if _dangerous_var(match.group(1)):
+            if _dangerous_var(match.group(1), text[match.end() :]):
                 return _Stop(f"環境変数 {match.group(1)} を変える形です（コマンドの探し方や動きが変わるため）")
             index += 1
             continue

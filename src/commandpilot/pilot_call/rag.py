@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -50,6 +52,8 @@ MAX_HITS: Final = 8
 MAX_TERMS: Final = 5
 MAX_TERMS_CHARS: Final = 500
 MAX_SOURCE_FIELD: Final = 240
+MAX_SECRET_CELLS: Final = 2000  # 1つの箇所の secret_cells の数。超える結果は壊れたものとして断る（切り捨てると伏せ漏れになる）
+MAX_SECRET_CELL_CHARS: Final = 240  # secret_cells の1つの長さ
 
 # 誤りの符号
 CODE_NOT_FOUND: Final = "not_found"  # PartsPilot の CLI が見つからない
@@ -73,6 +77,7 @@ ERROR_CODES: Final = (
 _CHILD_CODES: Final = frozenset({
     CODE_INDEX_NOT_FOUND, CODE_INPUT_NOT_FOUND, CODE_CONFIG_INVALID, CODE_INTERNAL, CODE_CASE_NOT_ALLOWED, CODE_CASE_ID_DUPLICATE,
 })
+_UNKNOWN_OPERATION_CODES: Final = frozenset({CODE_BAD_OUTPUT, CODE_INTERNAL})  # 知らない操作・引数で断られたときに出うる符号（usage の誤りは JSON にならず bad_output）
 FEATURE_CASE_ID: Final = "case_id"  # capabilities の features：案件の識別子（params.case_id）
 FEATURE_ALLOWED_CASES: Final = "allowed_cases"  # 同：見てよい案件の制限（params.allowed_cases）
 MAX_ALLOWED_CASES: Final = 100  # params.allowed_cases の上限（PartsPilot-rag の決まり）
@@ -159,11 +164,17 @@ def clean_text(value: str, limit: int = MAX_SOURCE_FIELD) -> str:
     return kept.strip()[:limit]
 
 
+EXOTIC_BREAK = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
 def parse_terms(text: object) -> list[str]:
     """検索語の入力（複数行）を、1〜5 個の語にする（合計 500 文字まで）。使えなければ ``RagError(bad_input)``。"""
     if not isinstance(text, str) or len(text) > MAX_TERMS_CHARS:
         raise RagError(CODE_BAD_INPUT)
-    terms = [term.strip() for term in unicodedata.normalize("NFC", text).splitlines() if term.strip()]
+    normalized = unicodedata.normalize("NFC", text)
+    if EXOTIC_BREAK.search(normalized):  # \v・\f・\x1c-\x1e・\x85・U+2028/2029 は行の区切りに数えない（断る。画面と CLI で語の数がずれないように）
+        raise RagError(CODE_BAD_INPUT)
+    terms = [term.strip() for term in normalized.splitlines() if term.strip()]
     if not 1 <= len(terms) <= MAX_TERMS:
         raise RagError(CODE_BAD_INPUT)
     return terms
@@ -249,7 +260,7 @@ def parse_hits(data: dict[str, Any], case: str, case_id: str | None = None) -> t
         if not isinstance(source, dict) or not isinstance(display, str) or not _strings(source.get("file")):
             raise RagError(CODE_BAD_OUTPUT)  # 出典の分からない行
         cells = source.get("secret_cells", [])
-        if not isinstance(cells, list) or any(not isinstance(cell, str) for cell in cells):
+        if not isinstance(cells, list) or len(cells) > MAX_SECRET_CELLS or any(not isinstance(cell, str) or len(cell) > MAX_SECRET_CELL_CHARS for cell in cells):
             raise RagError(CODE_BAD_OUTPUT)
         if not display.strip():
             continue
@@ -288,6 +299,15 @@ def _read_stdout(stream: Any, lines: list[bytes], state: dict[str, Any], done: t
         done.set()
 
 
+def _signature(cli: Path) -> tuple[int, int] | None:
+    """CLI の実行ファイルの（更新時刻の ns, 大きさ）。読めなければ None（None 同士は同じ扱い）。"""
+    try:
+        info = cli.stat()
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
 class RagService:
     """案件資料の検索の呼び出し口。窓に1つ。見つけた CLI は覚え、設定の場所が変わったら探し直す。
 
@@ -314,6 +334,7 @@ class RagService:
         self._stop_wait = stop_wait
         self._lock = threading.Lock()
         self._found: tuple[str, peer.PeerCli] | None = None
+        self._found_sig: tuple[int, int] | None = None  # 見つけた CLI の（更新時刻, 大きさ）。変わったら capabilities を取り直す
         self._running: set[threading.Event] = set()  # 今動いている呼び出しの、取り消しの合図
 
     # ---------------------------------------------------------------- CLI
@@ -322,7 +343,7 @@ class RagService:
         """使う CLI。見つからない・3つの操作が全部は無いときは ``RagError``。同じ設定の場所なら、前に見つけたものを使う。"""
         where = self._configured()
         with self._lock:
-            if self._found is not None and self._found[0] == where:
+            if self._found is not None and self._found[0] == where and _signature(self._found[1].cli) == self._found_sig:
                 return self._found[1]
         found = self._find(where)
         if isinstance(found, peer.PeerNotFound):
@@ -331,6 +352,7 @@ class RagService:
             raise RagError(CODE_NO_RAG)
         with self._lock:
             self._found = (where, found)
+            self._found_sig = _signature(found.cli)
         return found
 
     def check_cli(self, where: str) -> peer.PeerCli:
@@ -344,9 +366,10 @@ class RagService:
         return found
 
     def forget(self) -> None:
-        """覚えた CLI を捨てる（設定を変えたとき）。"""
+        """覚えた CLI を捨てる（設定を変えたとき・呼び出しが「知らない操作・引数」で失敗したとき）。"""
         with self._lock:
             self._found = None
+            self._found_sig = None
 
     def cancel(self) -> None:
         """今動いている呼び出しを全部止める（標準入力を閉じる合図→5秒待つ→子のまとめを終わらせる）。これから始まる呼び出しには及ばない。"""
@@ -400,6 +423,21 @@ class RagService:
 
     def _call(self, operation: str, params: dict[str, Any], timeout: float, given: threading.Event | None = None) -> tuple[str, dict[str, Any]]:
         cli = self.peer_cli()
+        try:
+            return self._call_with(cli, operation, params, timeout, given)
+        except RagError as exc:
+            if exc.code not in _UNKNOWN_OPERATION_CODES:
+                raise
+            # 相手が入れ替わって「知らない操作・引数」になったかもしれない：覚えた CLI を捨てて探し直し、capabilities が変わっていたときだけ1回やり直す
+            self.forget()
+            again = self.peer_cli()
+            if again == cli or (given is not None and given.is_set()):
+                raise
+            return self._call_with(again, operation, params, timeout, given)
+
+    def _call_with(
+        self, cli: peer.PeerCli, operation: str, params: dict[str, Any], timeout: float, given: threading.Event | None
+    ) -> tuple[str, dict[str, Any]]:
         cancel = given if given is not None else threading.Event()
         with self._lock:
             self._running.add(cancel)
@@ -497,6 +535,8 @@ class RagService:
         if not records:
             raise RagError(CODE_BAD_OUTPUT)
         last = records[-1]
+        if any("correlation_id" in row and row["correlation_id"] != correlation for row in records):  # 相関 ID を持つ行（accepted 以外も）は、全部合うこと
+            raise RagError(CODE_BAD_OUTPUT)
         kind = last.get("type")
         if kind not in ("result", "error"):
             raise RagError(CODE_BAD_OUTPUT)
@@ -520,9 +560,14 @@ class RagService:
 def _read_result(path: Path) -> dict[str, Any]:
     """出力のフォルダの result.json を読む（シンボリックリンクは断る・大きさを確かめる・壊れた JSON・深すぎる JSON を断る）。"""
     try:
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink():
             raise RagError(CODE_BAD_OUTPUT)
-        with path.open("rb") as file:
+        # 確かめと開くの間にシンボリックリンクに差し替えられても追わない（O_NOFOLLOW。Windows には無いので、上の確かめだけ）。名前付きパイプ等で止まらないよう O_NONBLOCK
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise RagError(CODE_BAD_OUTPUT)
             raw = file.read(MAX_RESULT_BYTES + 1)
     except OSError:
         raise RagError(CODE_BAD_OUTPUT) from None

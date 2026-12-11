@@ -330,6 +330,7 @@ MSG_BAD_WAIT: Final = "待つ秒数は、0 より大きい数にしてくださ�
 MSG_FOLDER_ONLY_SETTINGS: Final = "フォルダを選べるのは、フォルダの設定を開くときだけです"
 MSG_NOT_NUMBER: Final = "数の欄に数でない文字があります"  # REQ-104：LLM が返した文字から値を読めない（入力の値は入れない）
 MSG_DUPLICATE_FIELD: Final = "同じ値の欄が2つあります"
+MSG_BAD_LOG_NAME: Final = "ログの名前は、ファイル名だけにしてください（/・\\・.. を含めず、空白だけにしない）"
 
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
@@ -400,6 +401,8 @@ class AppAction(BaseModel):
                 raise ValueError(MSG_BAD_TEXT)
         if self.query is not None and not self.query.strip():
             raise ValueError(MSG_BAD_TEXT)
+        if self.name is not None and not _log_name_ok(self.name):
+            raise ValueError(MSG_BAD_LOG_NAME)
         for field in (FIELD_FOLDER, FIELD_TO_FOLDER):
             number = getattr(self, field)
             if number is not None and number < 1:
@@ -443,6 +446,11 @@ class AppAction(BaseModel):
             neither = number is None and text is None
             if both or (needed and neither):
                 raise ValueError(MSG_FOLDER_CHOICE)
+
+
+def _log_name_ok(name: str) -> bool:
+    """ログの新しい名前（ファイル名。拡張子なし）として受けるか：空白だけでなく、道の区切り（/ と \\）と「..」を含まない（別の場所へ書かせない）。"""
+    return bool(name.strip()) and "/" not in name and "\\" not in name and ".." not in name
 
 
 _BODY_FORBIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})

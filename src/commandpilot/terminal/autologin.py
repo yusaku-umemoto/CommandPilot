@@ -12,7 +12,12 @@
   合図がまだ残っていても、2回目と間違えないため）。同じ形が2回目に出たら、送らずに「パスワードが違うおそれ」を知らせて終わる。
   パスワードを送った後も ``repeat_seconds``（15秒）は見張り、合図がもう一度出たら同じ文で知らせる
 - 始めてから ``wait_seconds``（15秒）のうちに合図が1つも見えなければ、何も送らずに「ログインの合図が見つかりませんでした。手で入力してください」
-  を知らせて終わる。合図を見つけていないうちに人が Enter を押したら、数え直す（シリアルでは Enter まで何も出ない機器が多い）
+  を知らせて終わる。合図を見つけていないうちに人が Enter を押したら、数え直す（シリアルでは Enter まで何も出ない機器が多い）。
+  数え直すのは ``MAX_ENTER_RESTARTS``（3回）まで、始めてから ``MAX_TOTAL_SECONDS``（60秒）まで（2026-12-09 バグ調査：上限が無いと、
+  ログイン済みのシリアルで Enter を打ち続ける間、自動ログインがいつまでも生きていて、後で打った ssh のパスワードの問いに送っていた）
+- 「今がログインの場面」の条件（2026-12-09 バグ調査）：人が Enter 以外の文字（コマンド）を打った・貼り付けた・登録コマンドや AI が送ったら、
+  人が引き取ったとして静かに終える（``human_typed``）。``user@host's password:``（ssh などの別の接続のパスワード）と
+  ``[sudo] password for``（sudo）の形には送らず、静かに終える（その形が出るのは、もうログインした後）
 - ユーザー名が無い・パスワードが保存されていないときは、その合図で送らずに理由を知らせて終わる
 - 時計は外から渡す（テストでは偽物）
 
@@ -29,6 +34,14 @@ from typing import Final
 
 LOGIN_WAIT_SECONDS: Final = 15.0  # 形を待つ時間（ADR-0027 の未決事項。Claude の判断）
 REPEAT_WATCH_SECONDS: Final = 15.0  # パスワードを送った後に、合図の繰り返しを見張る時間
+MAX_ENTER_RESTARTS: Final = 3  # 人の Enter で待つ時間を数え直す回数の上限（2026-12-09 バグ調査。Claude の判断）
+MAX_TOTAL_SECONDS: Final = 60.0  # 始めてから、数え直しで待つ時間を延ばせる合計の上限
+
+# 自動ログインでは送らない形（ログインした後に出る、別の接続・sudo のパスワードの問い）。大文字・小文字は区別しない
+FOREIGN_PASSWORD_PATTERNS: Final = (
+    re.compile(r"\S+@\S+'s\s+password\s*[:：]\s*$", re.IGNORECASE),  # OpenSSH の user@host's password:
+    re.compile(r"\[sudo\]", re.IGNORECASE),
+)
 
 # 最初から持つ形（正規表現。大文字・小文字を区別せず、行の終わりで当てる）
 BUILTIN_USERNAME_PATTERNS: Final = (
@@ -55,6 +68,7 @@ NOTICE_SECRET_UNAVAILABLE: Final = "secret_unavailable"
 NOTICE_SCREEN_BROKEN: Final = "screen_broken"
 NOTICE_SEND_TIMEOUT: Final = "send_timeout"  # 送信が間に合わず、まだ書き始めていなかったので取り下げた（何も送っていない）
 NOTICE_SEND_UNKNOWN: Final = "send_unknown"  # 送れたかどうか分からない
+NOTICE_CUE_GONE: Final = "cue_gone"  # 送る直前に確かめたら、合図が消えていた・人が打っていた（何も送っていない。2026-12-09）
 
 MESSAGE_NO_CUE: Final = "ログインプロンプトが見つかりませんでした。手動で入力してください"
 MESSAGE_NO_PASSWORD_CUE: Final = "パスワードプロンプトが見つかりませんでした。手動で入力してください"
@@ -65,6 +79,7 @@ MESSAGE_BLOCKED: Final = "AI の操作権がある間か送信を停止してい
 MESSAGE_SEND_TIMEOUT: Final = "ログインの送信が間に合わなかったので、送信せずに中止しました（何も送信していません）。手動で入力してください"
 MESSAGE_SEND_UNKNOWN: Final = (
     "ログインの送信が、機器へ届いたかどうか分かりません。自動では再送信しません。画面で、ログインが進んだかを確認してください")
+MESSAGE_CUE_GONE: Final = "送信する直前に画面が変わったので、送信せずに中止しました（何も送信していません）。手動で入力してください"
 MESSAGE_SCREEN_BROKEN: Final = "画面バッファを読み取れなくなったので、自動ログインを中止しました。手動で入力してください"
 
 
@@ -129,7 +144,9 @@ class AutoLogin:
         self._clock = clock
         self._wait = wait_seconds
         self._repeat = repeat_seconds
-        self._deadline = clock() + wait_seconds
+        self._started_at = clock()
+        self._deadline = self._started_at + wait_seconds
+        self._restarts = 0
         self._sent_username = False
         self._sent_password = False
         self._armed_after = -1  # この数より多く改行が届いてから、合図を数える
@@ -163,7 +180,16 @@ class AutoLogin:
         if self._sent_password:
             self._finished = True
         elif not self._sent_username:
-            self._deadline = self._clock() + self._wait
+            now = self._clock()
+            if self._restarts >= MAX_ENTER_RESTARTS or now - self._started_at >= MAX_TOTAL_SECONDS:
+                return  # 数え直しの上限：もう延ばさない（今の期限で「見つかりませんでした」を知らせて終わる）
+            self._restarts += 1
+            self._deadline = min(now + self._wait, self._started_at + MAX_TOTAL_SECONDS)
+
+    def human_typed(self) -> None:
+        """人が Enter 以外の文字を打った（または貼り付け・登録コマンド・AI が送った）。人が引き取ったので、静かに終える
+        （自分でユーザー名を打った・ログイン後のコマンドを打った。そのあとに出るパスワードの問いへ保存したパスワードを送らない）。"""
+        self._finished = True
 
     def observe(self, line: str, newlines: int) -> LoginAction | None:
         """画面の最後の行（カーソルの行のカーソルより左の文字）と、これまでに機器から届いた改行の数を受けて、次にすることを返す。
@@ -175,6 +201,9 @@ class AutoLogin:
         cue = classify_line(line, self._username_cues, self._password_cues)
         if cue is None:
             return self._check_time()
+        if cue == SEND_PASSWORD and any(pattern.search(line) for pattern in FOREIGN_PASSWORD_PATTERNS):
+            self._finished = True  # ssh・sudo のパスワードの問い：もうログインした後なので、送らずに静かに終える
+            return None
         if self._sent_password or (cue == SEND_USERNAME and self._sent_username):
             self._finished = True
             return _notify(NOTICE_REPEATED, MESSAGE_REPEATED)

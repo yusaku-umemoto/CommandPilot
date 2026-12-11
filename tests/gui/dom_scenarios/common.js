@@ -29,6 +29,7 @@ function installApi(h, overrides = {}) {
     disconnect: async () => ({ ok: true }),
     resize: async () => ({ ok: true }),
     display_done: async () => ({ ok: true }),
+    ai_drawn: async () => ({ ok: true }),   // 2026-12-09：承認などの窓を描き終えた合図（受けたと返す）
     send_input: async () => ({ ok: true }),
     cancel_host_key: async () => ({ ok: true }),
     locations_view: async () => ({ ok: true, settings_dir: '/s', data_dir: '/s/data', logs_dir: '/s/data/logs', mode_line: '', profile_note: '' }),

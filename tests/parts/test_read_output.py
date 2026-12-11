@@ -310,7 +310,8 @@ def test_case03_keeps_the_path_intact_next_to_the_masked_marks_in_what_the_llm_r
     assert "password=abc12345" in case["input"]["output"]
     received = sent_output_block(dry_run_prompt(root, "case03_journalctl_restart_loop"))
     assert "abc12345" not in received  # 秘密の値は送らない
-    assert "[top] Nov <num> 09:12:01 web01 app-worker[2310]: connecting to the … password …" in received  # 伏せ字の印がある
+    # 伏せ字の印がある（2026-12-09：形の印は、値になりうる語を `…` にする。数と秘密語は残る）
+    assert "[top] … <num> … password …" in received
     assert "config service answered, continuing" in received  # 次の行はログの新しい記録なので巻き込まない（DriftPilot 7921456・REQ-375）
     assert "failed to read /etc/os-release: permission denied" in received  # パスは壊れていない
     assert received.count("/etc/os-release") == 5
@@ -377,7 +378,8 @@ def test_the_scenario_would_leak_if_the_output_were_cut_before_masking():
     assert cut is not None
     cut_text, _omitted = cut
     assert "BEGIN RSA PRIVATE KEY" not in cut_text and KEY_BODY in cut_text  # 開始行は省かれ、本文が末尾に残る
-    assert KEY_BODY in mask_text(cut_text, ()).text  # 先に切ると、本文が伏せられない
+    # 先に切ると、開始行の判定（PEM のブロック）は当たらない。2026-12-09 からは、長い base64 だけの行を伏せる足しの規則が本文を伏せる
+    assert KEY_BODY not in mask_text(cut_text, ()).text
     assert KEY_BODY not in mask_text(output, ()).text  # 全文なら伏せられる
 
 

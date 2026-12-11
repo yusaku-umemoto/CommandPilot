@@ -61,7 +61,7 @@ NO_FALSE_STOP = [
     # sudo・前に付くもの
     "sudo cat /var/log/messages",
     "sudo -n ss -tlnp",
-    "env",
+    "nproc",  # 単独の env は、環境変数を全部出すので秘密ファイルの印が付く（2026-12-09 のバグ調査の直し）
     "LANG=C ls",
     "timeout 10 ping 192.0.2.1",
     # そのほか

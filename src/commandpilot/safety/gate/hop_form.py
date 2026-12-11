@@ -51,7 +51,7 @@ OS_CISCO: Final = "cisco-ios"
 OPTION_VRF: Final = "vrf"
 OPTION_SOURCE: Final = "source"
 
-_ALLOWED_LINE: Final = re.compile(r"[A-Za-z0-9._:@/\- \t]+")
+_ALLOWED_LINE: Final = re.compile(r"[A-Za-z0-9._:@/\- ]+")  # タブは入れない（機器の補完で、送った文と違う行き先になるおそれ）
 _HOST: Final = re.compile(r"[A-Za-z0-9._:\-]+")
 _USER: Final = re.compile(r"[A-Za-z0-9._\-]+")
 _PORT: Final = re.compile(r"[0-9]{1,5}")

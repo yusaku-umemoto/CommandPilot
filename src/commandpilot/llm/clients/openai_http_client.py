@@ -37,6 +37,7 @@ from commandpilot.llm.clients.reply import (
     responses_input,
     responses_reply,
 )
+from commandpilot.llm.clients.reply import LimitedOpener, ensure_utf8  # CommandPilot の直し(vendor.toml。2026-12-09)
 from commandpilot.llm.clients.wire import (
     CHAT_COMPLETIONS,
     DEFAULT_WIRE,
@@ -97,6 +98,7 @@ class OpenAIApiKeyClient:
         self._timeout = timeout
         self._max_retries = max_retries
         self._opener = build_opener()
+        self._opener = LimitedOpener(self._opener)  # CommandPilot の直し(vendor.toml):応答の大きさの上限と全体の締め切り
 
     @property
     def model_name(self) -> str:
@@ -134,6 +136,7 @@ class OpenAIApiKeyClient:
                 if messages is not None
                 else [{"role": "user", "content": chat_user_content(prompt, images)}],
             }
+        ensure_utf8(prompt, *(str(item.get("content", "")) for item in messages or ()))  # CommandPilot の直し(vendor.toml)
         return json.dumps({**payload, **self._extra, **more}, ensure_ascii=False).encode("utf-8")
 
     def _headers(self) -> dict[str, str]:

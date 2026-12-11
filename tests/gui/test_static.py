@@ -220,8 +220,8 @@ def test_the_javascript_reads_each_secret_field_in_one_place_and_empties_it_at_o
     source = strip_js_comments((STATIC / "terminal.js").read_text("utf-8"))
     assert not re.search(r"\$\('cred-(secret|enable)'\)\.value", source)
     assert source.count("const value = input.value;") == 1 and "input.value = '';" in source
-    # 呼ぶのは、足す・欄を空にする（新規入力・窓を閉じる）・別の認証情報を選ぶ・入れ直す（欄の id を渡す）の所だけ
-    assert source.count("takeSecret('cred-secret')") == 3 and source.count("takeSecret('cred-enable')") == 3
+    # 呼ぶのは、足す・欄を空にする（新規入力・窓を閉じる・パスワードなしの印を付けた）・別の認証情報を選ぶ・入れ直す（欄の id を渡す）の所だけ
+    assert source.count("takeSecret('cred-secret')") == 4 and source.count("takeSecret('cred-enable')") == 3
     assert source.count("takeSecret(id)") == 1
     # 一覧・名前・ユーザー名・機器が出す文字は textContent だけで入れる
     for expected in ("td.textContent = text", "$('cred-selected').textContent", "$('cred-message').textContent = text",
@@ -376,7 +376,7 @@ NEW_PUBLIC_NAMES = ("replace_and_connect", "settings_view", "folder_settings", "
 
 
 def test_the_five_new_public_doors_are_in_the_list_and_the_javascript_calls_each_of_them():
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137  # REQ-26 で登録コマンドの7つ、REQ-27 でキーの判断と表示とキーの保存の2つが増えた（下の検査）
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138  # REQ-26 で登録コマンドの7つ、REQ-27 でキーの判断と表示とキーの保存の2つが増えた（下の検査）
     source = strip_js_comments((STATIC / "terminal.js").read_text("utf-8"))
     for name in NEW_PUBLIC_NAMES:
         assert name in PUBLIC_NAMES and f"api().{name}(" in source, name
@@ -561,7 +561,7 @@ def block_after(source: str, marker: str, length: int = 900) -> str:
 
 
 def test_the_two_new_doors_are_public_and_the_javascript_calls_each_of_them():
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     source = js_source()
     for name in KEY_PUBLIC_NAMES:
         assert name in PUBLIC_NAMES and f"api().{name}(" in source, name
@@ -726,7 +726,7 @@ def test_the_device_window_has_the_platform_choice_and_the_note_that_cisco_ios_d
 
 def test_the_seven_device_edit_doors_are_public_and_the_javascript_calls_each_of_them():
     source = js_source()
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137  # 34 に機器一覧の編集の7つが増えた
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138  # 34 に機器一覧の編集の7つが増えた
     for name in DEVICE_EDIT_PUBLIC_NAMES:
         assert name in PUBLIC_NAMES and f"api().{name}(" in source, name
 

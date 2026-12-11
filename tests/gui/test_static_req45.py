@@ -56,7 +56,7 @@ def function_body(source: str, header: str) -> str:
 
 
 def test_there_are_71_public_names_and_the_javascript_calls_each_new_one():
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     source = js()
     for name in AI_NAMES:
         assert name in PUBLIC_NAMES

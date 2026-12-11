@@ -131,6 +131,33 @@ class FlakyOpener:
         self.fail_open = False
 
 
+def track_writers(monkeypatch) -> list[TerminalLogWriter]:
+    """テスト中に作られた端末ログの書き手を覚える（作り方はどこで呼んでも同じ）。``close_writers`` が閉じる。
+
+    書き手はファイルを開いたままにするので、閉じ忘れた書き手は ResourceWarning になる。テストごとに閉じ忘れを直さずに済むよう、
+    ``__init__`` を包んで作られた書き手を一覧に入れる（tests/conftest.py の autouse の fixture が呼ぶ）。
+    """
+    created: list[TerminalLogWriter] = []
+    original = TerminalLogWriter.__init__
+
+    def init(self, *args, **kwargs) -> None:
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(TerminalLogWriter, "__init__", init)
+    return created
+
+
+def close_writers(writers: list[TerminalLogWriter]) -> None:
+    """まだ閉じていない書き手のファイルを閉じる（切断の記録は書かない。テストが終わった後の後始末）。"""
+    for writer in writers:
+        try:
+            writer._close_handles()
+        except Exception:
+            pass
+    writers.clear()
+
+
 class Rig:
     """書き手 1 つと、偽の時計・止めの口。"""
 

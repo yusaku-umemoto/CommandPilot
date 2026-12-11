@@ -148,7 +148,8 @@ def _effective_always(w, device: str = "core1"):
 def test_the_two_new_doors_are_public_and_the_javascript_calls_them():
     assert "ai_always_plan" in PUBLIC_NAMES and "folder_always_remove" in PUBLIC_NAMES
     source = (bridge.__file__.rsplit("/", 1)[0] + "/static/terminal.js")
-    text = open(source, encoding="utf-8").read()
+    with open(source, encoding="utf-8") as handle:
+        text = handle.read()
     assert "api().ai_always_plan(" in text and "api().folder_always_remove(" in text
     for name in ("ai_always_plan", "folder_always_remove"):
         parameters = inspect.signature(getattr(bridge.Api, name)).parameters
@@ -266,7 +267,8 @@ def test_the_folder_settings_view_has_the_two_fields_the_list_and_the_texts(worl
 
 
 def test_the_static_page_shows_the_warning_and_the_note_word_for_word():
-    index = open(bridge.__file__.rsplit("/", 1)[0] + "/static/index.html", encoding="utf-8").read()
+    with open(bridge.__file__.rsplit("/", 1)[0] + "/static/index.html", encoding="utf-8") as handle:
+        index = handle.read()
     assert index.count(describe.AI_SHELL_WARNING) == 2  # オンにする2つの欄の横
     assert describe.AI_SHELL_LLM_NOTE in index
     for element in ("folder-ai-env", "folder-ai-rc", "folder-always", "folder-ai-env-warning", "folder-ai-rc-warning"):

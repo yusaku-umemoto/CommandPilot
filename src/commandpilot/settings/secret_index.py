@@ -143,13 +143,15 @@ class SecretIndex:
             {"schema_version": SCHEMA_VERSION, "secrets": [_to_item(e) for e in entries.values()]},
             ensure_ascii=False, indent=2) + "\n"
         tmp_name: str | None = None
+        # シンボリックリンクなら、リンクを普通のファイルで置き換えずに、リンクの先（実体）へ書く
+        target = Path(os.path.realpath(self._path)) if self._path.is_symlink() else self._path
         try:
-            fd, tmp_name = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".tmp")
+            fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_name, self._path)
+            os.replace(tmp_name, target)
         except BaseException:
             if tmp_name is not None:
                 Path(tmp_name).unlink(missing_ok=True)

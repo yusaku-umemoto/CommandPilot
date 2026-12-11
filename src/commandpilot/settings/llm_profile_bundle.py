@@ -25,6 +25,8 @@ import hashlib
 import itertools
 import json
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -35,13 +37,13 @@ from commandpilot.settings.llm_profiles import (
     CUSTOM_FIELDS,
     CUSTOM_HTTP_JSON,
     DEFAULT_PROFILE_NAME,
-    PROFILES_LOCK,
     LlmProfile,
     LlmProfiles,
     LlmProfilesError,
     add_imported_profiles,
     default_base_url,
     load_profiles,
+    profiles_locked,
     profile_from_item,
     write_json_file,
     wire_json,
@@ -459,6 +461,16 @@ def current_profiles(llm_path: Path) -> LlmProfiles | None:
         raise BundleError(str(exc)) from None
 
 
+@contextmanager
+def _locked(llm_path: Path) -> Iterator[None]:
+    """プロファイルのファイルの排他（取れないときは BundleError）。"""
+    try:
+        with profiles_locked(llm_path):
+            yield
+    except LlmProfilesError as exc:
+        raise BundleError(str(exc)) from None
+
+
 def import_bundle(
     source: Path, digest: str, names: tuple[str, ...], llm_path: Path, checks: Checks
 ) -> tuple[LlmProfile, ...]:
@@ -466,7 +478,7 @@ def import_bundle(
 
     足したプロファイルを返す。既存のプロファイル・使用中・フォルダの許可・保管庫は変えない。書くのは1回だけ。
     """
-    with PROFILES_LOCK:
+    with _locked(llm_path):
         bundle = read_bundle(source, checks)
         if bundle.digest != digest:
             raise BundleChanged(IMPORT_CHANGED)

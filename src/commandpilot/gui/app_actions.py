@@ -11,7 +11,8 @@
   結果は、接続の呼び出しに付いた頼みの印（``app_request``）で受ける（REQ-67 の ``ai_request`` と同じ作り。印は接続の設定には渡さない）。
   ホストキーの確認・認証の入力は、今までどおり各タブで人が行う（AI は答えない）。待っている間にタブが閉じる・つながらないときは、その理由を会話に出して次へ進む
 - **ログの切り替え**：記録中なら止める → 名前（省くと今の形式）・保存先（省くと今の場所）で切り替える。途中で失敗したら、**止めたのがこの操作なら**、元のファイルで記録を再開する。
-  再開もできなければ、記録が止まっていることをはっきり出す
+  再開もできなければ、記録が止まっていることをはっきり出す。保存先を付けるときは、その道が依頼の文（か AI の問いへの答え）に書かれているときだけ使う
+  （``flows/app_settings.directory_in_request``。ログの既定の変更と同じ確かめ。外れたら、止める前に断る）。名前は部品の型が ``/``・``\\``・``..``・空白だけを断る
 - **機器一覧の変更（区分 C。REQ-98）**：機器の編集・複製・移動・削除とフォルダの作成・名前変更・移動・削除は、``gui/app_edit.py``（確かめの表 ``edit_table`` → 人が［実行］を押してから、画面と同じ共通の流れ
   〔監査ログが先 → devices.json。``requested_by`` は ai〕で行う）。表を出す前・断ったときは何も書かず、「行う前」の監査ログも［実行］の中で書く。直前の変更（と登録）は ``RegistrationStore`` に1つだけ持ち、
   ［元に戻す］・「さっきの変更を戻して」は ``_undo`` が ``app_edit.run_undo``（変更）か ``app_register.run_undo``（登録）へ振り分ける。許可していないフォルダは、AI に名前を送らず、依頼の文の言葉で手元で探す
@@ -39,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from commandpilot.flows import app_action as flow
+from commandpilot.flows import app_settings as settings_flow
 from commandpilot.flows import device_edit as de
 from commandpilot.flows import device_register as reg
 from commandpilot.flows.folder_permission import ProtectedFolderPermission, allowed_profiles
@@ -326,8 +328,12 @@ class AppActionRunner:
             run.decision = flow.Decision(flow.STATUS_ACTIONS)
         else:
             assert run.gateway is not None and run.permission is not None
-            decision = flow.decide(request=request_text, connected=connected, lists=run.lists, gateway=run.gateway, profile_id=run.profile_id,
-                                   permission=run.permission, task=run.journal.task, places=self._hooks.places, journal=run.journal, known_secrets=run.secrets)
+            try:
+                decision = flow.decide(request=request_text, connected=connected, lists=run.lists, gateway=run.gateway, profile_id=run.profile_id,
+                                       permission=run.permission, task=run.journal.task, places=self._hooks.places, journal=run.journal, known_secrets=run.secrets)
+            except Exception as exc:  # noqa: BLE001 - 見分けの想定外の誤り。作業記録を終わりまで書き、何も行わずに理由（型の名前だけ）を返す（調査へも回さない）
+                run.journal.finish("app_action_error", exit_code=1)
+                return failure("app_failed", f"アプリの操作かどうかを判定できませんでした（{type(exc).__name__}）。何も行っていません")
             run.decision = decision
             if fallback and decision.status in (flow.STATUS_INVESTIGATE, flow.STATUS_FAILED):  # 接続中のタブ：今までどおり調査として扱う
                 run.journal.decided(decision.status, (), detail=decision.text)
@@ -340,20 +346,25 @@ class AppActionRunner:
         if uses_list:
             pane.attachments.clear()
             pane.gate.cancel()
-        self._reset_asker(pane)
+        # 判定を待つ間に、タブを閉じる・切断が来たか（AiPane.cancel が立てる「確かめの間に切れた」印。REQ-93）、［中止］を押されたか。印は消さず、何も行わずに終える。
+        # 確かめと running を立てるのは同じ鍵の中（中止・手動の印は、始める前の確かめ reserve で消してある：ここで消すと、始めた直後の［中止］が消えるため）
+        stopped = ""
         with pane._lock:  # noqa: SLF001 - 同じタブへ2つ目の依頼を通さない印（AiPane の中の鍵）
-            pane.running = True
-            pane.task_id = run.task_id  # 使用中の印（作業記録の退避が、動いている記録を消さない）に載る
-        pane.stop_requested.clear()
-        # 判定を待つ間に、タブを閉じる・切断が来たか（AiPane.cancel が立てる「確かめの間に切れた」印。REQ-93）。印は消さず、何も行わずに終える
-        if pane.cut:
+            if pane.cut:
+                stopped = "closed"
+            elif pane.stop_requested.is_set():
+                stopped = "stop"
+            else:
+                self._start_marks(pane, run.task_id)
+        if stopped:
             pane.stop_requested.set()
-            pane.asker.cancel("closed")
+            pane.asker.cancel(stopped)
             run.journal.decided("cancelled", ())
-            run.journal.finish("app_action_cancelled")
-            with pane._lock:  # noqa: SLF001
-                pane.running = False
-            return failure("closed", "判定の間に、タブが閉じられたか、切断されました。何も行っていません")
+            if stopped == "closed":
+                run.journal.finish("app_action_cancelled")
+                return failure("closed", "判定の間に、タブが閉じられたか、切断されました。何も行っていません")
+            run.journal.finish("app_action_interrupted")
+            return failure("stopped", "判定の間に中止しました。何も行っていません")
         if self._hooks.start_thread:
             thread = threading.Thread(target=self._run, args=(run,), name=f"ai-app-{gen}", daemon=True)
             pane.thread = thread
@@ -367,6 +378,16 @@ class AppActionRunner:
 
     def _reset_asker(self, pane: AiPane) -> None:
         pane.asker = AiAsker(self._notify, pane.gen, self._hooks.ask_clock)
+
+    def _start_marks(self, pane: AiPane, task_id: str) -> None:
+        """アプリの操作を始める印（呼ぶ側が欄の鍵を持つ）：問いの口を作り直し、前の調査の結果（止まった印・報告の文・［端末に入れる］のコマンド）を消してから running を立てる。"""
+        from commandpilot.gui.ai_pane import WORK_APP  # ai_pane がこのモジュールを読むので、ここで読む
+
+        self._reset_asker(pane)
+        pane.clear_result()
+        pane.kind = WORK_APP
+        pane.task_id = task_id  # 使用中の印（作業記録の退避が、動いている記録を消さない）に載る
+        pane.running = True
 
     # ---------------------------------------------------------------- 流れ
 
@@ -394,11 +415,16 @@ class AppActionRunner:
             stop_reason, exit_code = "app_action_error", 1
             self._line(run, f"アプリの操作が想定外のエラーで止まりました（{type(exc).__name__}）。作業記録（作業 ID：{run.task_id}）を確認してください", "error")
         finally:
-            run.journal.finish(stop_reason, exit_code=exit_code)
-            pane.asker.cancel("finished")
+            # どの片付けが失敗しても、running を下ろして終わりの知らせを出す（画面が「実行中」のまま残らないように）。知らせは鍵の中で出す（次の依頼の始まりより先に届く）
+            for step in (lambda: run.journal.finish(stop_reason, exit_code=exit_code), lambda: pane.asker.cancel("finished")):
+                try:
+                    step()
+                except Exception:  # noqa: BLE001
+                    pass
             with pane._lock:  # noqa: SLF001
                 pane.running = False
-            self._send(run, {"type": "ai_app_finished", "stopped": bool(run.stopped_reason), "task_id": run.task_id})
+                self._send(run, {"type": "ai_app_finished", "stopped": bool(run.stopped_reason), "task_id": run.task_id})
+            pane.done()
 
     def _execute(self, run: _Run) -> str:
         if run.mode == "undo":  # ［元に戻す］のボタン（LLM を使わない）
@@ -641,11 +667,11 @@ class AppActionRunner:
             return failure(CODE_NO_SETTINGS, "設定フォルダ・監査ログの保存先が決まっていないため、戻せません")
         if not self.can_undo:
             return failure("no_registration", app_register.TEXT_UNDO_NOTHING)
-        with pane._lock:  # noqa: SLF001 - 同じタブへ2つ目の依頼を通さない印（AiPane の中の鍵）
-            if pane.running or pane.reserved:
-                return failure(CODE_RUNNING, "このタブでは、すでに AI の作業が実行中です。終了するか中止してから、もう一度押してください")
-            pane.cut = False
-            pane.reserved = True
+        refused = pane.reserve()  # 同じタブへ2つ目の依頼を通さない印（始める・アプリの操作と同じ、欄の鍵1つの中で確かめて立てる）
+        if refused == CODE_RUNNING:
+            return failure(CODE_RUNNING, "このタブでは、すでに AI の作業が実行中です。終了するか中止してから、もう一度押してください")
+        if refused:
+            return failure(CODE_BAD_PANE, "このタブは閉じられています")
         try:
             try:
                 task = TaskRecord(self._locations.data_dir, self._hooks.new_task_id(), clock=self._hooks.clock)
@@ -656,11 +682,8 @@ class AppActionRunner:
                 profile_id="", permission=None, profile_name="", destination="", devices=[], allowed=lambda device: False, lists=flow.PromptLists(),
                 decision=flow.Decision(flow.STATUS_FAILED), task_id=task.task_id, mode="undo")
             run.journal.request(TEXT_UNDO_REQUEST, connected=False, device="")
-            self._reset_asker(pane)
             with pane._lock:  # noqa: SLF001
-                pane.running = True
-                pane.task_id = run.task_id
-            pane.stop_requested.clear()
+                self._start_marks(pane, run.task_id)
             if self._hooks.start_thread:
                 thread = threading.Thread(target=self._run, args=(run,), name=f"ai-undo-{gen}", daemon=True)
                 pane.thread = thread
@@ -669,7 +692,7 @@ class AppActionRunner:
                 self._run(run)
             return {"ok": True, "app": True, "task_id": run.task_id}
         finally:
-            pane.reserved = False
+            pane.release()
 
     def _done(self, run: _Run, op: str, text: str, level: str = "info") -> bool:
         self._line(run, text, level, op)
@@ -691,6 +714,13 @@ class AppActionRunner:
         """止める → 新しい名前・保存先で再開。失敗したら、止めたのがこの操作なら元のファイルで再開する。再開もできなければ、止まっていることをはっきり出す。"""
         action, gen = item.action, int(item.gen or 0)
         host = self._host
+        # 保存先は、利用者が依頼の文（か AI の問いへの答え）に書いた道だけを使う（ログの既定の変更 set_log_defaults と同じ確かめ。区分 A なので、人の［実行］を通らないため）。
+        # 外れたら、ログを止める前に断る（何も変えない）
+        if action.directory is not None and action.directory.strip():
+            wanted = action.directory.strip()
+            if not settings_flow.directory_in_request("\n".join((run.ask, *run.answers)), wanted):
+                text = settings_flow.TEXT_DIRECTORY_NOT_IN_REQUEST.format(value=ai_view.shown(wanted, 100))
+                return self._done(run, action.op, f"{label}：{text}", "warning")
         paused_here = False
         defaults = host.log_switch_defaults(gen)
         if defaults.get("code") == "log_not_paused":  # 記録中：先に止める（人が止めていたなら、止めたまま切り替える）

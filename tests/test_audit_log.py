@@ -50,6 +50,7 @@ VALID = {
     "folder_moved": {"old_path": "東京/本社", "new_path": "大阪/本社"},  # REQ-30
     # REQ-32：設定の書き出し・取り込み（ファイルは名前だけ。中身・合言葉は入れない）
     "config_exported": {"file": "backup.cpconf", "contents": ["devices", "credentials"], "encrypted": True},
+    "devices_imported": {"added": 2, "changed": 0, "folders_added": 1, "skipped": 0},
     "config_imported": {"file": "backup.cpconf", "contents": ["devices", "credentials"], "encrypted": True,
                          "backup": "config-20261117-090000.cpconf"},
     # REQ-33：設定の覚え方（ファイルは名前だけ。中身・合言葉は入れない）
@@ -96,6 +97,7 @@ ALLOWED = {
     "host_key_removed": {"cli"},  # REQ-34：画面にこの操作は無いので CLI だけ
     "config_exported": {"gui", "cli"},  # REQ-32
     "config_imported": {"gui", "cli"},  # REQ-32
+    "devices_imported": {"gui", "cli"},  # 機器一覧の取り込み（件数だけ）
     "storage_mode_changed": {"gui", "cli"},  # REQ-33
     "storage_file_loaded": {"gui", "cli"},  # REQ-33
     "storage_file_written": {"gui", "cli"},  # REQ-33
@@ -128,7 +130,7 @@ def lines(path: Path) -> list[str]:
 def test_the_kinds_are_the_ones_in_the_requests():
     assert AUDIT_KINDS == ("host_key_accepted", "host_key_replaced", "host_key_auto_accepted",
                            "protected_setting_changed", "rule_override_changed", "protected_setting_manual_edit_found", "device_placed",
-                           "folder_moved", "config_exported", "config_imported", "storage_mode_changed",
+                           "folder_moved", "config_exported", "config_imported", "devices_imported", "storage_mode_changed",
                            "storage_file_loaded", "storage_file_written", "host_key_removed", "command_approval", "target_checked",
                            "records_operation", "rag_documents_found", "llm_attachments_sent", "direct_serial_policy_applied", "ai_app_action")  # REQ-96 で ai_app_action を足した
     assert set(VALID) == set(KINDS) == set(ALLOWED)
@@ -577,7 +579,7 @@ def test_the_cli_writes_only_the_device_placed_record():
     source = (SRC / "cli" / "render_audit.py").read_text(encoding="utf-8")
     main = (SRC / "cli" / "main.py").read_text(encoding="utf-8")
     assert "AuditLog" not in source and ".record(" not in source
-    assert main.count(".record(") == 1 and 'log.record("device_placed"' in main
+    assert main.count(".record(") == 2 and 'log.record("device_placed"' in main and 'log.record("devices_imported"' in main
     assert main.count("AuditLog") == 2  # import と作る所だけ（取り込みの置き場所の記録の中）
 
 

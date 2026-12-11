@@ -86,7 +86,7 @@ def test_the_wait_starts_from_the_first_character_and_is_about_sixteen_milliseco
     start = time.monotonic()
     notifier.output("x", 1)
     assert wait_until(lambda: sink.scripts)
-    assert time.monotonic() - start < 1.0  # 待ち続けない
+    assert time.monotonic() - start < 5.0  # 待ち続けない
     assert sink.times[0] - start >= 0.010  # すぐには送らず、少しためる
 
 

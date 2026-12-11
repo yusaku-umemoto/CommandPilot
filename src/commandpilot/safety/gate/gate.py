@@ -5,7 +5,7 @@ AI が機器へ送る1手は、必ずここを通す。1回目の ``evaluate`` �
 
 判定の順（ADR-0013 決定2）：
 1. 機器を引く（機器一覧に無ければ止める。その場で打つ接続は ``Step.adhoc``）
-2. コマンドが空・改行や制御文字を含む、を断る（1度に1つずつ、の守り）。確認の質問への答え（``Step.reply``）も同じ。
+2. コマンドが空・改行や制御文字（タブを含む。機器の補完で実行される文が変わるため）を含む、を断る（1度に1つずつ、の守り）。確認の質問への答え（``Step.reply``）も同じ。
    人の目に見えない文字（幅のない空白・文字の向きを変える文字・行区切り・全角空白や NBSP など。REQ-44）も、取り除く前の文字で見て断る（承認では通さない）
 3. 画面の状態（全画面でない・打ちかけの文字が無い・プロンプトにいる）。外れたら人に渡す
 4. 接続先の軽い確認（プロンプトのホスト名と機器一覧。合わなければ人に聞く。未登録なら「確かめていない」を結果に入れて進む）
@@ -22,7 +22,7 @@ AI が機器へ送る1手は、必ずここを通す。1回目の ``evaluate`` �
 **承認は人だけ**：承認の答えは、人に聞く口（``GatePort.ask_approval``）からだけ受ける。このクラスの作るとき・判定・送る・知らせの口に、承認済みを渡せる引数は無い
 （試験が関数の形を調べて見張る）。CLI の引数・依頼のファイル・環境変数から承認を通す口は無い（このパッケージは環境変数を読まない）。
 **Break を送る口は作らない**（ADR-0013 決定1 の5つ目）。**送れたか不明なら送り直さない**（4つの場面。どれも人に聞き、答えを作業記録に書く）。
-承認は、このゲートの中の帳面（メモリだけ）に持ち、送ろうとした時点で消す。
+承認は、このゲートの中の帳面（メモリだけ）に持ち、送ろうとした時点で消す。承認の後の見直し（AI の番・端末ログ・画面・接続先）で止まったときも消す。
 
 流れ・CLI・画面・LLM は import しない（ADR-0004）。作業記録と監査ログは、書く口の型（``record.py``）で受け取る。
 """
@@ -168,7 +168,11 @@ def _prompt_mode(screen: ScreenState) -> str | None:
 
 
 def _is_control(char: str) -> bool:
-    return char != "\t" and unicodedata.category(char) == "Cc"
+    # タブも断る：機器の readline の補完で、分類・承認した文と実際に実行される文が食い違う（``cat /etc/shado\t`` が ``/etc/shadow`` になる）
+    return unicodedata.category(char) == "Cc"
+
+
+_TAB_DETAIL: Final = "タブが入っています（機器の補完で、承認した文と違う文が実行されるおそれがあります）"
 
 
 class _SendUnknown(Exception):
@@ -344,10 +348,14 @@ class SendGate:
             commands = (hop_plan.text,)
 
         standing = self._standing_for(name, safety, adhoc, device)
-        lines = classify_batch(
-            commands, rules=self._rules, management=management, prompt_mode=_prompt_mode(screen), reply=step.reply,
-            standing_reads=standing,
-        )
+        try:
+            lines = classify_batch(
+                commands, rules=self._rules, management=management, prompt_mode=_prompt_mode(screen), reply=step.reply,
+                standing_reads=standing,
+            )
+        except Exception as exc:  # noqa: BLE001 - 分類の部品の思わぬ誤り：分類できない文は送らない（人に回す）
+            return self._stop(GateStatus.REFUSED, name, reasons.NEEDS_HUMAN, hostname=hostname, target=found, notes=notes,
+                              detail=f"コマンドの分類でエラーが起きたため、送信していません（{type(exc).__name__}）")
         if hop_plan is not None:
             lines = self._mark_hop_lines(lines)  # 例外：シェルが変わるコマンドの決まり・判定役・「常に許可」を当てない
             judge_written = True
@@ -393,8 +401,9 @@ class SendGate:
             return self._result(GateStatus.READY, name, approval=info, notes=notes, **common)
 
         digest = binding.binding_hash(
-            device=name, hostname=hostname, commands=(*commands, f"hop:{hop_plan.dest}") if hop_plan is not None else commands, lines=lines,
+            device=name, hostname=hostname, commands=commands, lines=lines,
             stage=self._stage_now, unit=need.unit_configured,  # 設定の値を入れる（変えたら承認し直し）
+            hop=hop_plan.dest if hop_plan is not None else None,
         )
         state = self._ledger.status(name, digest)
         if state == binding.VALID:
@@ -430,12 +439,19 @@ class SendGate:
             return self._stop(GateStatus.REFUSED, name, reasons.RECORD_UNWRITABLE, approval=self._info(need, None, digest), notes=notes, **common)
         answer = self._ask(self._human.ask_approval, question)
         if answer is ApprovalChoice.APPROVE or answer is ApprovalChoice.APPROVE_ALWAYS:
+            if run is None and self._audit is not None and not self._audit_approval(
+                name, hostname, digest, True, need, lines, step.batch, "command"
+            ):
+                # 判定だけ（送らない）の呼び出しでも、帳面に書く承認は監査ログに残してから。残せなければ帳面に書かない
+                return self._stop(GateStatus.REFUSED, name, reasons.AUDIT_UNWRITABLE, approval=self._info(need, None, digest), notes=notes, **common)
             self._ledger.grant(name, digest)
             if run is not None:
                 failure = self._after_approval(
                     run, name, hostname, digest, need, lines, step, found, always=answer is ApprovalChoice.APPROVE_ALWAYS
                 )
                 if failure is not None:
+                    # 承認の後の見直しで止まった（AI の番・端末ログ・画面・接続先）：この承認は捨てる。同じ文を後で出し直しても、人に聞き直す
+                    self._ledger.consume(name, digest)
                     return replace(failure, approval=self._info(need, None, digest), lines=lines, llm=flag, notes=tuple(notes) + failure.notes)
             return self._result(GateStatus.READY, name, approval=self._info(need, ANSWERED_BY_HUMAN, digest), notes=notes, **common)
         info = self._info(need, None, digest)
@@ -459,7 +475,8 @@ class SendGate:
         機器のフォルダに LLM の許可がある・画面の確かめを通っていて（呼ぶ前に済んでいる）プロンプトにモードが無い（ふだんのプロンプト）。
         「読み取り」と答えたときだけ、分類を読み取りにして「LLM の判定」を付ける。「変更」「わからない」・失敗は「わからない」のまま。
         """
-        if self._read_judge is None or adhoc or not safety.any_llm or screen.prompt.mode is not None:
+        # モードは、分類と同じ見方（覚えたプロンプトと最後の行の両方）で見る。どちらかにモードがあれば聞かない
+        if self._read_judge is None or adhoc or not safety.any_llm or screen.prompt.mode is not None or _prompt_mode(screen) is not None:
             return lines, True
         judged: list[Classification] = []
         for line in lines:
@@ -907,12 +924,55 @@ class SendGate:
                 hop=plan, route=choice.info, opened=choice.opened,
             )
         if choice.action == ACTION_IN_SESSION:
+            stopped = self._recheck_before_hop_send(context, judged, choice.info)
+            if stopped is not None:
+                return stopped
             return replace(_Execution(self, context, judged).run(), route=choice.info)
         detail = events.masked(choice.detail)
         events.put(record.STOPPED, device=judged.device, reason=reasons.HOP_ROUTE_FAILED, detail=detail, phase="route")
         return RunResult(
             RunStatus.STOPPED, judged.device, gate=judged, stop=reasons.REASONS[reasons.HOP_ROUTE_FAILED], stop_detail=detail,
             llm=judged.llm, notes=judged.notes, task_id=events.task_id, route=choice.info,
+        )
+
+    def _recheck_before_hop_send(self, context: _Run, judged: GateResult, route: Any) -> RunResult | None:
+        """道を選んでいる間（長くなりうる）に変わったことが無いか、今の機器へ乗り込みの文を送る直前に見直す（接続・AI の番・端末ログ・画面・接続先）。
+
+        外れたら何も送らずに止める（承認は道を選ぶ前に消してあるので、もう一度出すには承認を取り直す）。送ってよければ None。
+        """
+        link, name, events = context.link, judged.device, self._events
+        code: str | None = None
+        detail = ""
+        if link.is_closed:
+            code = reasons.LINK_CLOSED
+        elif not link.has_turn:
+            code, detail = reasons.NO_TURN, link.turn_problem or "道を選んでいる間に AI の操作権が解除されました"
+        else:
+            problem = link.log_problem()
+            if problem is not None:
+                code = reasons.LOG_PAUSED if problem == link_module.LOG_PAUSED else reasons.LOG_UNWRITABLE
+            else:
+                screen = link.screen_state()
+                if screen is None:
+                    code = reasons.SCREEN_UNREADABLE
+                else:
+                    checked = check_screen(screen)
+                    if not checked.ok:
+                        assert checked.reason is not None and checked.handover_kind is not None
+                        self._hand_over(HandoverQuestion(name, checked.handover_kind, command=context.step.commands[0].strip(), detail=checked.detail), context)
+                        code, detail = checked.reason, checked.detail or "道を選んでいる間に画面が変わりました"
+                    else:
+                        again = self._target_check(screen.prompt, judged.hostname)
+                        before = judged.target.status if judged.target is not None else None
+                        if again.status == target.MISMATCH and before != target.MISMATCH_CONTINUED:
+                            code = reasons.TARGET_MISMATCH
+                            detail = f"道を選んでいる間に、プロンプトのホスト名が{self._origin_label(name)}と合わなくなりました"
+        if code is None:
+            return None
+        events.put(record.STOPPED, device=name, reason=code, detail=events.masked(detail), phase="route")
+        return RunResult(
+            RunStatus.STOPPED, name, gate=judged, stop=reasons.REASONS[code], stop_detail=detail, llm=judged.llm, notes=judged.notes,
+            task_id=events.task_id, route=route,
         )
 
     # ---- 中の処理 ----
@@ -925,7 +985,11 @@ class SendGate:
             if "\n" in text or "\r" in text:
                 return self._stop(GateStatus.REFUSED, name, reasons.MULTILINE_COMMAND, hostname=hostname)
             if any(_is_control(char) for char in text):
-                return self._stop(GateStatus.REFUSED, name, reasons.CONTROL_CHARACTERS, hostname=hostname)
+                return self._stop(GateStatus.REFUSED, name, reasons.CONTROL_CHARACTERS, hostname=hostname, detail=_TAB_DETAIL if "\t" in text else "")
+        # 確認の質問への答えは、前後を取り除かずにそのまま送るので、タブを含む制御文字を文字全体で見て断る
+        if step.reply is not None and any(_is_control(char) for char in step.reply):
+            detail = "確認の質問への答えに、" + (_TAB_DETAIL if "\t" in step.reply else "制御文字が入っています")
+            return self._stop(GateStatus.REFUSED, name, reasons.CONTROL_CHARACTERS, hostname=hostname, detail=detail)
         # 見えない文字（REQ-44）。前後の空白を取り除く前の文字で見る（先頭・末尾の全角空白・NBSP も断る）。承認では通さない・人には聞かない
         many = len(step.commands) > 1
         for number, command in enumerate(step.commands, start=1):
@@ -1389,8 +1453,8 @@ class _Execution:
         )
         if need.required:
             digest = binding.binding_hash(
-                device=name, hostname=hostname, commands=(*commands, "reply:" + reply), lines=judged.lines,
-                stage=g._stage_now, unit=need.unit_configured,
+                device=name, hostname=hostname, commands=commands, lines=judged.lines,
+                stage=g._stage_now, unit=need.unit_configured, reply=reply,
             )
             state = g._ledger.status(name, digest)
             if state == binding.RECONFIRM:

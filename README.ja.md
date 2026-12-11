@@ -45,8 +45,8 @@
 
 | OS | 配る物 | 開き方 |
 |---|---|---|
-| Windows（64 ビット） | `CommandPilot-0.1.1-windows-x64.zip` | 展開して `CommandPilot\CommandPilot.exe` を開きます |
-| Mac（Apple シリコン） | `CommandPilot-0.1.1-macos-arm64.dmg` | 開いて `CommandPilot.app` を「アプリケーション」へ移します |
+| Windows（64 ビット） | `CommandPilot-0.1.2-windows-x64.zip` | 展開して `CommandPilot\CommandPilot.exe` を開きます |
+| Mac（Apple シリコン） | `CommandPilot-0.1.2-macos-arm64.dmg` | 開いて `CommandPilot.app` を「アプリケーション」へ移します |
 
 どちらも、OS が開発元を確かめられる署名・公証をしていないので、初めて開くときに OS の警告が出ます。`LICENSE`・`NOTICE`・`THIRD_PARTY_LICENSES.txt`（使っているライブラリのライセンスの一覧）が入っています。SHA-256 は、同じ Release の `SHA256SUMS.txt` にあります。
 

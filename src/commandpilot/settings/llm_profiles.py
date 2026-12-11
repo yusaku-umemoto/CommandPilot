@@ -12,7 +12,7 @@
 - 同じフォルダの一時ファイルに書き、fsync してから置き換える。UTF-8・改行 ``\n``・字下げ 2。途中で落ちても元のファイルは残る
 - 省ける欄は既定と違うときだけ書く。``model`` が未設定なら ``""``
 - 書く前に、読むときと同じ決まりで全体を確かめる（名前・上限・接続先など）。誤りの文は場所と欄の名前だけ
-- プロセスの中の鍵（``PROFILES_LOCK``）をかけて、同時に書かない
+- 読んで・直して・書くまでを、プロセスをまたぐロック（``profiles_locked``。settings/file_lock）で囲み、別の窓・CLI と同時に書かない
 - 覚え方（REQ-33。②③）にかかわらず、いつも設定のフォルダのこのファイルに読み書きする（決定者の回答 2026-11-21。キーは入らない）
 
 決まり（DriftPilot と同じ）:
@@ -35,13 +35,16 @@ import json
 import os
 import re
 import tempfile
-import threading
+import unicodedata
 import urllib.parse
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from commandpilot.settings import file_lock
 from commandpilot.settings.paths import Locations
 
 PROFILES_NAME = "llm-profiles.json"
@@ -73,6 +76,11 @@ MAX_OUTPUT_TOKENS = "max_output_tokens"  # wire_names で置き換えられる�
 CUSTOM_FIELDS = ("url", "auth", "headers", "body", "answer_path")
 
 _PROFILE_ID = re.compile(r"[0-9a-f]{32}")
+# CLI の形式のモデルの名前に使える文字（2026-12-09）：英数字で始まり、英数字と . _ : / @ [ ] + - だけ（1〜200文字）。
+# --model の値として CLI の引数に入る（Windows の .cmd は cmd.exe を通るので、引用符・& | < > ^ % ! や空白・制御文字を入れない。
+# - で始まる値を CLI の指定と取り違えさせない）。sonnet・claude-sonnet-4-5[1m]・gpt-5-codex などが通る。
+# API の形式（本文の JSON に入るだけ）は、制御文字・表示できない文字だけを断る
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]+\-]{0,199}")
 _ENV_SUFFIX = re.compile(r"[A-Z0-9_]{1,40}")
 
 
@@ -175,6 +183,33 @@ def _choices(values: tuple[str, ...]) -> str:
     return "・".join(values)
 
 
+def is_safe_model(model: str) -> bool:
+    """CLI の形式のモデルの名前に使える文字だけか（英数字で始まり、英数字と . _ : / @ [ ] + - だけ。1〜200文字）。"""
+    return isinstance(model, str) and _MODEL.fullmatch(model) is not None
+
+
+def model_problem(api_format: str, model: str) -> str | None:
+    """モデルの名前（前後の空白を除いたもの。空はモデル未設定）が使えない理由の文。使えれば None。
+
+    どの形式も、制御文字（NUL・改行など）と表示できない文字は断る。CLI の形式は is_safe_model の文字だけ。
+    """
+    if not model:
+        return None
+    if any(not ch.isprintable() for ch in model):
+        return "に制御文字（改行など）は書けません"
+    if api_format in CLI_FORMATS and not is_safe_model(model):
+        return "は、CLI の形式では英数字で始まり、英数字と . _ : / @ [ ] + - だけの 200 文字までにしてください"
+    return None
+
+
+def has_unsafe_url_chars(url: str) -> bool:
+    """接続先の URL に、空白（途中・前後）・タブ・改行・制御文字があるか（要求の行や見出しへ紛れ込ませない）。
+
+    幅の無い空白（U+200B など）は断らない。取り込みの確かめの画面が ⟨U+200B⟩ と見える形で出す。
+    """
+    return any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in url)
+
+
 def _has_url_credentials(base_url: str) -> bool:
     try:
         netloc = urllib.parse.urlsplit(base_url).netloc
@@ -259,10 +294,14 @@ def profile_from_item(item: dict[str, Any], where: str) -> LlmProfile:
     model = item.get("model")
     if not isinstance(model, str):
         raise LlmProfilesError(f"{where}.model は文字にしてください（モデル未設定は空の文字）")
+    if (problem := model_problem(api_format, model.strip())) is not None:
+        raise LlmProfilesError(f"{where}.model {problem}")
     base_url = item.get("base_url")
     if base_url is not None and (not isinstance(base_url, str) or not base_url.strip()):
         raise LlmProfilesError(f"{where}.base_url は空でない文字か null にしてください")
     base_url = base_url.strip() if base_url is not None else None
+    if base_url is not None and has_unsafe_url_chars(base_url):
+        raise LlmProfilesError(f"{where}.base_url に空白・タブ・改行・制御文字は書けません")
     if base_url is not None and ("?" in base_url or "#" in base_url):
         raise LlmProfilesError(f"{where}.base_url に ? と # は書けません（問い合わせの値は query に書く）")
     if base_url is not None and _has_url_credentials(base_url):
@@ -370,7 +409,22 @@ def _parse(data: Any, path: Path) -> LlmProfiles:
 
 # --- 書く口（REQ-57） ---
 
-PROFILES_LOCK = threading.RLock()
+
+
+@contextmanager
+def profiles_locked(path: Path) -> Iterator[None]:
+    """プロファイルのファイルを「読んで・直して・書く」間、ほかのプロセス（別の窓・CLI）とほかのスレッドを入れない（settings/file_lock）。入れ子にしてよい。
+    ロックを取れないときは、何も書かずに LlmProfilesError で断る。"""
+    holder = file_lock.locked(path)
+    try:
+        holder.__enter__()
+    except OSError:
+        raise LlmProfilesError(f"{path}: ほかの CommandPilot が書き換えている途中です。少し待ってから、もう一度やり直してください") from None
+    try:
+        yield
+    finally:
+        holder.__exit__(None, None, None)
+
 _UNSET: Any = object()
 
 # 書くときにこちらが決める欄（この並びで書く。ここに無い欄は「知らない欄」として、ファイルにあれば残す）
@@ -511,7 +565,7 @@ def _find_index(data: dict[str, Any], profile_id: str, path: Path) -> int:
 
 def create_first(path: Path) -> LlmProfiles:
     """ファイルが無いときの最初の保存。id ``default``・名前「既定」の1件を作り、使用中にする。ファイルがあれば断る。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         if path.exists():
             raise LlmProfilesError(f"{path}: ファイルが既にあります")
         first = LlmProfile(id=DEFAULT_PROFILE_ID, name=DEFAULT_PROFILE_NAME, api_format=CHAT_COMPLETIONS)
@@ -521,7 +575,7 @@ def create_first(path: Path) -> LlmProfiles:
 
 def ensure_saved(path: Path) -> LlmProfiles:
     """ファイルがあれば読む。無ければ最初の1件を作る（画面の「保存」「新規作成」「複製」の最初に使う）。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         found = load_profiles(path)
         return found if found is not None else create_first(path)
 
@@ -541,7 +595,7 @@ def add_profile(
     cli_effort: str | None = None,
 ) -> LlmProfile:
     """プロファイルを足す。id は uuid4 の16進32文字（後から変えない）。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         data, _profiles = _current(path)
         profile = LlmProfile(
             id=uuid.uuid4().hex,
@@ -576,7 +630,7 @@ def add_imported_profiles(
     既存の件と ``active`` は変えない。ファイルが無いときは、今の最初の保存と同じ1件目（id ``default``・名前「既定」・使用中）を
     同じ表に入れて、1回で書く（途中で断れば何も書かない）。確かめてから1回だけ書く。足した件を返す。
     """
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         data = _read_json(path)
         if data is _MISSING:
             if not create_first_if_missing:
@@ -595,7 +649,7 @@ def add_imported_profiles(
 
 def duplicate_profile(path: Path, profile_id: str, *, name: str) -> LlmProfile:
     """複製する。新しい id で、形式・モデル・接続先・送り方・定義・CLI の欄を写す。キーと env_suffix は写さない（保管庫には触らない）。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         data, profiles = _current(path)
         index = _find_index(data, profile_id, path)
         copy = replace(profiles.profiles[index], id=uuid.uuid4().hex, name=name, env_suffix=None)
@@ -619,7 +673,7 @@ def update_profile(
     cli_effort: str | None = _UNSET,
 ) -> LlmProfile:
     """渡した項目だけを変える。id は変えない。知らない欄と env_suffix は、ファイルにあればそのまま残す。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         data, profiles = _current(path)
         index = _find_index(data, profile_id, path)
         given = (
@@ -641,7 +695,7 @@ def update_profile(
 
 def set_active(path: Path, profile_id: str) -> LlmProfiles:
     """使用中のプロファイルを切り替える（``active``）。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         data, _profiles = _current(path)
         _find_index(data, profile_id, path)
         data["active"] = profile_id
@@ -650,7 +704,7 @@ def set_active(path: Path, profile_id: str) -> LlmProfiles:
 
 def delete_profile(path: Path, profile_id: str) -> LlmProfiles:
     """プロファイルを消す（ファイルだけ。キーを消すのは呼ぶ側）。使用中と最後の1件は消せない。"""
-    with PROFILES_LOCK:
+    with profiles_locked(path):
         data, profiles = _current(path)
         index = _find_index(data, profile_id, path)
         if len(profiles.profiles) == 1:

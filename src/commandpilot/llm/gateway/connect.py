@@ -48,6 +48,7 @@ from commandpilot.settings.llm_profiles import (
     LlmProfile,
     WireSetting,
     default_base_url,
+    has_unsafe_url_chars,
 )
 from commandpilot.settings.llm_limits import resolve_limit
 from commandpilot.settings.llm_usage import LlmUsageSettings
@@ -138,20 +139,71 @@ def needs_key(profile: LlmProfile, custom: CustomHttpJson | None) -> bool:
     return True
 
 
+# thinking の送る名前と置き換え先に使わせない名前（2026-12-09。接続の部品の予約された名前 RESERVED_NAMES に足す CommandPilot の決まり。
+# 部品の wire.py は写し元のまま直さないので、ここで確かめる）。道具・検索・外部のサーバー・会話の引き継ぎ・料金を何倍にもする名前。
+# 取り込んだプロファイルから、LLM に道具を持たせたり、費用を増やしたりしない
+UNSAFE_PARAM_NAMES = frozenset(
+    {
+        "functions",
+        "function_call",
+        "parallel_tool_calls",
+        "tool_resources",
+        "tool_config",
+        "web_search_options",
+        "web_search",
+        "plugins",
+        "mcp_servers",
+        "mcp",
+        "container",
+        "code_execution",
+        "computer_use",
+        "include",
+        "previous_response_id",
+        "conversation",
+        "store",
+        "background",
+        "prompt",
+        "betas",
+        "n",
+        "best_of",
+        "service_tier",
+        "modalities",
+        "audio",
+        "prediction",
+        "metadata",
+        "user",
+    }
+)
+
+
+def _unsafe_param_problem(wire: WireOptions) -> tuple[str, str] | None:
+    """置き換え先・thinking の送る名前が UNSAFE_PARAM_NAMES のどれかなら、wire_problem と同じ形 (欄, "reserved")。"""
+    if wire.max_tokens_name is not None and wire.max_tokens_name.casefold() in UNSAFE_PARAM_NAMES:
+        return "wire_names", "reserved"
+    if wire.thinking_param is not None and wire.thinking_param.name.casefold() in UNSAFE_PARAM_NAMES:
+        return "thinking_param", "reserved"
+    return None
+
+
 def setting_problem(profile: LlmProfile, wire: WireOptions, custom: CustomHttpJson | None) -> bool:
-    """送り方の決まりに反しているか（接続の部品の検査をそのまま使う）。"""
+    """送り方の決まりに反しているか（接続の部品の検査と、CommandPilot が足した決まり）。
+
+    足した決まり（2026-12-09）：thinking の送る名前・置き換え先に UNSAFE_PARAM_NAMES を使えない。接続先・送り先の URL に
+    空白・タブ・改行・制御文字があれば断る（部品の is_allowed_url は、前後の空白とタブ・改行を黙って外して通すため）。
+    """
     if profile.api_format in CLI_FORMATS:
         return False
-    if wire_problem(wire) is not None:
+    if wire_problem(wire) is not None or _unsafe_param_problem(wire) is not None:
         return True
     if profile.api_format == CUSTOM_HTTP_JSON:
-        return custom is None or custom_problem(custom) is not None
-    return profile.base_url is not None and not is_allowed_url(profile.base_url)
+        return custom is None or custom_problem(custom) is not None or has_unsafe_url_chars(custom.url)
+    return profile.base_url is not None and (has_unsafe_url_chars(profile.base_url) or not is_allowed_url(profile.base_url))
 
 
 def wire_rule_problem(setting: WireSetting) -> tuple[str, str] | None:
-    """送り方の値が決まりに反している欄の名前と種類（接続の部品の検査をそのまま使う。画面の「保存」の確かめ用）。無ければ None。"""
-    return wire_problem(wire_options(setting))
+    """送り方の値が決まりに反している欄の名前と種類（接続の部品の検査と、UNSAFE_PARAM_NAMES。画面の「保存」の確かめ用）。無ければ None。"""
+    wire = wire_options(setting)
+    return wire_problem(wire) or _unsafe_param_problem(wire)
 
 
 def custom_rule_problem(custom: CustomSetting) -> tuple[str, str, int | None] | None:

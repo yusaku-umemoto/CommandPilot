@@ -63,6 +63,19 @@ def _build_parser() -> argparse.ArgumentParser:
     llm_key_check.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="標準出力を1つの JSON にする"
     )
+    llm_usage = llm_sub.add_parser("usage", help="精算されていない LLM の呼び出し（送信中のまま残った記録）の一覧と精算")
+    llm_usage_sub = llm_usage.add_subparsers(dest="llm_usage_command", parser_class=_Parser, metavar="サブコマンド")
+    llm_usage_list = llm_usage_sub.add_parser("list", help="精算されていない呼び出しの一覧（何も変えない）")
+    llm_usage_settle = llm_usage_sub.add_parser(
+        "settle", help="送った・送ったか分からない呼び出しを精算する（使用量を指定しなければ、その月は上限に達したとみなす）")
+    llm_usage_settle.add_argument("usage_id", metavar="印", help="llm usage list に出る印")
+    llm_usage_settle.add_argument("--input-tokens", type=int, default=None, metavar="数", help="確かめた入力のトークン数")
+    llm_usage_settle.add_argument("--output-tokens", type=int, default=None, metavar="数", help="確かめた出力のトークン数")
+    llm_usage_settle.add_argument("--cost-yen", type=float, default=None, metavar="円", help="確かめた料金（円）")
+    llm_usage_release = llm_usage_sub.add_parser("release", help="送られていなかったと確かめた呼び出しを、数えずに外す")
+    llm_usage_release.add_argument("usage_id", metavar="印", help="llm usage list に出る印")
+    for one in (llm_usage_list, llm_usage_settle, llm_usage_release):
+        one.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="標準出力を1つの JSON にする")
     part = sub.add_parser("part", help="部品（LLM を1回呼ぶ単位）を動かす・採点する・一覧にする")
     part_sub = part.add_subparsers(dest="part_command", parser_class=_Parser, metavar="サブコマンド")
     part_run = part_sub.add_parser("run", help="部品を1つ動かす（--dry-run は送る中身を出すだけ）")
@@ -636,7 +649,9 @@ def _record_placements(outcome: devices_importer.ImportOutcome, locations, err: 
 
     log = AuditLog(audit_log_path(locations), entrance="cli")
     try:
-        for device in outcome.plan.add:
+        plan = outcome.plan
+        log.record("devices_imported", added=len(plan.add), changed=0, folders_added=len(plan.new_folders), skipped=len(plan.skipped))
+        for device in plan.add:
             log.record("device_placed", device=device.name, folder=folder_text(device.folder), source="import")
     except AuditError as exc:
         print(f"機器の置き場所を監査ログに記録できませんでした（{exc}）。機器一覧には書けています。"
@@ -860,7 +875,9 @@ def main(
             if not args.version and not args.command:
                 raise _UsageError(f"コマンドを指定してください\n{parser.format_usage()}")
             if args.command == "llm" and not args.llm_command:
-                raise _UsageError(f"llm のサブコマンドを指定してください（check・key）\n{parser.format_usage()}")
+                raise _UsageError(f"llm のサブコマンドを指定してください（check・key・usage）\n{parser.format_usage()}")
+            if args.command == "llm" and args.llm_command == "usage" and not args.llm_usage_command:
+                raise _UsageError(f"llm usage のサブコマンドを指定してください（list・settle・release）\n{parser.format_usage()}")
             if args.command == "llm" and args.llm_command == "key" and not args.llm_key_command:
                 raise _UsageError(f"llm key のサブコマンドを指定してください（check）\n{parser.format_usage()}")
             if args.command == "part" and not args.part_command:
@@ -909,6 +926,11 @@ def main(
             print(render.render_version_json() if args.json else render.render_version(), file=out)
             return int(ExitCode.OK)
 
+        if args.command == "llm" and args.llm_command == "usage":
+            from commandpilot.cli import llm_usage_cmd
+
+            return llm_usage_cmd.run(args, resolve_locations(environ=environ), out, err,
+                                     term=_terminal(out, err, stdin, secret_prompt))
         if args.command == "llm":
             return _llm_check(args, environ, out, err)
         if args.command == "part":
@@ -975,6 +997,9 @@ def main(
     except KeyboardInterrupt:
         print("中断しました", file=err)
         return int(ExitCode.INTERRUPTED)
+    except Exception as exc:  # noqa: BLE001 - 思わぬ例外。Python のトレースバック（パス・値を含み得る）は出さず、型の名前だけを出す
+        print(f"内部エラーが起きました（{type(exc).__name__}）", file=err)
+        return int(ExitCode.REJECTED)  # 内部の誤り用の終了コードは表に無い。1（異常を見つけた）とは重ならない2で終える（pilot-call の内部エラーと同じ）
 
 
 if __name__ == "__main__":

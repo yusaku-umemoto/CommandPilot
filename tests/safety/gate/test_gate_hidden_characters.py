@@ -124,7 +124,7 @@ def test_a_reply_with_a_hidden_character_is_refused_in_auto_too():
 
 @pytest.mark.parametrize(
     "command",
-    ["echo \"日本語の文\"", "grep 'エラー' /var/log/app.log", "echo \"全角の文字\"", "echo a\tb", "ls -l", "show ip route 192.0.2.1"],
+    ["echo \"日本語の文\"", "grep 'エラー' /var/log/app.log", "echo \"全角の文字\"", "ls -l", "show ip route 192.0.2.1"],  # タブは制御文字として断る（test_gate_checks）
 )
 def test_ordinary_commands_pass(command):
     gate, _, _ = make_gate(FakeHuman(), stage=AUTO)

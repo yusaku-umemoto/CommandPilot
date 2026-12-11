@@ -142,7 +142,9 @@ class _Interface(paramiko.ServerInterface):
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
         # 本物の sshd と同じく、行き先へつなげなければ、チャネルを開く段階で Connect failed（コード 2）を返す（REQ-67）
         try:
-            self.upstreams[chanid] = socket.create_connection((destination[0], destination[1]), timeout=5)
+            upstream = socket.create_connection((destination[0], destination[1]), timeout=5)
+            self.upstreams[chanid] = upstream
+            self._host._upstreams.append(upstream)
         except OSError:
             return paramiko.OPEN_FAILED_CONNECT_FAILED
         self._host.forwards.append((destination[0], destination[1]))
@@ -204,6 +206,7 @@ class FakeSshHost:
         self._lock = threading.Lock()
         self._transports: list[paramiko.Transport] = []
         self._channels: list[paramiko.Channel] = []
+        self._upstreams: list[socket.socket] = []  # 踏み台で開いた上流のソケット（close で必ず閉じる）
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -250,6 +253,12 @@ class FakeSshHost:
             except Exception:
                 pass
         self._thread.join(timeout=5)
+        # 踏み台の上流のソケット（チャネルを開いたまま中継が始まらなかったものを含む）も閉じる
+        for upstream in list(self._upstreams):
+            try:
+                upstream.close()
+            except OSError:
+                pass
 
     # ---- サーバーの中
 
@@ -302,6 +311,7 @@ class FakeSshHost:
             except OSError:
                 channel.close()
                 return
+            self._upstreams.append(upstream)
 
         def to_upstream() -> None:
             try:
@@ -331,6 +341,10 @@ class FakeSshHost:
                 try:
                     channel.close()
                 except Exception:
+                    pass
+                try:
+                    upstream.close()
+                except OSError:
                     pass
 
         threading.Thread(target=to_upstream, daemon=True).start()

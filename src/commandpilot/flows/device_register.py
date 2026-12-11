@@ -928,6 +928,24 @@ REASON_PLATFORM_AND_FOLDER: Final = "機種と入れるフォルダが決まっ�
 TEXT_FOLDER_PICKED: Final = "選んだフォルダに入れます"
 
 
+TEXT_EMPTY_HEADER_ROLE: Final = "AI が、見出しの無い列を、名前・ホスト・ユーザー名・認証情報・フォルダなどの列に当てました。中身が分からない列は使いません"
+
+
+def _column_headers(sheet: SheetData, header_row: int, column: int) -> list[str]:
+    """列の見出しの候補（AI が選んだ行の欄と、2段の見出しなら上の段・下の段・横の組の見出し・つないだ形）。空の欄は空の文字で返す。
+    パスワードらしい見出しが2段目にあっても見逃さないための集め方（``column_infos`` と同じ見方）。"""
+    found: list[str] = []
+    position = next((index for index, (number, _cells) in enumerate(sheet.rows) if number == header_row), None)
+    positions = {position, _header_index(sheet)} - {None}
+    for at in sorted(item for item in positions if item is not None):
+        found.append(_clean_cell(_cell(sheet.rows[at][1], column)))
+        for upper in (at, at - 1):
+            tier = _two_tier(sheet, upper)
+            if tier is not None:
+                found.extend((_clean_cell(_cell(tier.upper, column)), _clean_cell(_cell(tier.lower, column)), _two_tier_header(tier, column)))
+    return found
+
+
 def proposal_from_reading(source: Source, reading: Any) -> Proposal | Refusal:
     """AI の表の読み方から、登録の案を作る。**値（名前・ホスト・ポートなど）は、元の表から写す**。番号が表に無ければ断る。"""
     if not 1 <= reading.sheet <= len(source.sheets):
@@ -945,10 +963,11 @@ def proposal_from_reading(source: Source, reading: Any) -> Proposal | Refusal:
     # REQ-106：入れるフォルダが決まらない（mode が none）ときも断らない。どの行もフォルダが空のまま、確かめの表で人が選ぶ
     # REQ-101：パスワードの列を捨てなくなったので、AI が、パスワードらしい見出しの列に、名前・ホスト・ユーザー名・認証情報などの役割（や、フォルダの名前）を当てたら、
     # その列の値が機器一覧に入ってしまう。入れずに断る（値をコードが写すのは、決まった欄だけ。パスワードの欄は無い）
-    header_cells = next((cells for number, cells in raw if number == reading.header_row), [])
     for number in (*columns.values(), *folder_plan.columns):
-        header = header_cells[number - 1] if number <= len(header_cells) else ""
-        if header.strip() and (ledger_mod.is_secret_header(header) or _strong_secret_cell(header) is not None):
+        headers = _column_headers(sheet, reading.header_row, number)
+        if not any(headers):  # 見出しが空の列（上の段にも下の段にも見出しが無い）に役割を当てるのは、中身が分からないので断る
+            return Refusal(TEXT_EMPTY_HEADER_ROLE)
+        if any(ledger_mod.is_secret_header(header) or _strong_secret_cell(header) is not None for header in headers if header):
             return Refusal(TEXT_SECRET_ROLE)
     try:
         table = build_table(raw, header_row=reading.header_row, columns=columns, fill_down=reading.fill_down_columns)

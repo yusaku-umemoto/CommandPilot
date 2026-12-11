@@ -7,6 +7,18 @@
 見つけたものの扱い（読み取りにしてよいか）は classifier が決める。ここは分けるだけで、一覧は見ない。
 次のものは「わからない」の理由（problems）にする：プロセス置換・ヒアドキュメント・``$'…'``・履歴の展開・コメント・
 改行や制御文字・行末の ``\\``・``( )`` のサブシェル・``;;``・``;&``・引用符が閉じていない。
+
+``${…}`` は ``\\``・引用符・入れ子の ``${``・``$( )``・バッククォートを追って閉じる位置を決め（最初の ``}`` では閉じない）、中の ``$( )`` と
+バッククォートも置き換えとして拾う（UnisonPilot の REQ-242 の直し。2026-12-09）。二重引用符の中の ``${…}`` に ``'`` があるときは、読み方が決められない
+（既定の bash と POSIX モードで違う）ので、語に分けるのをやめる（中断。粗く区切った語を見る決まりが当たる）。
+引用符の外の ``${…}`` と ``$( )`` の中の ``$'…'`` は、``\\'`` を飛ばして閉じる ``'`` を探す。
+引用符の外の ``${…}`` の中の ``<(`` ``>(``（プロセス置換。bash は右側を展開するときに中のコマンドを動かす）も、語に分けるのをやめる
+（二重引用符の中の ``"${x:-<(cmd)}"`` は動かないので、今までどおり）。
+引用符の外の ``$"…"`` は ``"…"`` と同じに読む（``$`` は捨てる）。
+
+大きさの上限（2026-12-09 のバグ調査の直し）：行の長さ（``MAX_LINE_LENGTH`` 文字）・``$( )``・``${…}``・二重引用符の入れ子の深さ（``MAX_NESTING`` 段）・
+``;`` などで分けた部分とパイプの段の数（``MAX_PARTS``）・1語の中の引用符の外の ``{`` の数（``BRACE_LIMIT``）。越えたら例外にせず、語に分けるのをやめる
+（中断。「わからない」になり、粗く区切った語を見る決まりが当たる）。
 """
 
 from __future__ import annotations
@@ -18,6 +30,9 @@ _BREAK = set(" \t;&|<>()")
 _NAME_START = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789@*#?$!-")
 _BANG_OK_AFTER = set(" \t=(")
 BRACE_LIMIT = 64
+MAX_LINE_LENGTH = 8192  # 1行の文字の数の上限
+MAX_NESTING = 32  # $( )・${…}・二重引用符の入れ子の深さの上限
+MAX_PARTS = 256  # ;・&&・||・& で分けた部分と、| でつないだ段の数の合計の上限
 
 
 class _BraceTooLarge(Exception):
@@ -99,6 +114,8 @@ class _Scanner:
         self.aborted = False
         self._glob = False
         self._expansion = False
+        self._depth = 0  # 今の入れ子の深さ（$( )・${…}・二重引用符）
+        self._parts = 0  # ここまでに分けた部分と段の数
 
     # ---- 結果 ----
 
@@ -120,7 +137,18 @@ class _Scanner:
             aborted=self.aborted,
         )
 
+    def _enter(self) -> bool:
+        """入れ子を1段深くする。上限を越えたら中断して偽を返す（呼んだ側は -1 などで抜ける）。"""
+        self._depth += 1
+        if self._depth > MAX_NESTING:
+            self.abort(f"$( )・${{…}}・引用符の入れ子が {MAX_NESTING} 段を超えています")
+            return False
+        return True
+
     def end_simple(self) -> None:
+        self._parts += 1
+        if self._parts > MAX_PARTS:
+            self.abort(f"区切り（; && || & |）で分けた部分が {MAX_PARTS} を超えています")
         self.stages.append(Simple(tuple(self.words), tuple(self.redirects)))
         self.words = []
         self.redirects = []
@@ -139,6 +167,9 @@ class _Scanner:
 
     def run(self) -> Parsed:
         s = self.s
+        if self.n > MAX_LINE_LENGTH:
+            self.abort(f"行が長すぎます（{MAX_LINE_LENGTH} 文字まで）")
+            return self.result()
         if any((ord(ch) < 32 and ch != "\t") or ord(ch) == 0x7F for ch in s):
             self.abort("改行か制御文字を含みます")
             return self.result()
@@ -307,6 +338,14 @@ class _Scanner:
         return not (in_double and after == '"')
 
     def _double_quoted(self, chars: list[tuple[str, bool]]) -> bool:
+        if not self._enter():
+            return False
+        try:
+            return self._double_quoted_inner(chars)
+        finally:
+            self._depth -= 1
+
+    def _double_quoted_inner(self, chars: list[tuple[str, bool]]) -> bool:
         s = self.s
         i = self.i + 1
         while i < self.n:
@@ -364,13 +403,19 @@ class _Scanner:
             self.i = end + 1
             return True
         if nxt == "{":
-            end = self._brace_end(i + 2)
+            inner_subs: list[str] = []
+            end = self._brace_end(i + 2, in_double=quoted, subs=inner_subs)
             if end < 0:
-                self.abort("${ が閉じていません")
+                if not self.aborted:  # ' で中断したときは、その理由が先に入っている
+                    self.abort("${ が閉じていません")
                 return False
+            self.subs.extend(inner_subs)  # ${…} の中の $( ) とバッククォートも置き換え（呼ぶ側が分類する）
             chars.extend((ch, True) for ch in s[i : end + 1])
             self._expansion = True
             self.i = end + 1
+            return True
+        if nxt == '"' and not quoted:
+            self.i = i + 1  # $"…" は "…" と同じに読む（$ は捨てる。続きは次の回で "…" として読む）
             return True
         if nxt != "" and nxt in _NAME_START:
             self._expansion = True
@@ -396,18 +441,105 @@ class _Scanner:
         self.abort("バッククォートが閉じていません")
         return False
 
-    def _brace_end(self, start: int) -> int:
-        depth = 1
-        for index in range(start, self.n):
-            if self.s[index] == "{":
-                depth += 1
-            elif self.s[index] == "}":
-                depth -= 1
-                if depth == 0:
-                    return index
+    def _brace_end(self, start: int, *, in_double: bool, subs: list[str]) -> int:
+        if not self._enter():
+            return -1
+        try:
+            return self._brace_end_inner(start, in_double=in_double, subs=subs)
+        finally:
+            self._depth -= 1
+
+    def _brace_end_inner(self, start: int, *, in_double: bool, subs: list[str]) -> int:
+        """``${`` の中身の終わりの ``}`` の位置（``\\``・引用符・入れ子の ``${``・``$( )``・バッククォートを追う）。無ければ -1。
+
+        中で見つけた ``$( )`` とバッククォートの中身を ``subs`` に足す（入れ子の ``${…}`` の中のものも）。
+        ``in_double`` は、この ``${`` が二重引用符の中にあること。そこにある ``'`` は、シェルや POSIX モードかどうかで読み方が揺れる
+        （既定の bash は単引用符を対にして引用する・``$'…'`` も解釈する。POSIX モードはふつうの文字）ので、語に分けるのをやめる
+        （中断すれば、どの読み方でも見逃さない）。引用符の外の ``$'…'`` は ``\\'`` で単引用符そのものを入れられるので、``\\`` の次の 1 文字を飛ばして閉じる ``'`` を探す。
+        """
+        s = self.s
+        i = start
+        while i < self.n:
+            c = s[i]
+            if c == "\\":
+                i += 2
+                continue
+            if c in "<>" and not in_double and s.startswith("(", i + 1):
+                # 引用符の外の ${…:-<(cmd)} は、bash が右側を展開するときにプロセス置換として中のコマンドを動かす。
+                # 括弧の数え方をここで決めずに済むよう、語に分けるのをやめる（二重引用符の中は動かないので、そのまま読む）
+                self.abort(f"プロセス置換（{c}( ）を含みます")
+                return -1
+            if c == "$" and not in_double and s.startswith("$'", i):
+                self.problem("$'…' を含みます")
+                end = self._ansi_quote_end(i)
+                if end < 0:
+                    return -1
+                i = end + 1
+                continue
+            if c == "'":
+                if in_double:
+                    self.abort("二重引用符の中の ${…} に ' があります（読み方が決められないので、語に分けません）")
+                    return -1
+                end = s.find("'", i + 1)
+                if end < 0:
+                    return -1
+                i = end + 1
+                continue
+            if c == '"':
+                i = self._skip_double(i, subs)
+                if i < 0:
+                    return -1
+                continue
+            if c == "`":
+                end = self._backtick_end(i)
+                if end < 0:
+                    return -1
+                subs.append(s[i + 1 : end].replace("\\`", "`"))
+                i = end + 1
+                continue
+            if c == "$" and s.startswith("$(", i):
+                end = self._paren_end(i + 2)
+                if end < 0:
+                    return -1
+                subs.append(s[i + 2 : end])
+                i = end + 1
+                continue
+            if c == "$" and s.startswith("${", i):
+                end = self._brace_end(i + 2, in_double=in_double, subs=subs)
+                if end < 0:
+                    return -1
+                i = end + 1
+                continue
+            if c == "}":
+                return i
+            i += 1
         return -1
 
+    def _ansi_quote_end(self, start: int) -> int:
+        """``$'…'`` の始まりの ``$``（start）に対する、閉じる ``'`` の位置（``\\`` の次の 1 文字は飛ばす）。無ければ -1。"""
+        s = self.s
+        end = start + 2
+        while end < self.n and s[end] != "'":
+            end += 2 if s[end] == "\\" else 1
+        return end if end < self.n else -1
+
+    def _backtick_end(self, start: int) -> int:
+        """バッククォートの始まり（start）に対する、閉じるバッククォートの位置。無ければ -1。"""
+        s = self.s
+        end = start + 1
+        while end < self.n and s[end] != "`":
+            end += 2 if s[end] == "\\" else 1
+        return end if end < self.n else -1
+
     def _paren_end(self, start: int) -> int:
+        if not self._enter():
+            return -1
+        try:
+            return self._paren_end_inner(start)
+        finally:
+            self._depth -= 1
+
+    def _paren_end_inner(self, start: int) -> int:
         """``$(`` の中身の終わりの ``)`` の位置（入れ子と引用符を追う）。無ければ -1。"""
         s = self.s
         depth = 1
@@ -416,6 +548,12 @@ class _Scanner:
             c = s[i]
             if c == "\\":
                 i += 2
+                continue
+            if c == "$" and s.startswith("$'", i):
+                end = self._ansi_quote_end(i)
+                if end < 0:
+                    return -1
+                i = end + 1
                 continue
             if c == "'":
                 end = s.find("'", i + 1)
@@ -429,10 +567,14 @@ class _Scanner:
                     return -1
                 continue
             if c == "`":
-                end = i + 1
-                while end < self.n and s[end] != "`":
-                    end += 2 if s[end] == "\\" else 1
-                if end >= self.n:
+                end = self._backtick_end(i)
+                if end < 0:
+                    return -1
+                i = end + 1
+                continue
+            if c == "$" and s.startswith("${", i):
+                end = self._brace_end(i + 2, in_double=False, subs=[])
+                if end < 0:
                     return -1
                 i = end + 1
                 continue
@@ -445,9 +587,21 @@ class _Scanner:
             i += 1
         return -1
 
-    def _skip_double(self, start: int) -> int:
-        """二重引用符の始まり（start）の次の位置から、閉じる引用符の次の位置を返す。無ければ -1。"""
+    def _skip_double(self, start: int, subs: list[str] | None = None) -> int:
+        if not self._enter():
+            return -1
+        try:
+            return self._skip_double_inner(start, subs)
+        finally:
+            self._depth -= 1
+
+    def _skip_double_inner(self, start: int, subs: list[str] | None = None) -> int:
+        """二重引用符の始まり（start）の次の位置から、閉じる引用符の次の位置を返す。無ければ -1。
+
+        ``subs`` を渡すと、中の ``$( )``・バッククォート・``${…}`` の中の置き換えの中身をそこに足す。
+        """
         s = self.s
+        found: list[str] = subs if subs is not None else []
         i = start + 1
         while i < self.n:
             c = s[i]
@@ -460,6 +614,20 @@ class _Scanner:
                 end = self._paren_end(i + 2)
                 if end < 0:
                     return -1
+                found.append(s[i + 2 : end])
+                i = end + 1
+                continue
+            if c == "$" and s.startswith("${", i):
+                end = self._brace_end(i + 2, in_double=True, subs=found)
+                if end < 0:
+                    return -1
+                i = end + 1
+                continue
+            if c == "`":
+                end = self._backtick_end(i)
+                if end < 0:
+                    return -1
+                found.append(s[i + 1 : end].replace("\\`", "`"))
                 i = end + 1
                 continue
             i += 1
@@ -553,8 +721,11 @@ def _expand_from(chars: list[tuple[str, bool]], start: int) -> list[list[tuple[s
 
 
 def _expand_braces(chars: list[tuple[str, bool]]) -> list[list[tuple[str, bool]]]:
-    if not any(ch == "{" and not quoted for ch, quoted in chars):
+    opens = sum(1 for ch, quoted in chars if ch == "{" and not quoted)
+    if not opens:
         return [chars]
+    if opens > BRACE_LIMIT:  # 1つずつ閉じる位置を探すと、{ の数の2乗の手間がかかる
+        raise _BraceTooLarge(f"引用符の外の {{ が多すぎます（{BRACE_LIMIT} 個まで）。展開した結果が決められません")
     expanded = _expand_from(chars, 0)
     if len(expanded) > BRACE_LIMIT:
         raise _BraceTooLarge

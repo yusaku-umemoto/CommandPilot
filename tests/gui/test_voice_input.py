@@ -16,7 +16,7 @@ import pytest
 
 from commandpilot.flows import voice_correct as vc
 from commandpilot.gui import voice as voice_mod
-from commandpilot.gui.ai_pane import AiPane
+from commandpilot.gui.ai_pane import AiPane, HistoryEntry
 from commandpilot.gui.voice import VoiceHooks, VoiceHub
 from commandpilot.llm.clients import Reply
 from commandpilot.pilot_call.peer import PeerCli, PeerNotFound
@@ -491,7 +491,9 @@ def test_with_the_setting_on_and_the_folder_allowing_it_stop_carries_correct_and
     llm_on(rig)
     rig.targets[1] = FakeTarget(1, None, device_name="core1")
     service = rig.ready()
-    rig.panes[1].history = [("user" if index % 2 == 0 else "assistant", f"{index:02d}" + "あ" * 4500) for index in range(20)]
+    # 報告の文は、その調査の送り先が今の送り先と同じ印のときだけ文脈に入る（ADR-0037 決定9。印の無い履歴は入れない）
+    rig.panes[1].history = [HistoryEntry("user" if index % 2 == 0 else "assistant", f"{index:02d}" + "あ" * 4500, profile_id="default")
+                            for index in range(20)]
     rig.hub.start(1)
     result = rig.hub.stop(1, "default")
     assert result["ok"] is True and result["correcting"] is True and result["notice"] == ""
@@ -758,17 +760,21 @@ def test_shutdown_before_any_open_is_harmless(rig: Rig):
     assert FakeService.instances == []
 
 
-def test_saving_the_settings_writes_only_the_four_items_stops_the_service_and_starts_again_with_the_new_place(rig: Rig):
+def test_saving_the_settings_writes_only_the_four_items_stops_the_service_and_starts_again_with_the_new_place(rig: Rig, tmp_path: Path):
     service = rig.ready()
-    result = rig.hub.settings_save({"voice_llm_correct": True, "voice_button_mode": "hold", "voice_partspilot_cli": "/opt/other/partspilot-cli"})
+    other = tmp_path / "other" / "partspilot-cli"  # 保存の前に、実行できる PartsPilot の CLI かを確かめる（架空の中身の実行ファイル）
+    other.parent.mkdir()
+    other.write_text("#!/bin/sh\n", encoding="utf-8")
+    other.chmod(0o755)
+    result = rig.hub.settings_save({"voice_llm_correct": True, "voice_button_mode": "hold", "voice_partspilot_cli": str(other)})
     assert result["ok"] is True and result["settings"]["voice_button_mode"] == "hold"
     assert wait_until(lambda: service.stopped, 10)  # 動いている子プロセスを止める
     saved = load_config(rig.config_file).comfort
-    assert (saved.voice_llm_correct, saved.voice_button_mode, saved.voice_partspilot_cli) == (True, "hold", "/opt/other/partspilot-cli")
+    assert (saved.voice_llm_correct, saved.voice_button_mode, saved.voice_partspilot_cli) == (True, "hold", str(other))
     assert rig.hub.view()["state"] == "initial"
     rig.hub.open()
     assert wait_until(lambda: len(FakeService.instances) == 2, 10)
-    assert rig.finds[-1] == ("PartsPilot", "/opt/other/partspilot-cli")
+    assert rig.finds[-1] == ("PartsPilot", str(other))
     service.emit({"type": "ready", "engine": "fast", "model": "m"})  # 古い子プロセスの知らせは捨てる
     assert rig.state() in ("searching", "starting")
 

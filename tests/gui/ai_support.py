@@ -78,8 +78,11 @@ class Events:
         self._lock = threading.Lock()
         self.items: list[dict] = []
         self.reactions: list[Callable[[dict], None]] = []  # REQ-96：知らせが来たときに呼ぶ（画面の代わりに、ai_app_do へ答える）
+        self.drawer: Callable[[dict], None] | None = None  # 2026-12-09：問いが来たら、並べる前に描き終えた合図を返す（画面の代わり）
 
     def __call__(self, event: dict) -> None:
+        if event["type"] == "ai_ask" and self.drawer is not None:
+            self.drawer(event)
         with self._lock:
             self.items.append(event)
         for reaction in list(self.reactions):
@@ -187,4 +190,5 @@ def make_ai_rig(
     )
     events = Events()
     panes = AiPanes(events, locations, audit_log_path(locations), hooks, app_host=app_host)
+    events.drawer = lambda event: panes.drawn(event["gen"], event["id"])
     return AiRig(root, locations, brain, client, events, panes, hooks=hooks)

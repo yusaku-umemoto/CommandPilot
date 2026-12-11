@@ -28,6 +28,15 @@
   `SB_LIMIT` まで。超えたら、その SB は読まずに捨てる。
 - `resize` で、NAWS が成り立っていれば新しい桁・行を送る。成り立っていなければ覚えるだけ（あとの `DO NAWS` で送る）。
 - 書くのは読み（返事）・送り（打鍵）・画面（大きさの変更）の3つのスレッドなので、書き込みは1つの鍵でまとめる。
+
+## 2026-12-09 の足し（バグ調査。設定の有無に関係なく）
+
+- `IAC SB` の後に `SB_ABORT_LIMIT`（16KB）を越えても `IAC SE` が来なければ、その SB を打ち切って通常の受け取りに戻る（以後の出力を飲み込まない）。
+- 送る単独の CR は、写し元どおり CR のまま送る（RFC 854 の `CR NUL` にはしない。いったん入れたが、検証環境の実機で確かめた
+  送るバイトが変わるので戻した。変えるなら実機で確かめてから）。CR LF を塊の切れ目で割らないのは、送る側（sendport.py）の役目。
+- 届いているかの確かめは、使えるときは `select.poll`（fd が 1024 以上でも使える）。
+- 開いた後の送る待ちの値 `SEND_TIMEOUT`（`open` は写し元どおり接続の待ちを残す。対話の端末として開く側（session.py）が付け直す。
+  接続の待ちの 10 秒のままだと、機器の受けが少し詰まっただけで切断になる）。
 """
 
 from __future__ import annotations
@@ -61,6 +70,8 @@ TTYPE_SEND: Final = b"\x01"
 
 RECV_SIZE: Final = 4096
 SB_LIMIT: Final = 512  # IAC SB の中身をためる上限（バイト）。超えた SB は読まずに捨てる
+SB_ABORT_LIMIT: Final = 16 * 1024  # SB の中で IAC SE を待つ上限（バイト）。越えたら SB を打ち切って通常の受け取りに戻る（2026-12-09）
+SEND_TIMEOUT: Final = 120.0  # 開いた後の送る待ち（秒。2026-12-09）
 DEFAULT_TERM: Final = "xterm-256color"
 MAX_NAWS_VALUE: Final = 0xFFFF
 
@@ -111,6 +122,14 @@ class TelnetLink:
         self._rows = negotiation.rows if negotiation is not None else 0
         self._sb = bytearray()  # IAC SB の中身（交渉の設定があるときだけためる）
         self._sb_over = False  # 中身が SB_LIMIT を超えた
+        self._sb_count = 0  # 今の SB で受けたバイト数（設定が無くても数える。SB_LIMIT を越えたら SB を打ち切る）
+        self._poll = None
+        if hasattr(select, "poll"):
+            try:
+                self._poll = select.poll()
+                self._poll.register(sock, select.POLLIN | select.POLLPRI)
+            except (OSError, ValueError, TypeError):
+                self._poll = None
 
     def __repr__(self) -> str:
         return f"TelnetLink(closed={self._closed!r})"
@@ -137,7 +156,7 @@ class TelnetLink:
             raise LinkClosed("接続が切れた")
         out = bytearray()
         try:
-            while not self._ended and select.select([self._sock], [], [], 0)[0]:
+            while not self._ended and self._readable():
                 raw = self._sock.recv(RECV_SIZE)
                 if not raw:
                     self._ended = True
@@ -151,10 +170,18 @@ class TelnetLink:
             raise LinkClosed("接続が切れた")
         return b""
 
+    def _readable(self) -> bool:
+        """待たずに、読める分が届いているか。poll が使えればそれで（fd が 1024 以上でも ValueError にならない）。"""
+        if self._poll is not None:
+            return bool(self._poll.poll(0))
+        return bool(select.select([self._sock], [], [], 0)[0])
+
     def send(self, data: bytes) -> None:
         if self._closed:
             raise LinkClosed("リンクは閉じている")
-        with self._wlock:
+        if not data:
+            return
+        with self._wlock:  # 0xFF は IAC IAC に重ねる
             self._sock.sendall(data.replace(IAC, IAC + IAC))
 
     def send_break(self) -> None:
@@ -220,6 +247,7 @@ class TelnetLink:
                     self._in_sb = True
                     self._sb.clear()
                     self._sb_over = False
+                    self._sb_count = 0
                 elif c == SE:
                     if self._in_sb:
                         self._finish_sb()
@@ -283,7 +311,15 @@ class TelnetLink:
         return IAC + SB + body.replace(IAC, IAC + IAC) + IAC + SE
 
     def _keep_sb(self, c: bytes) -> None:
-        """IAC SB の中身を1バイトためる（交渉の設定が無いときは捨てる）。上限を超えたら、その SB は読まない。"""
+        """IAC SB の中身を1バイトためる（交渉の設定が無いときは捨てる）。SB_LIMIT を超えたら、その SB は読まない。
+        SB_ABORT_LIMIT を越えたら打ち切って通常の受け取りに戻る（IAC SE が来ないまま、以後の出力を飲み込まないため。2026-12-09）。"""
+        self._sb_count += 1
+        if self._sb_count > SB_ABORT_LIMIT:
+            self._in_sb = False
+            self._sb.clear()
+            self._sb_over = False
+            self._sb_count = 0
+            return
         if self._negotiation is None:
             return
         if len(self._sb) < SB_LIMIT:

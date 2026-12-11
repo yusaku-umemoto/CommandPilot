@@ -26,6 +26,7 @@ Send = Callable[[str], object]
 _OUTPUT = "output"
 _EVENT = "event"
 _STOP = "stop"
+_FORGET = "forget"
 
 
 def encode_event(event: dict[str, Any]) -> str:
@@ -85,6 +86,11 @@ class ScreenNotifier:
         if not self._stopped:
             self._queue.put((_EVENT, event, None))
 
+    def forget(self, generation: int) -> None:
+        """閉じた接続の文字の数えを捨てる（接続を閉じたあと、ブリッジが呼ぶ）。列の順に処理するので、先に受け取った文字は今までの数えで送る。"""
+        if not self._stopped:
+            self._queue.put((_FORGET, generation, None))
+
     @property
     def thread(self) -> threading.Thread | None:
         return self._thread
@@ -125,6 +131,11 @@ class ScreenNotifier:
             if kind == _EVENT:
                 flush()
                 self._deliver(payload)
+                continue
+            if kind == _FORGET:
+                if pieces and payload == generation:
+                    flush()
+                totals.pop(payload, None)  # 閉じた接続の数えを持ち続けない
                 continue
             if pieces and extra != generation:
                 flush()

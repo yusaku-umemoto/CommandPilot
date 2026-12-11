@@ -27,6 +27,7 @@ SSH_TERM: Final = "vt100"
 SSH_WIDTH: Final = 511
 SSH_HEIGHT: Final = 1000
 SSH_SEND_TIMEOUT: Final = 20  # チャネルの送るときのタイムアウト（秒）
+INTERACTIVE_SEND_TIMEOUT: Final = 120.0  # 対話の端末の送るときのタイムアウト（秒。CommandPilot の足し。2026-12-09。機器の受けが詰まっただけで切断にしない）
 SSH_KEEPALIVE_SECONDS: Final = 30  # トランスポートのキープアライブ（ADR-0003 決定17）
 AUTH_TIMEOUT_SECONDS: Final = 120  # 認証の待ち時間（REQ-20。写し元は paramiko の既定の 30 秒。人が答えるのを待てるように延ばした）
 RECV_SIZE: Final = 65535
@@ -63,7 +64,8 @@ class SshLink:
     def open(cls, host: str, port: int, *, username: str, password: str = "", accepted_key: paramiko.PKey,
              legacy: bool, term: str = SSH_TERM, width: int = SSH_WIDTH, height: int = SSH_HEIGHT,
              keepalive_seconds: int = SSH_KEEPALIVE_SECONDS, sock: Any = None, auth: SshAuth | None = None,
-             upstream: Sequence[SshHop] = (), connect_timeout: float = CONNECT_TIMEOUT) -> SshLink:
+             upstream: Sequence[SshHop] = (), connect_timeout: float = CONNECT_TIMEOUT,
+             send_timeout: float = SSH_SEND_TIMEOUT) -> SshLink:
         """接続・認証・端末を開くまで。失敗は `map_establish_error` で写した例外を投げる。
 
         `term`・`width`・`height` は端末の種類と大きさ。既定は定数のまま（自動の送受信向けの vt100・511×1000）。
@@ -73,6 +75,8 @@ class SshLink:
         秒（0 は付けない）、`sock` は前の段の `SshHop.forward` が返したチャネル（無ければ TCP で開く）、`auth` は
         認証の口（無ければ `password` で paramiko の認証）、`upstream` は踏み台の接続（閉じるときに逆順で閉じる。
         開くのに失敗したときに閉じるのは呼ぶ側）。
+
+        2026-12-09 の足し：`send_timeout` は送るときのタイムアウト（秒。省くと写し元の SSH_SEND_TIMEOUT）。対話の端末は長くして渡す。
         """
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
@@ -96,6 +100,8 @@ class SshLink:
             )
             channel = client.invoke_shell(term=term, width=width, height=height)
             channel.settimeout(SSH_SEND_TIMEOUT)
+            if send_timeout != SSH_SEND_TIMEOUT:  # 2026-12-09 の足し：対話の端末は長い待ちを渡す
+                channel.settimeout(send_timeout)
             transport = client.get_transport()
             if transport is None:
                 raise paramiko.SSHException("トランスポートがない")

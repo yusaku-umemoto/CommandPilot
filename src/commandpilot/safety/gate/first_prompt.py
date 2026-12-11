@@ -55,8 +55,8 @@ def wait_for_first_prompt(
 def _truthy(call: Callable[[], bool]) -> bool:
     try:
         return bool(call())
-    except Exception:  # noqa: BLE001 - 印の見張りの誤りで、接続を止めも壊しもしない
-        return False
+    except Exception:  # noqa: BLE001 - 印を読めないときは、中止の印が立ったとみなす（安全側：AI の作業へ進めない。接続は壊さない）
+        return True
 
 
 __all__ = ["CANCELLED", "CLOSED", "READY", "TIMEOUT", "wait_for_first_prompt"]

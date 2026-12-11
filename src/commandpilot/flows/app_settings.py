@@ -631,7 +631,7 @@ def evaluate(plan: Plan, state: SettingsState, selected: Sequence[int], dest: in
             values: dict[str, Any] = {}
             for index in chosen:
                 row = plan.rows[index]
-                values[row.field] = plan.dest_values[dest] if row.needs_font and dest is not None else row.value
+                values[row.field] = plan.dest_values[dest] if row.needs_font and dest is not None and 0 <= dest < len(plan.dest_values) else row.value
             fields = tuple(values)
             save = SaveStep(KIND_DISPLAY if plan.op == app_ops.SET_DISPLAY else KIND_EXTRA, tuple(values.items()))
     return Evaluation(tuple(views), problem, save, chosen, dest, fields, place)

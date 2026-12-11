@@ -29,7 +29,9 @@ def telnet_server():
 
 
 @pytest.fixture
-def rig(tmp_path: Path):
+def rig(tmp_path: Path, telnet_server):
+    # telnet_server を引数に取るのは後始末の順のため：偽のサーバーは、つないだ側（rig）が閉じるまで読み続けるので、
+    # rig を先に閉じてからサーバーを閉じる（逆だと、サーバーの止まるのを join の上限の5秒まで待つ）
     made: list[Rig] = []
 
     def make(**options) -> Rig:
@@ -43,7 +45,7 @@ def rig(tmp_path: Path):
 
 
 def test_open_log_file_is_one_public_door_taking_only_the_session_number():
-    assert "open_log_file" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert "open_log_file" in PUBLIC_NAMES and len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     assert sorted(name for name in dir(Api) if not name.startswith("_")) == sorted(PUBLIC_NAMES)
     assert list(inspect.signature(Api.open_log_file).parameters) == ["self", "gen"]  # パスは受けない
 

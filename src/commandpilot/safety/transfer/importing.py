@@ -20,6 +20,8 @@
   手元にあってファイルに無い記録は消さない（ADR-0027 決定6）
 - 登録コマンドを入れずに機器一覧だけ入れたファイルは、フォルダごとの登録コマンドを手元のまま残す
 - パスワードの無い資格情報：名前（大文字・小文字は区別しない）・ユーザー名・認証の種類が手元と同じなら、手元の保管庫のパスワードを残す。違えば消す（違うユーザー名に古いパスワードを送らないため）
+- 資格情報がひも付く今の機器の接続先（ホスト・ポート・接続の種類・踏み台・資格情報の参照）が変わるときは、必ず確認を通す（change.py の ``target_changes``）。
+  手元のパスワードは資格情報の名前に付くので、接続先だけを差し替えたファイルで、手元のパスワードが知らない接続先へ送られないように
 """
 
 from __future__ import annotations
@@ -45,6 +47,9 @@ from commandpilot.settings.credentials.book import (
     Credential,
     CredentialError,
     CredentialsFileError,
+    check_credentials,
+    check_secret,
+    credentials_lock,
     load_credentials,
     save_credentials,
 )
@@ -208,10 +213,16 @@ def _load_local(paths: TransferPaths) -> tuple[DeviceList, tuple[Credential, ...
 
 
 def confirm_view(plan: change.ChangePlan) -> dict[str, Any]:
-    """確認の窓・端末に出す、保護された設定の前後・警告（今の確認の窓と同じ中身）。"""
+    """確認の窓・端末に出す、保護された設定の前後・警告（今の確認の窓と同じ中身）。
+    接続先が変わる機器は ``targets``（機器ごとの前後）と ``target_warning`` に入れ、今の画面・CLI がそのまま出せるよう、
+    「下がる項目」（``lowerings``）の先頭にも同じ中身を1件入れる。"""
+    targets = [describe.target_change_view(t.device, t.credential, t.rows) for t in plan.target_changes]
     return {
         "items": [describe.item_view(i.place, i.setting, i.before, i.after) for i in plan.items],
-        "lowerings": [describe.describe(item).as_dict() for item in plan.lowerings],
+        "lowerings": ([describe.target_change_lowering(targets).as_dict()] if targets else [])
+        + [describe.describe(item).as_dict() for item in plan.lowerings],
+        "targets": targets,
+        "target_warning": describe.TARGET_CHANGE_WARNING if targets else "",
         "moves": [describe.move_view(m.device, m.old_folder, m.new_folder, m.before, m.after) for m in plan.moves],
         "move_note": describe.MOVE_NOTE if plan.moves else "",
         "prompts": [describe.prompt_view(p.device, p.before.username, p.after.username, p.before.password, p.after.password)
@@ -410,6 +421,11 @@ def _apply_import(paths: TransferPaths, prepared: PreparedImport, *, audit: Audi
     if prepared.needs_confirm and not confirmed:
         raise TransferError("confirm_required", "確認していないので、インポートできません")
     bundle = prepared.bundle
+    if bundle.credentials is not None:  # 書き始める前に、入れる値をすべて確かめる（途中で値の誤りに当たって、半分だけ変わらないように）
+        try:
+            _check_credential_values(bundle)
+        except CredentialError as exc:
+            raise TransferError("invalid_file", f"{credential_text(str(exc))}。何も変えていません") from None
     backup: Path | None = write_backup(paths, now=now) if keep_backup else None
     backup_note = f"バックアップ：{backup}（元に戻すときは、バックアップをインポートしてください）" if backup is not None else "（このモードではバックアップをローカルに残しません）"
     try:
@@ -433,6 +449,8 @@ def _apply_import(paths: TransferPaths, prepared: PreparedImport, *, audit: Audi
             applied = change.apply_plan(paths.protected, prepared.plan, audit)
         except change.ChangeError as exc:
             raise fail(exc.code, exc.message) from None
+        except Exception as exc:  # noqa: BLE001 - 想定外の誤りも、どこまで変わったかと控えの場所を出す道に通す（文に値は入れない）
+            raise fail("write_error", _unexpected(exc), STEP_DEVICES) from None
         protected_items = applied.items
         done.append(STEP_DEVICES)
     if bundle.credentials is not None:
@@ -441,14 +459,17 @@ def _apply_import(paths: TransferPaths, prepared: PreparedImport, *, audit: Audi
         except (CredentialError, KeyringUnavailable) as exc:
             # 保管庫の秘密は、消された・上書きされたものがあるかもしれない（控えにはパスワードが入っていない）ので、そのことも知らせる
             raise fail("keyring_unavailable" if isinstance(exc, KeyringUnavailable) else "write_error", credential_text(str(exc)), STEP_CREDENTIALS,
-                       "OS の認証情報ストアのパスワードは、消えた・書き換わったものがあるかもしれません（バックアップにはパスワードが入っていないので、バックアップでは戻りません。"
-                       "認証情報の画面で確認してください）。") from None
+                       SECRETS_NOTE) from None
+        except Exception as exc:  # noqa: BLE001 - 想定外の誤り（文に値・秘密は入れない。例外の種類の名前だけ）
+            raise fail("write_error", _unexpected(exc), STEP_CREDENTIALS, SECRETS_NOTE) from None
         done.append(STEP_CREDENTIALS)
     if bundle.commands is not None:
         try:
             save_commands(paths.commands_file, bundle.commands)
         except RegisteredFileError as exc:
             raise fail("write_error", str(exc)) from None
+        except Exception as exc:  # noqa: BLE001
+            raise fail("write_error", _unexpected(exc), STEP_COMMANDS) from None
         done.append(STEP_COMMANDS)
     added = 0
     different: tuple[HostKeyView, ...] = ()
@@ -461,6 +482,8 @@ def _apply_import(paths: TransferPaths, prepared: PreparedImport, *, audit: Audi
             result = add_imported_host_keys(paths.known_hosts_file, prepared.host_keys.hosts, audit=record)
         except (KnownHostsError, AuditError) as exc:
             raise fail("write_error", str(exc), STEP_HOST_KEYS, "SSH ホストキー（known_hosts）は、監査ログに書けた分だけ足してあります。") from None
+        except Exception as exc:  # noqa: BLE001
+            raise fail("write_error", _unexpected(exc), STEP_HOST_KEYS, "SSH ホストキー（known_hosts）は、監査ログに書けた分だけ足してあります。") from None
         added = len(result.added)
         different = tuple(HostKeyView(local.target, file.fingerprint, file.device, local.fingerprint)
                           for local, file in result.different)
@@ -469,7 +492,34 @@ def _apply_import(paths: TransferPaths, prepared: PreparedImport, *, audit: Audi
     return ImportOutcome(backup, tuple(done), missing, unchecked, added, different, protected_items)
 
 
+SECRETS_NOTE = ("OS の認証情報ストアのパスワードは、消えた・書き換わったものがあるかもしれません（バックアップにはパスワードが入っていないので、バックアップでは戻りません。"
+                "認証情報の画面で確認してください）。")
+
+
+def _unexpected(exc: BaseException) -> str:
+    """想定外の誤りの文。例外の文には値（パスワードの一部など）が入りうるので、種類の名前だけを出す。"""
+    return f"想定外の誤りで止まりました（{type(exc).__name__}）"
+
+
+def _check_credential_values(bundle: bundles.Bundle) -> None:
+    """保管庫と一覧を変え始める前に、入れる値をすべて確かめる（一覧の形・名前の重なり・ファイルに書けるか・秘密の値）。
+    誤りは ``CredentialError``（まだ何も変えていない）。"""
+    assert bundle.credentials is not None
+    check_credentials(bundle.credentials)
+    for entry in (bundle.passwords or {}).values():
+        for kind, value in entry.items():
+            if value is not None:
+                check_secret(value, allow_empty=True)
+
+
 def _apply_credentials(paths: TransferPaths, bundle: bundles.Bundle, store: SecretStore) -> None:
+    """``_apply_credentials_locked`` を、資格情報の一覧の鍵（``credentials_lock``）の中で、値を確かめてから呼ぶ。"""
+    _check_credential_values(bundle)
+    with credentials_lock(paths.credentials_file):
+        _apply_credentials_locked(paths, bundle, store)
+
+
+def _apply_credentials_locked(paths: TransferPaths, bundle: bundles.Bundle, store: SecretStore) -> None:
     """資格情報の一覧と保管庫のパスワードを、ファイルの中身にそろえる。
 
     名前は、ほかと同じ ``ref_key``（大文字・小文字を区別しない）で照らす（REQ-93）。書き方だけが違い（``Admin`` → ``admin``）、ユーザー名と

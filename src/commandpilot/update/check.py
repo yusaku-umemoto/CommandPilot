@@ -56,7 +56,8 @@ INSTALL_WINDOWS_ZIP = "windows_zip"
 INSTALL_MAC_APP = "mac_app"
 INSTALL_SOURCE = "source"
 
-_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+# 半角の数字だけ・各 9 桁まで（全角の数字を読まない。桁の多い版で int() が長い数字の上限に当たらない）
+_VERSION = re.compile(r"v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 Fetch = Callable[[str], bytes]
@@ -100,7 +101,7 @@ class UpdateStatus:
 
 
 def parse_version(text: Any) -> tuple[int, int, int] | None:
-    """「0.2.0」と「v0.2.0」の形だけを読む（^v?(\\d+)\\.(\\d+)\\.(\\d+)$）。ほか（文字でない・空も）は None。"""
+    """「0.2.0」と「v0.2.0」の形だけを読む（半角の数字、各 1〜9 桁）。ほか（文字でない・空・桁が多い・全角の数字も）は None。"""
     if not isinstance(text, str):
         return None
     match = _VERSION.fullmatch(text)
@@ -221,7 +222,9 @@ def check_latest(current: str, fetch: Fetch | None = None) -> UpdateStatus:
     try:
         body = (fetch or default_fetch)(RELEASES_LATEST_URL)
     except urllib.error.HTTPError as exc:  # URLError の子なので先に見る
-        return unavailable(_http_reason(exc.code))
+        reason = _http_reason(exc.code)
+        exc.close()  # 応答の本文の口を閉じる
+        return unavailable(reason)
     except (urllib.error.URLError, OSError, http.client.HTTPException):  # 時間切れ（TimeoutError）も OSError
         return unavailable(REASON_FAILED)
     except ValueError:  # 本文が大きすぎる・転送を断った
@@ -262,13 +265,23 @@ def install_kind() -> str:
     return INSTALL_SOURCE
 
 
+def is_plain_url_under(url: Any, prefix: str) -> bool:
+    """``prefix`` で始まり、その下が素直なパスだけの URL か（開く・取ってくる先を、頭の一致だけで決めない）。
+
+    断る形：ASCII の見える文字（! から ~）以外（空白・制御文字・ゼロ幅の文字・全角など）、``\\``、``%``（``%2e`` ``%2f`` の迂回を許さない）、
+    ``?`` ``#``（問い合わせ・断片）、パスの中の ``.`` ``..`` の区切り、途中の空の区切り（``//``）。末尾の ``/`` は許す。
+    """
+    if not isinstance(url, str) or not url.startswith(prefix):
+        return False
+    if any(not (0x21 <= ord(ch) <= 0x7E) or ch in "\\%?#" for ch in url):
+        return False
+    segments = url[len(prefix):].split("/")
+    return not any(segment in (".", "..") for segment in segments) and "" not in segments[:-1]
+
+
 def is_release_page(url: Any) -> bool:
-    """開いてよい Releases のページか（RELEASE_PAGE_PREFIX で始まり、制御文字・空白を含まない）。"""
-    return (
-        isinstance(url, str)
-        and url.startswith(RELEASE_PAGE_PREFIX)
-        and not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url)
-    )
+    """開いてよい Releases のページか（RELEASE_PAGE_PREFIX の下の素直なパス。is_plain_url_under）。"""
+    return is_plain_url_under(url, RELEASE_PAGE_PREFIX)
 
 
 def open_release_page(url: Any, opener: Callable[[str], Any] | None = None) -> bool:

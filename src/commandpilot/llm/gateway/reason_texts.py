@@ -37,7 +37,7 @@ REASON_TEXTS: Final[dict[str, str]] = {
     reasons.LIMIT_KIND_UNAVAILABLE: "選んだ上限の種類は使用できません。設定の AI タブで選び直してください",
     reasons.USAGE_SETTINGS_INVALID: "LLM の使用量の上限の設定（llm-usage.toml）を読み込めません",
     reasons.USAGE_FILE_BROKEN: "LLM の使用量を記録するファイル（llm-usage.json）が破損しているか、読み書きできません",
-    reasons.SETTLEMENT_PENDING: "使用量が確定していない前回の呼び出しがあります。確定してから、もう一度実行してください",
+    reasons.SETTLEMENT_PENDING: "使用量が確定していない前回の呼び出しがあります。ターミナルの commandpilot-cli llm usage list で確認し、確定してから、もう一度実行してください",
     reasons.LIMIT_REACHED: "LLM の使用量の上限に達しました",
     reasons.TOO_LONG: "LLM に送信する内容が長すぎます（入力の上限を超えました）",
     reasons.SECRET_REMAINS: "LLM に送信する内容に、マスクできない機密情報が残っているため送信しませんでした",

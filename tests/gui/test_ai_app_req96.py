@@ -497,7 +497,7 @@ def test_log_switch_with_the_current_form_pauses_then_switches_with_the_default_
 
 def test_log_switch_with_a_name_and_a_place_uses_them(make):
     rig = log_rig(make, act("log_switch", name="after_change", directory="/tmp/elsewhere"))
-    run_on_tab(rig)
+    run_on_tab(rig, "ログを after_change で /tmp/elsewhere に切り替えて")  # 保存先は依頼の文に書いた道だけ使う
     assert rig.host.named("log_switch") == [(7, "after_change", "/tmp/elsewhere")]
     assert rig.lines(7) == ["core-sw01 の端末ログを切り替えました（after_change.log）"]
 
@@ -507,7 +507,7 @@ def test_log_switch_with_only_a_name_keeps_the_current_place_and_with_only_a_pla
     run_on_tab(rig)
     assert rig.host.named("log_switch") == [(7, "only_name", LOG_DIR)]
     rig = log_rig(make, act("log_switch", directory="/tmp/only-place"))
-    run_on_tab(rig)
+    run_on_tab(rig, "ログを /tmp/only-place に切り替えて")
     assert rig.host.named("log_switch") == [(7, "20261205-090000_core-sw01_ssh", "/tmp/only-place")]
 
 
@@ -527,7 +527,7 @@ def test_a_person_who_paused_the_log_keeps_it_paused_when_the_switch_fails(make)
 def test_when_the_switch_fails_after_this_request_paused_the_log_it_resumes_in_the_original_file(make, message, action):
     rig = log_rig(make, action)
     rig.host.results["log_switch"] = {"ok": False, "code": "log_switch_failed", "message": message}
-    run_on_tab(rig)
+    run_on_tab(rig, "ログを /no/such/place に切り替えて")  # 保存先は依頼の文に書いた道だけ使う
     assert rig.host.named("log_pause") == [(7,)] and rig.host.named("log_resume") == [(7,)]  # 止めたのがこの操作なので、元のファイルで再開
     assert rig.host.log_state[7] == "recording"
     assert rig.lines(7) == [f"core-sw01：元のファイルで記録を再開しました", f"core-sw01：{message}"]

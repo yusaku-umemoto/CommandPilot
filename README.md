@@ -47,8 +47,8 @@ Download the file for your OS from [Releases](https://github.com/yusaku-umemoto/
 
 | OS | File | How to open it |
 |---|---|---|
-| Windows (64-bit) | `CommandPilot-0.1.1-windows-x64.zip` | Extract it and open `CommandPilot\CommandPilot.exe` |
-| macOS (Apple silicon) | `CommandPilot-0.1.1-macos-arm64.dmg` | Open it and move `CommandPilot.app` to Applications |
+| Windows (64-bit) | `CommandPilot-0.1.2-windows-x64.zip` | Extract it and open `CommandPilot\CommandPilot.exe` |
+| macOS (Apple silicon) | `CommandPilot-0.1.2-macos-arm64.dmg` | Open it and move `CommandPilot.app` to Applications |
 
 The apps are not signed with a certificate your OS trusts, nor notarized, so your OS warns you the first time. Each download contains `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES.txt`. SHA-256 checksums are in `SHA256SUMS.txt` in the same release.
 

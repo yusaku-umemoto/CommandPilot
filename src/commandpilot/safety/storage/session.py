@@ -370,7 +370,18 @@ class StorageSession:
                 self._changed()
                 return Outcome(False, code, message)
             assert header is not None
-            self._fill(bundle)
+            try:
+                self._fill(bundle)
+            except Exception as exc:  # noqa: BLE001 - 途中まで入れた中身を捨て、読めなかったときと同じにする（文に値は入れない）
+                memory.place(self.place_paths())  # 入れかけた中身を空に戻す（場所の登録はそのまま）
+                memory.set_ready(False)
+                store = self._memory_secrets()
+                if store is not None:
+                    store.clear()
+                message = f"前回のファイルの中身をメモリに入れられませんでした（{type(exc).__name__}）。何も読んでいません"
+                self._state, self._error = S_UNREADABLE, message
+                self._changed()
+                return Outcome(False, "invalid_file", message)
             self._ensure_serial_folder()
             self._target = WriteTarget(file, bundle.contents, passphrase if header.encrypted else None)
             self._state = S_READY

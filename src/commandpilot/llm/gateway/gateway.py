@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -37,8 +38,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from commandpilot.llm.clients import ImageInput, LLMError, ReplyShape
-from commandpilot.llm.clients.reply import Reply
+from commandpilot.llm.clients import ImageInput, LLMError, LLMResponseError, ReplyShape
+from commandpilot.llm.clients.reply import MAX_TOKENS_PER_CALL, Reply
 from commandpilot.llm.gateway import prompt as prompt_mod
 from commandpilot.llm.gateway import reasons, schema
 from commandpilot.llm.gateway.images import total_image_tokens
@@ -80,10 +81,18 @@ from commandpilot.llm.gateway.request import (
     task_totals,
 )
 from commandpilot.llm.gateway.schema import FieldError
-from commandpilot.llm.gateway.usage import MonthTotals, UnsettledError, UsageFileError, UsageStore, usage_file_path
+from commandpilot.llm.gateway.usage import (
+    MAX_COST_YEN,
+    MonthTotals,
+    UnsettledError,
+    UsageFileError,
+    UsageStore,
+    usage_file_path,
+)
 from commandpilot.safety.masking import KNOWN_SECRET_MARK, mask_text
 from commandpilot.settings.llm_profiles import LlmProfile, LlmProfilesError, load_profiles
 from commandpilot.settings.llm_limits import (
+    SOURCE_CHECKED,
     DEFAULT_INPUT_LIMITS,
     DEFAULT_MAX_INPUT_CHARS,
     InputLimits,
@@ -277,25 +286,68 @@ class Gateway:
             limit_value=resolved.value,
         )
 
-    def _settle_usage(self, conn: Connection, reply: Reply, usage_id: str) -> tuple[float | None, bool]:
+    def _settle_usage(
+        self, conn: Connection, reply: Reply, usage_id: str, reserved_at: float | None = None
+    ) -> tuple[float | None, bool]:
         """答えを受けたあとの、トークンと料金の精算。(料金, 月の合計に足せたか)。
 
         費用・トークンで縛るときは毎回。それ以外は、応答にトークン数があったときだけ。
-        料金は、単価とトークン数が分かればどの縛り方でも計算する。
+        料金は、単価とトークン数が分かればどの縛り方でも計算する（有限でない料金は MAX_COST_YEN として数える）。
+        費用・トークンで縛るのに使用量が分からなかった（トークン数が欠けた・費用なのに料金が出せない）ときは、
+        その縛り方を人が選んだか、接続の確認で「トークン数が返る」と分かっていれば、その月は上限に来たとみなす
+        （assume_worst。数えずに送り続けて、月の上限をすり抜けないように。ADR-0019 決定3 で人に聞く）。
+        縛り方が既定で、トークン数が返ると形式から推しただけ（確認していない）のときは、推しが外れたとみて止めず、
+        「分からなかった呼び出し」に数える（ADR-0019 の注記：縛り方は接続の確認で分かったことに合わせて選ぶ。
+        接続の確認をすれば、返らない接続先は回数で縛る形に変わる）。
+        reserved_at は予約した時刻（月の合計を、回数を数えた月と同じ月に足す）。
+        足すときのどんな失敗でも、預けて「送信中」の記録を残さない（次の起動から止まり続けないように）。
         """
         cost: float | None = None
         price = effective_price(conn.profile, self._settings)
         if price is not None and reply.input_tokens is not None and reply.output_tokens is not None:
-            cost = price.price.cost_yen(reply.input_tokens, reply.output_tokens)
+            try:
+                cost = float(price.price.cost_yen(reply.input_tokens, reply.output_tokens))
+            except (ArithmeticError, TypeError, ValueError):  # 桁の大きすぎる数など
+                cost = MAX_COST_YEN
+            if math.isnan(cost):
+                cost = None
+            elif not math.isfinite(cost) or cost > MAX_COST_YEN:
+                cost = MAX_COST_YEN  # 数えすぎの側
+        resolved = resolve_limit(conn.profile, self._settings)
+        kind = resolved.kind
+        money = kind in (LIMIT_YEN, LIMIT_TOKENS)
+        _reported, source = tokens_reported(conn.profile, self._settings.profile_limit(conn.profile.id))
+        settled_basis = resolved.written or source == SOURCE_CHECKED  # 人が選んだ・確認で分かった縛り方
+        worst = (
+            money
+            and settled_basis
+            and (reply.input_tokens is None or reply.output_tokens is None or (kind == LIMIT_YEN and cost is None))
+        )
         has_tokens = reply.input_tokens is not None or reply.output_tokens is not None
-        if not (self._money_checked(conn) or has_tokens):
+        if not (money or has_tokens):
             return cost, True
         profile_id = conn.profile.id
         try:
-            self._store.add_usage(reply.input_tokens, reply.output_tokens, cost, usage_id=usage_id, profile_id=profile_id)
-        except UsageFileError:
+            self._store.add_usage(
+                reply.input_tokens,
+                reply.output_tokens,
+                cost,
+                when=reserved_at,
+                usage_id=usage_id,
+                profile_id=profile_id,
+                assume_worst=worst,
+            )
+        except Exception:  # noqa: BLE001 - UsageFileError のほか、どんな失敗でも預ける
             # 月の合計に足せなかった。失わずに預け、次の確認で足せるまで後続の送信を止める（usage.py の defer_usage）。
-            self._store.defer_usage(reply.input_tokens, reply.output_tokens, cost, usage_id=usage_id, profile_id=profile_id)
+            self._store.defer_usage(
+                reply.input_tokens,
+                reply.output_tokens,
+                cost,
+                when=reserved_at,
+                usage_id=usage_id,
+                profile_id=profile_id,
+                assume_worst=worst,
+            )
             return cost, False
         return cost, True
 
@@ -501,6 +553,7 @@ class Gateway:
             per_task = self._settings.limits.per_task
             if called >= per_task:
                 return LimitReached(reasons.LIMIT_PER_TASK, per_task, called, profile=conn.info)
+            reserved_at = self._clock()
             try:
                 hit = self._reserve(conn, usage_id)
             except UnsettledError as exc:
@@ -538,6 +591,8 @@ class Gateway:
                 )
 
         # 送る：API の3形式は役割を保つ。CLI の2形式・custom-http-json（と、口を持たない接続）はつないだ1つの文
+        error: LLMError | None = None
+        unexpected = False
         try:
             send = getattr(conn.client, "ask_messages", None)
             if conn.traits.typed_api and send is not None:
@@ -545,8 +600,17 @@ class Gateway:
             else:
                 reply = conn.client.ask_typed(joined, None)
         except LLMError as exc:
+            error = exc
+        except Exception:  # noqa: BLE001 - 部品の決まりの外の例外も、「送信中」の記録を残さない
+            unexpected = True
+        except BaseException:  # Ctrl+C など：記録を外してから、そのまま出す
+            self._release_quietly(conn, usage_id)
+            raise
+        if unexpected:
+            error = LLMResponseError()  # 送れたか分からない：「送ったが失敗」に数える（結果不明を成功にしない）
+        if error is not None:
             self._release(conn, usage_id)
-            failure = classify_error(exc)
+            failure = classify_error(error)
             task.append(
                 "part_answered",
                 {
@@ -571,7 +635,8 @@ class Gateway:
                 profile=conn.info,
             )
 
-        cost, saved = self._settle_usage(conn, reply, usage_id)
+        reply = _sane_tokens(reply)
+        cost, saved = self._settle_usage(conn, reply, usage_id, reserved_at)
         tally.add(reply.input_tokens, reply.output_tokens, cost)
         tally.usage_saved = saved
 
@@ -693,6 +758,7 @@ class Gateway:
             per_task = self._settings.limits.per_task
             if called >= per_task:
                 return LimitReached(reasons.LIMIT_PER_TASK, per_task, called, profile=conn.info)
+            reserved_at = self._clock()
             try:
                 hit = self._reserve(conn, usage_id)
             except UnsettledError as exc:
@@ -736,6 +802,8 @@ class Gateway:
                 task.append("part_called", called_record)
 
         # 6. 送る（型を渡せる形式は型を渡す。それ以外は例が指示文に入っている）
+        error: LLMError | None = None
+        unexpected = False
         try:
             if request.images:  # 画像があるときだけ images を渡す（画像の無い呼び出しは今までどおり）
                 reply = conn.client.ask_typed(
@@ -744,8 +812,17 @@ class Gateway:
             else:
                 reply = conn.client.ask_typed(text, shape)
         except LLMError as exc:
+            error = exc
+        except Exception:  # noqa: BLE001 - 部品の決まりの外の例外も、「送信中」の記録を残さない
+            unexpected = True
+        except BaseException:  # Ctrl+C など：記録を外してから、そのまま出す
+            self._release_quietly(conn, usage_id)
+            raise
+        if unexpected:
+            error = LLMResponseError()  # 送れたか分からない：「送ったが失敗」に数える（結果不明を成功にしない）
+        if error is not None:
             self._release(conn, usage_id)  # 答えが無いので金額は無い。「送信中」の記録を外す
-            failure = classify_error(exc)
+            failure = classify_error(error)
             task.append(
                 "part_answered",
                 {
@@ -770,7 +847,7 @@ class Gateway:
                 profile=conn.info,
             )
 
-        return self._read_reply(request, conn, prepared, task, tally, call_index, reply, usage_id)
+        return self._read_reply(request, conn, prepared, task, tally, call_index, reply, usage_id, reserved_at)
 
     def _release(self, conn: Connection, usage_id: str) -> None:
         """料金を数える形式の「送信中」の記録を、金額を足さずに外す。外せなければ預ける（足せるまで後続の送信を止める）。"""
@@ -781,16 +858,20 @@ class Gateway:
         except UsageFileError:
             self._store.defer_usage(None, None, None, usage_id=usage_id, release=True)
 
+    def _release_quietly(self, conn: Connection, usage_id: str) -> None:
+        """_release と同じ。外せなくても例外を出さない（元の例外を優先するとき）。"""
+        try:
+            self._release(conn, usage_id)
+        except Exception:  # noqa: BLE001 - 外せなくても、元の例外を優先する
+            pass
+
     @contextmanager
     def _release_on_error(self, conn: Connection, usage_id: str) -> Iterator[None]:
         """送る前に失敗（記録を書けないなど）したとき、予約した「送信中」の記録を外してから、例外をそのまま出す。"""
         try:
             yield
         except BaseException:
-            try:
-                self._release(conn, usage_id)
-            except Exception:  # noqa: BLE001 - 外せなくても、元の例外を優先する
-                pass
+            self._release_quietly(conn, usage_id)
             raise
 
     def _read_reply(
@@ -803,10 +884,12 @@ class Gateway:
         call_index: int,
         reply: Reply,
         usage_id: str,
+        reserved_at: float | None = None,
     ) -> _Reply:
         # 8. トークンと料金の目安（足せなかった分は預け、次の確認で足せるまで後続の送信を止める。この回の答えは使う。
         # 作業記録には「保存できなかった」と残す）
-        cost, saved = self._settle_usage(conn, reply, usage_id)
+        reply = _sane_tokens(reply)
+        cost, saved = self._settle_usage(conn, reply, usage_id, reserved_at)
         tally.add(reply.input_tokens, reply.output_tokens, cost)
         tally.usage_saved = tally.usage_saved and saved
 
@@ -859,6 +942,21 @@ class Gateway:
             profile=conn.info,
             usage_recorded=tally.usage_saved,
         )
+
+
+def _sane_tokens(reply: Reply) -> Reply:
+    """接続が返したトークン数のうち、0以上 MAX_TOKENS_PER_CALL 以下の整数でないものを「分からない」（None）にする
+    （桁の大きすぎる数で、料金の計算・作業記録・数えるファイルが壊れないように。接続の部品の読み方 reply._count と同じ決まり）。"""
+
+    def sane(value: object) -> int | None:
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_TOKENS_PER_CALL:
+            return value
+        return None
+
+    tokens_in, tokens_out = sane(reply.input_tokens), sane(reply.output_tokens)
+    if (tokens_in, tokens_out) == (reply.input_tokens, reply.output_tokens):
+        return reply
+    return replace(reply, input_tokens=tokens_in, output_tokens=tokens_out)
 
 
 # JSON の文字列のかたまり（" から " まで。\ の次の1文字は中身。末尾の1つだけの \ も中身）。

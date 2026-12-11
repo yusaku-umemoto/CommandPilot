@@ -10,7 +10,7 @@ import json
 import pytest
 
 from commandpilot.flows import investigate_setup
-from commandpilot.flows.hop_support import build_hop_support
+from commandpilot.flows.hop_support import HopSecretsUnavailable, build_hop_support
 from commandpilot.settings.credentials.book import AUTH_PASSWORD, CredentialBook
 from commandpilot.settings.credentials.store import SecretStore
 from commandpilot.settings.devices.model import DeviceList, Folder
@@ -115,7 +115,8 @@ def test_secrets_for_is_empty_without_a_book():
     assert support.secrets_for(device) == ()
 
 
-def test_secrets_for_does_not_raise_when_the_store_or_the_list_fails(tmp_path):
+def test_secrets_for_stops_the_hop_when_the_store_or_the_list_fails(tmp_path):
+    """2026-12-09 の直し：読めないときに空を返して乗り込みを続けると、行き先のパスワードが伏せ字の一覧に入らない（fail-open）。止める側の例外を出す。"""
     device = make_device("db01", ("本番",), host="192.0.2.30", username=None, credential="db-cred")
 
     class BrokenBook:
@@ -126,7 +127,8 @@ def test_secrets_for_does_not_raise_when_the_store_or_the_list_fails(tmp_path):
             raise RuntimeError("想定外の誤り")
 
     support = build_hop_support(_devices_with(device), book=BrokenBook(), user_rules_dir=None, can_type=True)  # type: ignore[arg-type]
-    assert support.secrets_for(device) == ()
+    with pytest.raises(HopSecretsUnavailable):
+        support.secrets_for(device)
 
     book, _store = memory_book(tmp_path)
 
@@ -138,7 +140,9 @@ def test_secrets_for_does_not_raise_when_the_store_or_the_list_fails(tmp_path):
             raise RuntimeError("保管庫が想定外の誤りを返した")
 
     support = build_hop_support(_devices_with(device), book=BrokenStoreBook(), user_rules_dir=None, can_type=True)  # type: ignore[arg-type]
-    assert support.secrets_for(device) == ()
+    with pytest.raises(HopSecretsUnavailable) as caught:
+        support.secrets_for(device)
+    assert PASSWORD not in str(caught.value)
 
 
 def test_the_bridge_passes_its_own_book_to_the_panes():

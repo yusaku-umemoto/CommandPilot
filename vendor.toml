@@ -38,6 +38,10 @@ local_changes = [
     "REQ-59 の足し（今の ask・ask_typed・流す経路は変えていない。写したテストはそのまま通る）：役割つきの messages を、そのまま1回送って Reply を返す ask_messages(messages) を足した（関所の「普通の文を返す入口」Gateway.ask_text が、API の3形式で役割を保って送るために使う。型は渡さない。再試行の決まりは ask_typed と同じ）。足し先は openai_client.py（_create と _send_once に messages を足した。chat は messages、responses は input の並びで送る）・openai_http_client.py（_body に messages を足した。同じく chat は messages、responses は input）・anthropic_client.py（_messages_body を足した。system の役割は messages に入れず、トップレベルの system に分ける）。cli_client.py・custom_http_client.py には足していない（CLI の2形式と custom-http-json は、関所が文を空行でつないだ1つの文にして ask_typed(文, None) で送る）",
     "REQ-72 の足し（ADR-0037 決定4。今の ask・ask_typed(prompt, shape)・ask_messages・流す経路は変えていない。写したテストはそのまま通る）：画像を送る口を足した。ask_typed にキーワード専用の images（既定は空の並び。要素は reply.py の ImageInput＝mime とバイト列）を足した。画像が無いときの送る本文は今までと同じ。画像があるとき：anthropic-messages は user の content を [image（base64）…, text]、chat-completions は content を [text, image_url（data: の URL）…]、responses は input を [{role: user, content: [input_text, input_image…]}] にする。写したファイルの足し先：anthropic_client.py（_image_body を足した。写し元の _body の行は直さず、作った本文の content だけを差し替える）、openai_client.py（_create・_send_once・_send_typed_once・ask_typed に images を通した）、openai_http_client.py（_body・ask_typed に images を足した）。CLI の2形式（cli_client）と custom-http-json（custom_http_client）は画像を送れず、変えていない（関所が FormatTraits.images で先に断る）。画像の本文の組み立て（anthropic_user_content・chat_user_content・responses_input）と ImageInput は CommandPilot が書いた reply.py にある。画像の口は DriftPilot にも役に立つ変更なので、持ち主（DriftPilot）へ返す候補（完了報告で知らせる）",
     "2026-11-30：cli_client は、CLI が 0 以外で終わったとき・答えがエラーのときに、標準出力・流すときの result の文の末尾（8KB まで）に、ログインが無い・切れた形（failed to authenticate・auth login など）があれば LLMLoginRequired（LLMResponseError の子。cli_client.py に置いた。client.py は変えていない）にする。エラー出力は今までどおり読まない。文面は例外に入れない（形に当たったかだけ）。ログイン切れでは、流すときの ask への呼び直しをしない",
+    "2026-12-09 のバグ調査の直し（DriftPilot へ返す候補）。cli_client.py：モデルの名前の検査（_SAFE_MODEL。CLI の引数に入る直前）、CLI の出力の上限（自前の _communicate で 16MiB。流すときは1行 4MiB・合計 16MiB。回答のファイルも 16MiB）、taskkill の待ちの上限（10秒）、Popen の ValueError を LLMClientUnavailable に写す、UTF-8 にできない文字を LLMResponseError にする。一時フォルダの頭 driftpilot-cli- は写し元のまま",
+    "2026-12-09 のバグ調査の直し。anthropic_client.py・custom_http_client.py・openai_http_client.py：urllib の口を reply.LimitedOpener で包む行（応答 16MiB・流す応答の1行 4MiB・送信全体の締め切り＝待ち時間×4）と ensure_utf8 の行を足した（写し元の行は全部残っている）。openai_client.py：SDK の外の例外（UnicodeEncodeError・InvalidURL など）を LLMResponseError に写す。server_props.py：HTTPError を受けたら閉じる・n_ctx に上限。wire.py と http_json.py は写し元のまま",
+    "2026-12-09 のバグ調査の直し。reply.py（CommandPilot が書いたファイル）：MAX_TOKENS_PER_CALL（1億。越えたトークン数は「分からない」）、LimitedOpener、ensure_utf8・utf8 を足した。cli_env.py：名前が _API_KEY・_AUTH_TOKEN で終わる環境変数と AWS_SECRET_ACCESS_KEY・AWS_SESSION_TOKEN を CLI に渡さない（CLAUDE_CODE_USE_BEDROCK があるときの AWS の2つと、CLI 自身のログインの CLAUDE_CODE_OAUTH_TOKEN は残す）。子のプロセス向けの env_without_keys を足した",
+    "2026-12-09 のバグ調査の直し（2回目）。openai_client.py：SDK の呼び出しにも送信全体の締め切り（timeout × DEADLINE_FACTOR。urllib の部品と同じ値）を掛けた。非ストリームは別スレッドで呼んで締め切りで待たずに止め、ストリームは塊ごとに締め切りを確かめ、過ぎたら LLMConnectionError にする（reply.py の new_deadline・check_deadline・remaining を使う。写し元の行は全部残っている）",
 ]
 contract_tests = [
     "tests/vendor/test_anthropic_client.py",
@@ -143,6 +147,8 @@ local_changes = [
     "ssh.py・hostkey.py・telnet.py（REQ-67。自動で試す経路のために、TCP の接続の待ちを引数で渡せるようにした。ConvoyPilot へ返す候補）：SshLink.open・SshHop.open・SshHop.forward・fetch_ssh_host_key・TelnetLink.open にキーワード引数 connect_timeout（秒。省くと写し元の CONNECT_TIMEOUT の 10 秒）を足した。SshLink.open・SshHop.open は paramiko の connect の timeout に、SshHop.forward は direct-tcpip を開く待ちに、fetch_ssh_host_key は TCP の接続と鍵交換の待ちに、TelnetLink.open は TCP の接続の待ちに使う。省いたときの動きは写し元のまま。写した約束のテスト（tests/vendor）は変えていない",
     "ssh_kinds.py は CommandPilot が書いた（写し元に無い。REQ-67）：paramiko の例外が、知らない鍵・違う鍵・認証・鍵交換・バナーが来ない・転送の拒否（コード 1）・転送の Connect failed（コード 2）・転送の時間切れのどれに当たるかを答える ssh_kind と、NoValidConnectionsError の中の失敗を取り出す no_valid_connection_errors。paramiko を読んでよいのは terminal/link/ だけなので、接続の失敗の見分け（terminal/reach.py）と、つなげなかった理由の文（terminal/connect_text.py）の代わりに、ここで paramiko の型を見る",
     "写さなかったテストのファイル：test_no_send.py・test_only_requested.py・test_ssh.py・test_telnet_serial.py（LinkConnection・ログイン・台帳・行送信エンジン・偽の機器の部品に頼る）、test_setup_check.py（setupInputs の照らし合わせ。写していない部品）",
+    "2026-12-09 のバグ調査の直し（ConvoyPilot へ返す候補）。telnet.py：IAC SB の後に SB_ABORT_LIMIT（16KB）を越えても IAC SE が来なければ SB を打ち切って通常に戻る。届いているかの確かめを _readable にした（poll が使えれば poll。fd が 1024 以上でも ValueError にならない。写し元の select.select の while の1行だけが変わった）。単独の CR は写し元どおり CR のまま送る（CR NUL にはしていない）。定数 SEND_TIMEOUT を足した（接続後の送る待ちを 120 秒にするのは terminal/session.py。TelnetLink.open は写し元のまま）。写した約束のテストは変えていない",
+    "2026-12-09 のバグ調査の直し（ConvoyPilot へ返す候補）。ssh.py：SshLink.open にキーワード引数 send_timeout を足した（省くと写し元の SSH_SEND_TIMEOUT の 20 秒。写し元の channel.settimeout(SSH_SEND_TIMEOUT) の行は残し、違う値を渡されたときだけ直後に付け直す）。定数 INTERACTIVE_SEND_TIMEOUT（120 秒）を足し、対話の端末（terminal/ssh_open.py）が渡す。機器の受けが詰まっただけで切断にしないため。serial_link.py：書く待ちの上限 WRITE_TIMEOUT（60 秒）を足した（越えたら切断）",
 ]
 contract_tests = [
     "tests/vendor/convoypilot_link/test_link_channel.py",
@@ -320,6 +326,7 @@ local_changes = [
     "check_latest・UpdateStatus・parse_version・比べ方・install_kind・open_release_page は写し元のまま（assets は REQ-90 のために持つだけ）。DriftPilot の版・メッセージ表・設定の置き場所への依存は CommandPilot のものに置き換えた",
     "写したテスト：tests/vendor/test_update_check.py は写し元の tests/test_req252_update_check.py の確かめの部分の契約を、CommandPilot の値（URL・User-Agent・理由の文）で書き直したもの。写し元の試験は DriftPilot の画面・設定・batch・compare に依存するので、そのままは写さず、材料にだけ置いた",
     "写しの材料は third_party_src/driftpilot-29bd154/（LICENSE・NOTICE・src/driftpilot/update/__init__.py・check.py・errors.py・tools/release/ の2つ・tests/test_req252_update_check.py は、driftpilot-dev から git show 29bd154:<パス> で読んだ内容をバイト単位で同じに置いた。README.md は CommandPilot が書いた）",
+    "2026-12-09 のバグ調査の直し（DriftPilot へ返す候補）。check.py：版の数字は ASCII の 1〜9 桁だけ（[0-9]{1,9}。全角の数字や巨大な桁を断る）、配布物の URL が決まった場所の下の素直な形かを見る is_plain_url_under、HTTPError を受けたら閉じる",
 ]
 contract_tests = [
     "tests/vendor/test_update_check.py",
@@ -342,6 +349,8 @@ local_changes = [
     "zip の展開で断る名前に data を足した（settings・data・_update。CommandPilot/ の直下。写し元は settings・_update）。入れ替えでも settings・data・_update には触らない（ADR-0005 決定2：Windows は exe の隣の settings\\・data\\）。packaging/check_dist.py も、配る zip の CommandPilot/ の直下に settings・data・_update があれば止める",
     "keys.py の公開の鍵は、決定者から受け取った CommandPilot の main・backup の2つ（2026-12-03。Ed25519 の 32 バイトの base64 と印）に替えた。DriftPilot の鍵は入れない。verify.py のロジック（Ed25519・どちらかが合えば通す・SUMS の形・大きさ・SHA-256 の順）は写し元のまま",
     "写したテスト：tests/vendor/test_self_update.py は写しの契約（先頭の写し元とコミット・値が CommandPilot のもの・DriftPilot の鍵が無いこと）。製品の試験は tests/test_update_req90.py・tests/test_update_apply_req90.py・tests/test_entry_req90.py・tests/gui/test_bridge_update_req90.py・tests/gui/test_dom_req90.py（写し元の tests/test_req253_self_update.py は DriftPilot の画面・設定に依存するので、そのままは写さず、材料にだけ置いた）",
+    "2026-12-09 のバグ調査の直し（DriftPilot へ返す候補）。download.py：書庫の中身の1件ごとの確かめ（_entry_problem）と、ダウンロード全体の締め切り。prepare.py：準備の置き場所の持ち主（owner.pid）と、その持ち主が生きているかの確かめ（_process_alive）。apply.py：Mac でほかの CommandPilot が動いているかを見る口（Ops.other_running）",
+    "2026-12-09 古い版への巻き戻しの防止（決定者 2026-12-09。DriftPilot へ返す候補）。prepare.py に check_signed_version を足し、prepare_update が署名と一覧（verify_listing）の後・配る物を取ってくる前に、署名の合った一覧の名前の版が今の版より新しく、Release の版（tag_name）と同じかを確かめ直す。行は足しただけで、写し元の行は消していない。verify.py と SHA256SUMS.txt の形は変えない（0.1.0・0.1.1 の読み手が読めるまま）",
 ]
 contract_tests = [
     "tests/vendor/test_self_update.py",
@@ -363,6 +372,8 @@ local_changes = [
     "main の引数から keys（組み込みの公開鍵）と key_dir を外し、ask と out だけ差し替えられる形にした。make_signing_key の main は argv を受ける。既にある SUMS・.sig を上書きしないこと・合言葉を 1 回だけ聞くこと・合言葉と鍵を出さないこと・鍵のファイルを 0600 で O_EXCL で作ることは写し元のまま",
     "写したテスト：tests/vendor/test_release_tools.py は CommandPilot が書いた（写し元には tools/release/ だけの試験が無いため）。一時の Ed25519 の鍵で、鍵のファイルの 0600・上書きしないこと・--key-dir が無ければ止まること・SUMS の形・名前の順・LF・署名・既にある SUMS/.sig・版の食い違い・合言葉の違いを確かめる",
     "写さなかったもの：tools/release/check_windows_zip.py（DriftPilot の Windows の配る物の確かめ。CommandPilot の check_dist.py が受け持つ）",
+    "2026-12-09 のバグ調査の直し。sign_release.py：署名の前に、公開鍵が製品に埋め込んだ信頼する鍵と同じかを確かめる（check_trusted）",
+    "2026-12-10。sign_release.py：Windows の zip と Mac の dmg のどちらかが無ければ、合言葉を聞く前に止める（片方だけで署名すると、同じ版は 2 回署名しない決まりのため直せない）",
 ]
 contract_tests = [
     "tests/vendor/test_release_tools.py",

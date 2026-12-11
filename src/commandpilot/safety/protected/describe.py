@@ -345,6 +345,46 @@ def item_view(place: str, setting: str, before: values.Value, after: values.Valu
             "after_text": value_text(setting, after)}
 
 
+# ---- 設定の取り込み：今の機器の接続先が変わる確認 ----
+TARGET_CHANGE_TITLE: Final = "接続先が変わる機器（手元に保存したパスワードが、新しい接続先へ送られます）"
+TARGET_CHANGE_WARNING: Final = ("警告：次の機器の接続先（ホスト・ポート・接続の種類・踏み台・認証情報）が、インポートするファイルの値に変わります。"
+                                "このパソコンの OS の認証情報ストアに保存したパスワードは、認証情報の名前に付いているので、次に接続したとき新しい接続先へ送られます。"
+                                "心当たりのない変更なら、インポートしないでください。")
+
+
+def target_change_view(device: str, credential: str, rows: Sequence[tuple[str, str, str]]) -> dict[str, object]:
+    """接続先が変わる機器1台の前と後（欄ごと）。"""
+    return {"device": device, "credential": credential,
+            "rows": [{"label": label, "before_text": before, "after_text": after} for label, before, after in rows]}
+
+
+def target_change_lowering(changes: Sequence[dict[str, object]]) -> LoweringText:
+    """接続先が変わる機器を、確認の窓の「下がる項目」と同じ形（題・警告・行）でまとめる（今の画面・CLI の確認の窓がそのまま出せるように）。"""
+    notes: list[str] = []
+    for change in changes:
+        parts = "、".join(f"{row['label']} {row['before_text']} → {row['after_text']}" for row in change["rows"])  # type: ignore[union-attr]
+        notes.append(f"{change['device']}（認証情報 {change['credential']}）：{parts}")
+    names = [str(change["device"]) for change in changes]
+    return LoweringText(TARGET_CHANGE_TITLE, (), TARGET_CHANGE_WARNING, tuple(notes), names_text(names), len(names))
+
+
+# ---- 機器一覧の取り込み：新しく足す機器が、保存済みの認証情報を使う確認 ----
+CREDENTIAL_ADD_TITLE: Final = "保存済みの認証情報を使う新しい機器（保存したパスワードが、この接続先へ送られます）"
+CREDENTIAL_ADD_WARNING: Final = ("警告：次の新しい機器は、このパソコンの OS の認証情報ストアに保存済みの認証情報を使います。"
+                                 "パスワードは認証情報の名前に付いているので、次に接続したとき、取り込むファイルに書かれた接続先へ送られます。"
+                                 "心当たりのない接続先なら、取り込まないでください。")
+
+
+def credential_add_lowering(changes: Sequence[dict[str, object]]) -> LoweringText:
+    """保存済みの認証情報を使う新しい機器を、確認の窓の「下がる項目」と同じ形（題・警告・行）でまとめる。"""
+    notes: list[str] = []
+    for change in changes:
+        parts = "、".join(f"{row['label']} {row['after_text']}" for row in change["rows"])  # type: ignore[union-attr]
+        notes.append(f"新しく足す機器 {change['device']}（保存済みの認証情報 {change['credential']}）：{parts}")
+    names = [str(change["device"]) for change in changes]
+    return LoweringText(CREDENTIAL_ADD_TITLE, (), CREDENTIAL_ADD_WARNING, tuple(notes), names_text(names), len(names))
+
+
 # ---- 機器一覧の画面（REQ-28）：機器のフォルダを移す確認・聞く形を足す確認 ----
 LOGIN_PROMPT_WARNING: Final = "このパターンに一致する行でパスワードを送信します。範囲の広いパターンはバナーなどにも一致します。"
 MOVE_NOTE: Final = "機器を移動すると、移動先のフォルダで有効な許可・承認必須・SSH ホストキーの自動受け入れが適用されます。"

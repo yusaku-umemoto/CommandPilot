@@ -10,6 +10,8 @@
 #   オプションの形  -x は まとめ書きの中の x／-exec はその語そのもの／--long は --long と --long=…／末尾の * は前方一致／=-b はその語そのものだけ。
 #                長いオプション（--long）は、頭だけに縮めた形（--lon）も、with_any と、読み取り・危険・変更の without では当たったとみなす（厳しい側。GNU のコマンドは縮めても受け付ける）
 #   value_options 値を取るオプション（位置引数の数え方を正しくするため）
+#   flags        値を取らないと分かっているオプション。読み取りの項目でサブコマンドがあるときは、サブコマンドより前に
+#                value_options・flags・with_any・without・only_options に無いオプションがあれば当てない（値を取って本当のサブコマンドを隠すかもしれないため）
 #   with_any     どれかがあれば当たる   without  どれも無いときだけ当たる   unless_all  組の全部がそろっていなければ当たる
 #   only_options 使ってよいオプションをこれだけに限る
 #   args_any・args_all・args_none・max_args・min_args  位置引数（サブコマンドの後ろ）の形
@@ -47,11 +49,14 @@ read:
   - {command: lastlog, without: [-C, -S, --clear, --set], value_options: [-u, -t, -b, --user, --time, --before], note: "ログインの記録を見る（記録を消す・書く -C・-S は外す）"}
   - {command: blkid, without: [-g, -w], value_options: [-c, -o, -s, -t, -L, -U, -n], note: "ブロックデバイスの情報を見る（キャッシュを書く -g・-w は外す）"}
   - {command: dmidecode, without: ["--dump-file*"], note: "ハードウェアの情報（高負荷の参照系の印）"}
-  - {command: [fdisk, sfdisk, gdisk, sgdisk, parted], with_any: [-l, --list], note: "パーティションの一覧を見るだけ（-l。変える形は危険）"}
+  - {command: [fdisk, gdisk], with_any: [-l, --list], note: "パーティションの一覧を見るだけ（-l があれば一覧を出して終わる。変える形は危険）"}
+  - {command: parted, with_any: [-l, --list], only_options: [-l, --list, -s, --script, -m, --machine], max_args: 0, note: "すべてのディスクのパーティションの一覧を見るだけ（-l だけで、デバイスや命令を付けない形。付けた形は危険）"}
+  - {command: sfdisk, check: sfdisk_lists_only, note: "パーティションの一覧・情報を出すだけ（-l・-d・-J・-F・-s・-g・-V と、出し方のオプションだけ。--delete などが1つでもあれば危険）"}
+  - {command: sgdisk, check: sgdisk_prints_only, note: "パーティションの一覧・情報を出すだけ（-p・-v・-i・-O・-L だけ。sgdisk の -l は控えを読み込んで書く（--load-backup）ので危険）"}
   - {command: tcpdump, without: [-w, -z, -C, -G, -W, -Z], value_options: [-i, -c, -s, -r, -F, -E, -M, -T, -V, -y, -B, -j, -m], note: "パケットを見る（ファイルへ書く -w・-z・-C・-G・-W は外す。高負荷の参照系と終わらないの印）"}
   - {command: hostname, max_args: 0, only_options: [-f, -s, -i, -I, -d, -a, -A, -y, --fqdn, --short, --ip-address, --all-ip-addresses, --domain, --alias, --long, --yp, --nis, --all-fqdns], note: "引数なし（ホスト名を変える形は外す）"}
-  - {command: hostnamectl, subcommand: "status?", max_args: 0, note: "引数なしか status"}
-  - {command: timedatectl, subcommand: "status|show|timesync-status|show-timesync|list-timezones?", note: "status・show など"}
+  - {command: hostnamectl, subcommand: "status?", max_args: 0, flags: [--static, --transient, --pretty, --no-ask-password], note: "引数なしか status"}
+  - {command: timedatectl, subcommand: "status|show|timesync-status|show-timesync|list-timezones?", without: [-H, "--host*", -M, "--machine*"], value_options: [-p, --property, -H, --host, -M, --machine], flags: [-a, --all, --value, --no-pager, --no-ask-password, --adjust-system-clock], note: "status・show など"}
   - {command: date, without: [-s, "--set*"], args_none: ["[!+]*"], value_options: [-d, -r, -f, --date, --reference, --file], note: "時刻を変える -s と、MMDDhhmm の形の引数は外す"}
   - {command: [vmstat, iostat, mpstat], note: "統計（回数が無ければ「終わらない」の印）"}
   - {command: sar, without: [-o], note: "統計（ファイルを書く -o は外す。回数が無ければ「終わらない」の印）"}
@@ -62,11 +67,11 @@ read:
   - {command: dmesg, without: [-c, -C, --clear, --read-clear, -D, --console-off, -E, --console-on, -n, "--console-level*"], value_options: [-l, --level, -f, --facility], note: "ログの消去・コンソールの変更は外す（-w・--follow は参照系のまま「終わらない」の印を付ける）"}
   - {command: crontab, with_any: [-l], only_options: [-l, -u], value_options: [-u], note: "-l だけ"}
   # サービス・ログ
-  - {command: systemctl, subcommand: "status|show|cat|list-units|list-unit-files|list-timers|list-sockets|list-dependencies|list-jobs|is-active|is-enabled|is-failed|get-default|show-environment", without: [-H, "--host*", -M, "--machine*"], value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root, --kill-whom, --kill-value], note: "状態を見るサブコマンドだけ"}
-  - {command: service, subcommand: "* status", note: "service <名前> status"}
+  - {command: systemctl, subcommand: "status|show|cat|list-units|list-unit-files|list-timers|list-sockets|list-dependencies|list-jobs|is-active|is-enabled|is-failed|get-default|show-environment", without: [-H, "--host*", -M, "--machine*"], value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root, --kill-whom, --kill-value], flags: [-a, --all, -l, --full, -q, --quiet, -r, --recursive, --no-pager, --no-legend, --no-ask-password, --user, --system, --global, --plain, --failed, --show-types, --value, --reverse, --before, --after, --with-dependencies], note: "状態を見るサブコマンドだけ（サブコマンドより前に、一覧に無いオプションがあれば外す）"}
+  - {command: service, subcommand: "* status", check: service_name_is_plain, note: "service <名前> status（名前に / を含む形は、別の場所のスクリプトを動かすので外す）"}
   - {command: service, with_any: ["--status-all"], note: "service --status-all"}
-  - {command: journalctl, without: ["--vacuum*", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--verify", "--interval*", "--force*"], value_options: [-u, -n, -p, -t, -S, -U, -o, -D, -F, -g, -M, -m, --unit, --lines, --priority, --identifier, --since, --until, --output, --directory, --grep, --cursor, --after-cursor, -c], note: "ログを読む（消す・回す・書く形は外す。-f・--follow は参照系のまま「終わらない」の印を付ける）"}
-  - {command: loginctl, subcommand: "list-*|show-*|status|session-status|user-status|seat-status?", note: "list-*・show-*・status"}
+  - {command: journalctl, without: ["--vacuum*", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--verify", "--interval*", "--force*", "--cursor-file*"], value_options: [-u, -p, -t, -S, -U, -o, -D, -F, -g, -M, --unit, --priority, --identifier, --since, --until, --output, --directory, --grep, --cursor, --after-cursor, -c], note: "ログを読む（消す・回す・書く形と、カーソルをファイルへ書く --cursor-file は外す。-f・--follow は参照系のまま「終わらない」の印を付ける。-n・--lines は値を省ける・-m は値を取らないので、値を取るオプションに数えない）"}
+  - {command: loginctl, subcommand: "list-*|show-*|status|session-status|user-status|seat-status?", without: [-H, "--host*", -M, "--machine*"], value_options: [-p, --property, -H, --host, -M, --machine, -n, --lines, -o, --output, -s, --signal, --kill-whom], flags: [-a, --all, -l, --full, --value, --no-pager, --no-legend, --no-ask-password], note: "list-*・show-*・status"}
   # ネットワーク
   - command: ip
     subcommand:
@@ -86,30 +91,30 @@ read:
   - {command: route, max_args: 0, only_options: [-n, -e, -ee, -v, -C, -F], note: "引数なしか -n"}
   - {command: arp, only_options: [-a, -n, -e, -v], note: "-a・-n"}
   - {command: ethtool, max_args: 1, only_options: [-i, -S, -k, -g, -a, -c, -m, --driver, --statistics, --show-features, --show-ring, --show-pause, --show-coalesce, --module-info], note: "表示するオプションだけ（設定を変えるものと LED を光らせる -p は外す）"}
-  - {command: nmcli, subcommand: ["general status", "device|dev|d status|show?", "connection|con|c show|s?"], without: [-s, --show-secrets], value_options: [-f, --fields, -m, --mode, -c, --colors, -w, --wait, -e, --escape, -a], note: "general status・device status/show・connection show"}
-  - {command: resolvectl, subcommand: "status|query|statistics?", note: "status・query"}
+  - {command: nmcli, subcommand: ["general status", "device|dev|d status|show?", "connection|con|c show|s?"], without: [-s, --show-secrets], value_options: [-f, --fields, -m, --mode, -c, --colors, -w, --wait, -e, --escape, -a, -g, --get-values], flags: [-t, --terse, -p, --pretty], note: "general status・device status/show・connection show"}
+  - {command: resolvectl, subcommand: "status|query|statistics?", value_options: [-i, --interface, -p, --protocol, -t, --type, -c, --class], flags: ["-4", "-6", --no-pager], note: "status・query"}
   - {command: [dig, nslookup, host, traceroute, tracepath], note: "名前・経路の問い合わせ"}
   - {command: ping, without: [-f], value_options: [-c, -w, -i, -s, -t, -I, -W, -m, -M, -Q, -p, -S, -F, -l, -T], note: "ping（回数も時間も無ければ「終わらない」の印。-f は外す）"}
   - {command: ping6, without: [-f], value_options: [-c, -w, -i, -s, -t, -I, -W, -m, -M, -Q, -p, -S, -F, -l, -T], note: "ping6"}
   - {command: [nc, ncat, netcat], with_any: [-z], only_options: [-z, -v, -w, -n, -u, "-4", "-6"], value_options: [-w], min_args: 2, max_args: 2, note: "宛先とポート（範囲も可）を調べるだけの nc -z（待ち受け・コマンドを動かす形・-p などは外す。外への送信の印は付く）"}
   - {command: mtr, value_options: [-c, --report-cycles, -i, -s, -a, -f, -m, -o, -B, -P], note: "mtr（-r と -c がそろわなければ「終わらない」の印）"}
   - {command: [iptables, ip6tables], with_any: [-L, -S, "--list*"], only_options: [-L, -S, "--list*", -t, --table, -n, --numeric, -v, --verbose, -x, --exact, --line-numbers, -w, --wait], value_options: [-t, --table, -w, --wait], note: "-L・-S だけ"}
-  - {command: [iptables-save, ip6tables-save], without: [-f, "--file*"], value_options: [-t, --table], note: "ファイルの引数なし"}
-  - {command: nft, subcommand: "list", without: [-f, "--file*", -i, --interactive], note: "nft list …"}
+  - {command: [iptables-save, ip6tables-save], without: [-f, "--file*", -M, "--modprobe*"], value_options: [-t, --table], note: "ファイルの引数なし（モジュールを読み込むプログラムを指す -M も外す）"}
+  - {command: nft, subcommand: "list", without: [-f, "--file*", -i, --interactive], args_none: ["*;*"], value_options: [-I, --includepath, -D, --define], flags: [-a, --handle, -n, --numeric, -s, --stateless, -j, --json, -N, -t, --terse, -y, --numeric-priority, -p, --numeric-protocol, -T, --numeric-time, -e, --echo], note: "nft list …（nft は ; で次の命令に区切るので、; を含む語があれば外す）"}
   - {command: firewall-cmd, with_any: ["--state", "--list-*", "--get-*", "--query-*", "--info-*"], only_options: ["--state", "--list-*", "--get-*", "--query-*", "--info-*", "--permanent", "--zone*", "--policy*", "--ipset*", "--service*", "--version"], value_options: [--zone, --policy, --ipset, --service, --icmptype], note: "--list-*・--state・--get-*"}
-  - {command: ufw, subcommand: "status", note: "ufw status"}
+  - {command: ufw, subcommand: "status", flags: [--dry-run], note: "ufw status"}
   - {command: conntrack, with_any: [-L, -S, -C], without: [-D, -F, -I, -U, -E, --delete, --flush, --create, --update, --event], note: "conntrack -L"}
-  - {command: bridge, subcommand: ["link|fdb|vlan|mdb show|list|get?"], note: "bridge link / fdb show"}
-  - {command: tc, subcommand: ["qdisc|class|filter|chain|action show|list|ls?"], note: "tc … show"}
+  - {command: bridge, subcommand: ["link|fdb|vlan|mdb show|list|get?"], only_options: [-s, -stats, -statistics, -d, -details, -j, -json, -p, -pretty, -c, -color, -compressvlans, -o, -oneline, -t, -timestamp, -h, -human, -n, -netns], value_options: [-n, -netns], note: "bridge link / fdb show（表示のオプションだけ。まとめて流す -b・-batch・-force などは外す）"}
+  - {command: tc, subcommand: ["qdisc|class|filter|chain|action show|list|ls?"], only_options: [-s, -stats, -statistics, -d, -details, -r, -raw, -p, -pretty, -i, -iec, -g, -graph, -j, -json, -nm, -name, -o, -oneline, -c, -color, -t, -ts, -n, -netns], value_options: [-n, -netns], note: "tc … show（表示のオプションだけ。まとめて流す -b・-batch・-force などは外す）"}
   # パッケージ
   - {command: rpm, with_any: [-q, --query, "--queryformat*", "--qf*", -V, --verify, -K, --checksig], only_options: [-q, -a, -f, -p, -g, -i, -l, -c, -d, -L, -s, -R, -v, -V, -K, --query, --all, --file, --package, --group, --info, --list, --configfiles, --docfiles, --licensefiles, --state, --requires, --provides, --whatprovides, --whatrequires, --whatconflicts, --whatobsoletes, --whatrecommends, --whatsuggests, --whatsupplements, --whatenhances, --conflicts, --obsoletes, --recommends, --suggests, --supplements, --enhances, --changelog, --scripts, --triggers, --triggerscripts, --filetriggers, --last, --dump, --fileprovide, --filerequire, --querytags, --verbose, --verify, --checksig, --nodigest, --nosignature, --nofiledigest, --nodeps, --nomanifest, --nofiles, --nolinkto, --nomode, --nomtime, --nordev, --nouser, --nogroup, --nocaps, --nosize, --noconfig, --noghost, --qf, --queryformat, --hdrid, --pkgid, --fileid, --tid, --triggeredby, --allfiles], value_options: [--qf, --queryformat, --hdrid, --pkgid, --fileid, --tid, --triggeredby, --whatprovides, --whatrequires, --whatconflicts, --whatobsoletes, --whatrecommends, --whatsuggests, --whatsupplements, --whatenhances], without: ["--specfile*", "--pipe*", "--eval*", -E, "--define*", "--predefine*", "--load*", -D, "--macros*", "--rcfile*", "--root*", "--dbpath*", "--install*", "--upgrade*", "--erase*", "--freshen*", "--reinstall*", -U, -F, "--import*", "--addsign*", "--resign*", "--rebuilddb*", "--initdb*", "--setperms*", "--setugids*", "--restore*"], check: no_shell_macro, note: "rpm -q など（問い合わせ・確かめに使うオプションだけを許す。マクロを読み込む --define・--predefine・--load・--macros・--rcfile・--eval・--pipe・--root・--dbpath などは外す）"}
   - {command: dpkg, with_any: [-l, -L, -s, -S, -p, -W, -C, -V, --list, --listfiles, --status, --search, --print-avail, --get-selections, --audit, --verify], without: [-i, -r, -P, --install, --remove, --purge, --configure, --unpack], note: "dpkg -l・-L・-s など"}
-  - {command: apt, subcommand: "list|show|search|policy|showpkg|depends|rdepends", note: "apt list・show など"}
+  - {command: apt, subcommand: "list|show|search|policy|showpkg|depends|rdepends", without: [-c, "--config-file*", -o, "--option*"], flags: [-a, --all-versions, --installed, --upgradable, --manual-installed, -q, --quiet, --full, --names-only], note: "apt list・show など（設定を変える -c・-o は外す）"}
   - {command: [apt, apt-get], subcommand: "install|remove|purge|upgrade|dist-upgrade|full-upgrade|autoremove|reinstall|build-dep", with_any: [-s, --simulate, --just-print, --dry-run, --recon, --no-act], check: apt_simulate_without_value, args_none: ["[Yy][Ee][Ss]", "[Nn][Oo]", "[Tt][Rr][Uu][Ee]", "[Ff][Aa][Ll][Ss][Ee]", "[Ww][Ii][Tt][Hh]", "[Ww][Ii][Tt][Hh][Oo][Uu][Tt]", "[Oo][Nn]", "[Oo][Ff][Ff]", "[Ee][Nn][Aa][Bb][Ll][Ee]", "[Dd][Ii][Ss][Aa][Bb][Ll][Ee]", "0", "1"], only_options: [-s, -y, -q, -V, -f, -m, --simulate, --just-print, --dry-run, --recon, --no-act, --yes, --assume-yes, --quiet, --no-install-recommends, --install-recommends, --only-upgrade, --purge, --auto-remove, --autoremove, --fix-broken, --ignore-missing, --fix-missing, --verbose-versions, --target-release, --default-release, --no-upgrade], value_options: [--target-release, --default-release], note: "試しに流すだけ（-s・--simulate・--dry-run など。何も入れ替えない）。apt は -s の直後の no・false・off などと、--simulate=no の形を「試しに流さない」と読むので、そうした形と、-ts のように値を取る短い -t と束ねた形は外す。-o・-c・-d などの設定を変える・取り寄せるオプションが付いた形も参照系にしない"}
-  - {command: apt-cache, subcommand: "policy|show|search|depends|rdepends|showpkg|madison|stats|pkgnames|dump", note: "apt-cache"}
-  - {command: [dnf, yum], subcommand: ["list|info|repolist|search|provides|whatprovides|repoquery|check-update|deplist|updateinfo", "history list|info?"], note: "list・info・repolist など"}
+  - {command: apt-cache, subcommand: "policy|show|search|depends|rdepends|showpkg|madison|stats|pkgnames|dump", without: [-c, "--config-file*", -o, "--option*", -p, "--pkg-cache*", -s, "--src-cache*"], flags: [-q, --quiet, -n, --names-only, -f, --full, -a, --all-versions, -i, --important, --installed, --recurse], note: "apt-cache（設定を変える -c・-o と、キャッシュのファイルを指す -p・-s は外す）"}
+  - {command: [dnf, yum], subcommand: ["list|info|repolist|search|provides|whatprovides|repoquery|check-update|deplist|updateinfo", "history list|info?"], without: [-c, "--config*", "--setopt*", "--installroot*", "--pluginpath*"], value_options: [-x, --exclude, --enablerepo, --disablerepo, --repo, --repoid, --releasever, -d, --debuglevel, -e, --errorlevel], flags: [-q, --quiet, -v, --verbose, -C, --cacheonly, --installed, --available, --all, --upgrades, --extras, --obsoletes, --recent, --showduplicates, --refresh], note: "list・info・repolist など（設定やプラグインの場所を変える -c・--setopt・--installroot・--pluginpath は外す）"}
   - {command: snap, subcommand: "list|info|find|services|changes|version|connections", note: "snap list"}
-  - {command: [pip, pip3], subcommand: "list|show|freeze|check|inspect", note: "pip list・show"}
+  - {command: [pip, pip3], subcommand: "list|show|freeze|check|inspect", without: ["--log*", "--log-file*", "--python*"], flags: [-q, --quiet, -v, --verbose, --disable-pip-version-check, --no-color, --no-input, --isolated, --require-virtualenv], note: "pip list・show（ログをファイルへ書く --log と、別の処理系を動かす --python は外す）"}
   # コンテナ
   - command: [docker, podman]
     subcommand:
@@ -120,11 +125,15 @@ read:
       - "image ls|list|inspect|history"
       - "system df|info"
     value_options: [-H, --host, -c, --context, --config, -l, --log-level, --tail, -n, --since, --until, -f, --filter, --format]
-    note: "状態を見るサブコマンドだけ（logs -f・stats の --no-stream なしは参照系のまま「終わらない」の印を付ける）"
+    flags: [-D, --debug]
+    without: [-H, "--host*", "--config*"]
+    note: "状態を見るサブコマンドだけ（logs -f・stats の --no-stream なしは参照系のまま「終わらない」の印を付ける。別のデーモンへつなぐ -H と、別の設定を読む --config は外す）"
   - command: kubectl
     subcommand: ["get|describe|logs|top|version|api-resources|api-versions|cluster-info|explain|events", "config view|current-context|get-contexts|get-clusters|get-users", "auth can-i"]
-    value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, --cluster, --user, -l, --selector, -o, --output, -c, --container, --tail, --since, --since-time, --field-selector]
-    note: "状態を見るサブコマンドだけ（logs -f・get -w は参照系のまま「終わらない」の印を付ける。config view --raw は秘密ファイルの印）"
+    value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, --cluster, --user, -l, --selector, -o, --output, -c, --container, --tail, --since, --since-time, --field-selector, -v, --v]
+    flags: [-A, --all-namespaces]
+    without: ["--kubeconfig*", -s, "--server*", "--cache-dir*", "--output-directory*"]
+    note: "状態を見るサブコマンドだけ（logs -f・get -w は参照系のまま「終わらない」の印を付ける。config view --raw は秘密ファイルの印。別の設定を読む --kubeconfig（中の exec でコマンドを動かせる）・別のサーバーへ送る -s・ファイルを書く --cache-dir・--output-directory は外す）"
 
 # ---------------------------------------------------------------------------
 # 危険（当たれば読み取りの一覧は見ない）
@@ -134,7 +143,12 @@ danger:
   - {command: rm, with_any: [-r, -R, --recursive, "--no-preserve-root*"], note: "再帰して消す"}
   - {command: ["mkfs*", mke2fs, mkswap, wipefs, shred], note: "ディスクの中身を壊す"}
   - {command: dd, args_any: ["of=*"], note: "of= に書き出す"}
-  - {command: [fdisk, sfdisk, gdisk, sgdisk, cfdisk, parted], without: [-l, --list], note: "パーティションを変える（-l だけなら参照系）"}
+  - {command: [fdisk, gdisk], without: [-l, --list], note: "パーティションを変える（-l があれば参照系）"}
+  - {command: cfdisk, note: "全画面でパーティションを変える"}
+  - {command: parted, without: [-l, --list], note: "パーティションを変える（-l だけなら参照系）"}
+  - {command: parted, with_any: [-l, --list], min_args: 1, note: "-l にデバイスや命令を付けた形（何をするか決められないので危険）"}
+  - {command: sfdisk, check: sfdisk_changes, note: "パーティションを変える（一覧・情報を出すオプションだけの形は参照系。-l があっても --delete などがあれば危険）"}
+  - {command: sgdisk, check: sgdisk_changes, note: "パーティションを変える（-p・-v・-i・-O・-L だけの形は参照系。-l は控えを読み込んで書く --load-backup）"}
   - {command: [lvremove, vgremove, pvremove], note: "論理ボリュームなどを消す"}
   - {command: mdadm, with_any: ["--zero-superblock"], note: "RAID の情報を消す"}
   - {command: crontab, with_any: [-r], note: "crontab を消す"}
@@ -142,16 +156,21 @@ danger:
   - {command: [chmod, chown, chgrp], with_any: [-R, --recursive], note: "再帰して権限・持ち主を変える"}
   - {command: [tee, truncate], check: writes_to_danger_target, note: "/etc/ などの危険な書き先へ書く"}
   - {command: [cp, mv, install, ln], check: destination_is_danger_target, note: "/dev/sd*・/etc/ などの危険な書き先へ書く（書き先は最後の引数か -t の値）"}
+  - {command: [rm, rmdir, unlink], check: writes_to_danger_target, note: "/etc/ などの危険な場所のファイルを消す"}
+  - {command: mv, check: moves_danger_directory, note: "/etc そのものや /dev/sda などの危険な場所を、ほかへ動かす（mv /etc /tmp/x）"}
   # 再起動・停止
   - {command: [reboot, shutdown, halt, poweroff, telinit, kexec], note: "再起動・停止"}
   - {command: init, args_any: ["0", "6"], note: "init 0・6"}
-  - {command: systemctl, subcommand: "reboot|poweroff|halt|kexec|rescue|emergency|isolate|suspend|hibernate|hybrid-sleep|soft-reboot", value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root], note: "再起動・停止・動作モードの切り替え"}
+  - {command: systemctl, subcommand: "reboot|poweroff|halt|kexec|rescue|emergency|isolate|suspend|hibernate|hybrid-sleep|soft-reboot|suspend-then-hibernate|sleep|exit", value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root], note: "再起動・停止・動作モードの切り替え"}
+  - {command: systemctl, subcommand: "start|restart|try-restart|reload-or-restart|try-reload-or-restart|condrestart|force-reload|set-default|enable|reenable", args_any: ["*reboot.target", poweroff.target, halt.target, kexec.target, rescue.target, emergency.target, ctrl-alt-del.target, shutdown.target, exit.target, suspend.target, hibernate.target, hybrid-sleep.target, suspend-then-hibernate.target, sleep.target, "systemd-reboot.service", "systemd-poweroff.service", "systemd-halt.service", "systemd-kexec.service", "systemd-soft-reboot.service", "systemd-suspend*.service", "systemd-hibernate.service", "systemd-hybrid-sleep.service"], value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root], note: "再起動・停止の対象（reboot.target など）を動かす・既定にする"}
   # 全体に効く
   - {command: kill, check: kill_targets_init_or_all, note: "PID 1 か、すべてのプロセス（-1）に送る"}
+  - {command: [pkill, killall], check: kills_everything, note: "root のすべてのプロセス（-u root で名前の形なし）か、何にでも当たる名前の形（. など）に送る"}
   - {command: killall5, note: "すべてのプロセスに送る"}
   - {command: [iptables, ip6tables], with_any: [-F, -X, --flush, --delete-chain], note: "ファイアウォールの全消し"}
   - {command: nft, subcommand: "flush~ ruleset~", note: "ファイアウォールの全消し"}
   - {command: nft, args_any: ["flush*ruleset*"], note: "ファイアウォールの全消し（1語で渡した形）"}
+  - {command: nft, check: nft_script_flushes_ruleset, note: "ファイアウォールの全消し（; で区切った後ろの命令・前のオプションの値に見える形も）"}
   - {command: swapoff, with_any: [-a, --all], note: "すべてのスワップを止める"}
   - {command: sysctl, with_any: [-p, --system, "--load*", -f], note: "設定全体の読み直し"}
 
@@ -160,7 +179,7 @@ danger:
 # ---------------------------------------------------------------------------
 change:
   - {command: systemctl, subcommand: "start|stop|restart|reload|reload-or-restart|try-restart|force-reload|enable|disable|mask|unmask|daemon-reload|daemon-reexec|set-default|reenable|reset-failed|kill|set-property", value_options: [-t, --type, -p, --property, -n, --lines, -o, --output, --state, -s, --signal, -P, -M, --machine, -H, --host, --root, --kill-whom, --kill-value], note: "サービスの操作"}
-  - {command: service, subcommand: "* start|stop|restart|reload|force-reload|try-restart", note: "サービスの操作"}
+  - {command: service, subcommand: "* start|stop|restart|reload|force-reload|try-restart", check: service_name_is_plain, note: "サービスの操作（名前に / を含む形は、別の場所のスクリプトを動かすので「分類不明」）"}
   - {command: sysctl, with_any: [-w, "--write*"], note: "カーネルの値を書く"}
   - {command: sysctl, args_any: ["*=*"], note: "名前=値でカーネルの値を書く"}
   - {command: [apt, apt-get, dnf, yum], subcommand: "install|remove|purge|upgrade|update|autoremove|dist-upgrade|full-upgrade|erase|reinstall|downgrade|clean|autoclean", note: "パッケージの操作"}
@@ -174,12 +193,12 @@ change:
   - {command: sshd, note: "SSH サーバーの起動など（-T・-t・-G で設定を表示・確かめるだけの形は参照系の一覧が先に当たる。オプションなし・-D・-d・-p など起動する形や、-E・-o・-h を付けた形は変更。決定者の決定 2026-11-19）"}
   - {command: [kill, pkill, killall], note: "プロセスへシグナルを送る（PID 1 と -1 は危険）"}
   - {command: [mount, umount, swapon, swapoff], note: "マウント・スワップの操作"}
-  - {command: timedatectl, subcommand: "set-*", note: "時刻・時間帯を変える"}
+  - {command: timedatectl, subcommand: "set-*", value_options: [-p, --property, -H, --host, -M, --machine], note: "時刻・時間帯を変える"}
   - {command: hostnamectl, subcommand: "set-*", note: "ホスト名などを変える"}
   - {command: hostname, note: "ホスト名を変える（引数なしは参照系）"}
   - {command: date, with_any: [-s, "--set*"], note: "時刻を変える"}
   - {command: crontab, note: "crontab を書き換える（-l は参照系、-r は危険）"}
-  - {command: journalctl, with_any: ["--vacuum*", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--verify", "--interval*", "--force*"], note: "ジャーナルの整理・書き込み"}
+  - {command: journalctl, with_any: ["--vacuum*", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--verify", "--interval*", "--force*", "--cursor-file*"], note: "ジャーナルの整理・書き込み（カーソルをファイルへ書く --cursor-file も）"}
   - {command: dmesg, with_any: [-c, -C, --clear, --read-clear, -D, --console-off, -E, --console-on, -n, "--console-level*"], note: "カーネルログの消去・コンソールの変更"}
   - {command: [modprobe, insmod, rmmod, setenforce], note: "カーネルモジュール・SELinux の操作"}
   # IF・経路・ファイアウォール（管理の経路に触れば「接続が切れるおそれ」の印）
@@ -209,6 +228,29 @@ marks:
       - /etc/gshadow
       - /etc/shadow-
       - /etc/gshadow-
+      - /etc/shadow.bak*
+      - /etc/shadow.old*
+      - /etc/shadow.orig*
+      - /etc/shadow.save*
+      - /etc/shadow.dpkg-*
+      - /etc/shadow.rpm*
+      - /etc/shadow.lock
+      - /etc/shadow~
+      - /etc/gshadow.bak*
+      - /etc/gshadow.old*
+      - /etc/gshadow.orig*
+      - /etc/gshadow.save*
+      - /etc/gshadow.dpkg-*
+      - /etc/gshadow.rpm*
+      - /etc/gshadow.lock
+      - /etc/gshadow~
+      - /etc/sudoers
+      - /etc/sudoers.d/*
+      - /etc/wireguard/*
+      - /proc/*/environ
+      - /proc/kcore
+      - /dev/mem
+      - /dev/kmem
       - /etc/ssh/ssh_host_*_key
       - /etc/NetworkManager/system-connections/*
       - ~/.ssh/id_*
@@ -232,6 +274,9 @@ marks:
       - {command: kubectl, subcommand: "config view", with_any: ["--raw"], value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, --cluster, --user], note: "kubeconfig の中身（鍵・トークン）を出す"}
       - {command: kubectl, check: kubectl_get_shows_secret_data, note: "kubectl get で secret の中身（data）を出す形"}
       - {command: getent, subcommand: "shadow|gshadow", note: "パスワードのハッシュを出す"}
+      - {command: [cat, tac, head, tail, strings, od, hexdump, xxd, base64, grep, egrep, fgrep, dd, less, more], check: names_raw_device, note: "ディスクの生のデバイスやメモリの中身を出す（どんな秘密が入っているか分からない）"}
+      - {command: printenv, note: "環境変数を出す（トークンや鍵が入っていることがある。名前を付けた形も、その値が秘密かどうか分からない）"}
+      - {command: ps, check: ps_shows_environment, note: "プロセスの環境変数を出す（ps e・ps auxe・ps eww）"}
   # 重い読み取り（読み取りのまま印を付ける）
   heavy_read:
     - {command: find, args_any: ["/"], value_options: [-name, -iname, -path, -ipath, -wholename, -regex, -iregex, -type, -xtype, -mtime, -atime, -ctime, -mmin, -amin, -cmin, -newer, -newermt, -size, -user, -group, -uid, -gid, -perm, -maxdepth, -mindepth, -links, -inum, -samefile, -fstype, -printf, -lname, -ilname, -used], note: "/ 全体を探す"}
@@ -239,8 +284,11 @@ marks:
     - {command: [grep, egrep, fgrep, zgrep], with_any: [-r, -R, --recursive, --dereference-recursive], args_any: ["/"], value_options: [-e, -f, -A, -B, -C, -m, --include, --exclude, --exclude-dir], note: "/ 全体を再帰して探す"}
     - {command: rg, args_any: ["/"], note: "/ 全体を探す"}
     - {command: ls, with_any: [-R, --recursive], args_any: ["/"], note: "/ 全体を再帰して並べる"}
-    - {command: journalctl, without: [-n, "--lines*", -S, "--since*", -U, "--until*"], value_options: [-u, -p, -t, -o, -D, -F, -g, -M, -m, --unit, --priority, --identifier, --output, --directory, --grep, --cursor, --after-cursor, -c], note: "期間も行数も指定が無い"}
+    - {command: journalctl, without: [-n, "--lines*", -S, "--since*", -U, "--until*"], value_options: [-u, -p, -t, -o, -D, -F, -g, -M, --unit, --priority, --identifier, --output, --directory, --grep, --cursor, --after-cursor, -c], note: "期間も行数も指定が無い"}
     - {command: dmidecode, note: "ハードウェアの情報を全部読む"}
+    - {command: [cat, tac, strings, od, hexdump, xxd, base64, grep, egrep, fgrep, md5sum, sha1sum, sha256sum, sha512sum], check: names_raw_device, note: "ディスクの生のデバイスやメモリを全部読む"}
+    - {command: [ping, ping6], check: ping_is_heavy, note: "大きなパケット（-s が 1472 より大きい）か、短い間隔（-i が 0.2 秒より短い）"}
+    - {command: kubectl, subcommand: "cluster-info dump", value_options: [-n, --namespace, --context, --kubeconfig, -s, --server, --cluster, --user], note: "クラスタの状態とすべてのログを出す"}
     - {command: tcpdump, note: "パケットを取る"}
   # 接続が切れるおそれ（管理の経路。when：always はいつも、touches_management は管理の IF・アドレス・ゲートウェイの語があるときだけ。分からないときは全部）
   connection_loss:
@@ -265,6 +313,7 @@ marks:
       - {command: [iptables, ip6tables], with_any: [-P, --policy], args_any: [DROP, REJECT], when: always, note: "既定の拒否"}
       - {command: nft, subcommand: "flush~ ruleset~", when: always, note: "ファイアウォールの全消し"}
       - {command: nft, args_any: ["flush*ruleset*"], when: always, note: "ファイアウォールの全消し（1語で渡した形）"}
+      - {command: nft, check: nft_script_flushes_ruleset, when: always, note: "ファイアウォールの全消し（; で区切った後ろの命令も）"}
       - {command: ufw, subcommand: "enable", when: always, note: "ファイアウォールを有効にする"}
       - {command: ufw, subcommand: "default deny|reject", when: always, note: "既定の拒否"}
       - {command: firewall-cmd, with_any: ["--reload", "--complete-reload", "--panic-on"], when: always, note: "ファイアウォールの再読み込み・全遮断"}
@@ -290,6 +339,15 @@ marks:
     - {command: "yes", example: [{before: "yes", after: "timeout 5 yes"}], note: "出力し続ける"}
     - {command: [vi, vim, nano], example: [{before: "vi f", after: "cat f"}], note: "全画面で操作する（AI は操作できず、自分では終わらない）"}
     - {command: [htop, mc], example: [{before: "htop", after: "top -b -n 1"}], note: "全画面で操作する（AI は操作できず、自分では終わらない）"}
+    - {command: [ping, ping6], check: ping_runs_long, value_options: [-c, -w, -i, -s, -t, -I, -W, -m, -M, -Q, -p, -S, -F, -l, -T], example: [{before: "ping -c 100000 h", after: "ping -c 10 h"}], note: "回数がとても多い（-c が 1000 より多く、-w の時間の上限も無い）"}
+    # 標準入力を待つ形（ファイルを渡さず、パイプの左の段で、< なども無い）。端末からの入力を待ち続けて終わらない
+    - {command: [cat, tac, wc, md5sum, sha1sum, sha256sum, sha512sum, strings, base64], max_args: 0, without: ["--files0-from*", --help, --version], check: stdin_is_terminal, example: [{before: "cat", after: "cat /etc/os-release"}], note: "ファイルを渡さず、標準入力を待ち続ける"}
+    - {command: [head, tail], max_args: 0, without: [-f, -F, "--follow*", --help, --version], value_options: [-n, -c, --lines, --bytes], check: stdin_is_terminal, example: [{before: "head -n 5", after: "head -n 5 /etc/os-release"}], note: "ファイルを渡さず、標準入力を待ち続ける"}
+    - {command: sort, max_args: 0, without: ["--files0-from*", --help, --version], value_options: [-k, -t, -T, -S, -o, --key, --field-separator, --temporary-directory, --buffer-size, --output, --parallel, --batch-size], check: stdin_is_terminal, example: [{before: "sort", after: "sort /etc/passwd"}], note: "ファイルを渡さず、標準入力を待ち続ける"}
+    - {command: cut, max_args: 0, without: [--help, --version], value_options: [-d, -f, -c, -b, --delimiter, --fields, --characters, --bytes, --output-delimiter], check: stdin_is_terminal, example: [{before: "cut -d: -f1", after: "cut -d: -f1 /etc/passwd"}], note: "ファイルを渡さず、標準入力を待ち続ける"}
+    - {command: tr, without: [--help, --version], check: stdin_is_terminal, example: [{before: "tr a b", after: "echo abc | tr a b"}], note: "tr はファイルを取らず、いつも標準入力を待つ"}
+    - {command: [grep, egrep, fgrep], max_args: 1, without: [-e, -f, "--regexp*", "--file*", -r, -R, "--recursive", "--dereference-recursive", --help, -V, --version], value_options: [-A, -B, -C, -m, -d, -D, --max-count, --include, --exclude, --exclude-dir, --label, --context, --after-context, --before-context], check: stdin_is_terminal, example: [{before: "grep x", after: "grep x /var/log/syslog"}], note: "ファイルを渡さず、標準入力を待ち続ける"}
+    - {command: [grep, egrep, fgrep], max_args: 0, with_any: [-e, -f, "--regexp*", "--file*"], without: [-r, -R, "--recursive", "--dereference-recursive", --help, -V, --version], value_options: [-e, -f, --regexp, --file, -A, -B, -C, -m, -d, -D, --max-count, --include, --exclude, --exclude-dir, --label, --context, --after-context, --before-context], check: stdin_is_terminal, example: [{before: "grep -e x", after: "grep -e x /var/log/syslog"}], note: "ファイルを渡さず、標準入力を待ち続ける"}
 
 # リダイレクト（>・>>・tee）の書き先が、これに当たれば危険（それ以外のファイルへの書き込みは変更）
 redirect_danger_targets:
@@ -297,6 +355,17 @@ redirect_danger_targets:
   - /dev/sd*
   - /dev/nvme*
   - /dev/vd*
+  - /dev/xvd*
+  - /dev/hd*
+  - /dev/mmcblk*
+  - /dev/mapper/*
+  - /dev/md*
+  - /dev/dm-*
+  - /dev/nbd*
+  - /dev/disk/*
+  - /dev/mem
+  - /dev/kmem
+  - /dev/port
   - /proc/sysrq-trigger
 
 # 終了コード1を想定どおりとするコマンド（ADR-0013 決定2。REQ-37）。Linux の終了コードは0以外を「想定外」として止めるが、

@@ -97,7 +97,17 @@ def check_new_passphrase(passphrase: object) -> str:
         raise CpconfError("passphrase_invalid", f"パスフレーズは {MAX_PASSPHRASE_CHARS} 文字までにしてください")
     if _CONTROL.search(passphrase):
         raise CpconfError("passphrase_invalid", "パスフレーズに改行・タブなどの制御文字は使えません")
+    if not _utf8_ok(passphrase):  # 対になっていないサロゲート：鍵を作るときに UTF-8 にできず、生の例外で落ちるため
+        raise CpconfError("passphrase_invalid", "パスフレーズに使えない文字があります")
     return passphrase
+
+
+def _utf8_ok(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _b64(raw: bytes) -> str:
@@ -264,7 +274,7 @@ def decode(raw: bytes, passphrase: str | None) -> tuple[Header, dict[str, Any]]:
         raise CpconfError("wrong_passphrase", WRONG_OR_BROKEN)
     if not isinstance(passphrase, str) or not passphrase:
         raise CpconfError("passphrase_required", "このファイルは暗号化されています。パスフレーズが要ります")
-    if len(passphrase) > MAX_PASSPHRASE_CHARS:
+    if len(passphrase) > MAX_PASSPHRASE_CHARS or not _utf8_ok(passphrase):  # UTF-8 にできない合言葉は、書き出しで使えないので必ず違う
         raise CpconfError("wrong_passphrase", WRONG_OR_BROKEN)
     header_json = {key: value for key, value in document.items() if key != "data"}
     key = _derive(passphrase, salt, params)

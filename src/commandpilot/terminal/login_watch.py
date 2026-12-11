@@ -34,11 +34,14 @@ from commandpilot.terminal.autologin import (
     NOTICE_SECRET_UNAVAILABLE,
     NOTICE_SEND_TIMEOUT,
     NOTICE_SEND_UNKNOWN,
+    MESSAGE_CUE_GONE,
     MESSAGE_SEND_TIMEOUT,
     MESSAGE_SEND_UNKNOWN,
+    NOTICE_CUE_GONE,
     SEND_PASSWORD,
     AutoLogin,
     LoginAction,
+    classify_line,
     compile_cues,
     is_cue,
 )
@@ -47,11 +50,13 @@ from commandpilot.terminal.sendport import (
     DROP_AI_TURN,
     DROP_CLOSED,
     DROP_HELD,
+    DROP_STALE,
     KEYS,
     KIND_AI_TURN,
     KIND_AUTOLOGIN,
     KIND_CLOSED,
     KIND_PRIVILEGED,
+    LOGIN,
     PRIVILEGED_ASK,
     PRIVILEGED_CLOSE,
     SENT,
@@ -219,8 +224,13 @@ class LoginWatch:
             self._wake.set()
 
     def on_sent(self, source: str, text: str, name: str | None = None) -> None:
-        """機器へ書けた文字の受け口。人の打鍵（KEYS）だけを見る。Enter があれば、見張りを（また）始める。"""
-        if source != KEYS or not text:
+        """機器へ書けた文字の受け口。人の打鍵（KEYS）を見る。Enter があれば、見張りを（また）始める。
+        人が Enter 以外の文字を打った・貼り付け・登録コマンド・AI が送ったときは、人が引き取ったので自動ログインを終える（2026-12-09）。"""
+        if not text or source == LOGIN:
+            return
+        if source != KEYS:
+            if self._machine is not None:
+                self._machine.human_typed()
             return
         cancel: _Ask | None = None
         with self._lock:
@@ -231,8 +241,11 @@ class LoginWatch:
                 self._enter_mark = self._newlines
                 self._priv_until = self._clock() + self._enable_watch
                 self._priv_active = self._spec.read_enable is not None
-        if self._machine is not None and ("\r" in text or "\n" in text):
-            self._machine.human_enter()
+        if self._machine is not None:
+            if text.strip("\r\n"):
+                self._machine.human_typed()  # Enter 以外の文字：人がユーザー名・コマンドを打っている
+            else:
+                self._machine.human_enter()
         if cancel is not None:
             self._emit_close(cancel.ask_id, CLOSE_TYPED)
         self._wake.set()
@@ -265,9 +278,16 @@ class LoginWatch:
         if typed or self._stop.is_set() or self._session.is_ai_turn or not self._password_cue_now():
             self._emit_close(pending.ask_id, CLOSE_STALE)
             return ANSWER_STALE
-        result = self._send_secret(self._spec.read_enable, WHAT_ENABLE)
-        self._emit_close(pending.ask_id, CLOSE_SENT if result == ANSWER_SENT else CLOSE_FAILED)
+        keys = pending.keys
+        result = self._send_secret(self._spec.read_enable, WHAT_ENABLE, guard=lambda: self._keys_unchanged(keys))
+        self._emit_close(pending.ask_id, CLOSE_SENT if result == ANSWER_SENT else
+                         CLOSE_STALE if result == ANSWER_STALE else CLOSE_FAILED)
         return result
+
+    def _keys_unchanged(self, keys: int) -> bool:
+        """人の打鍵の数が、合図を見たときから変わっていないか（送信の口が秘密を書く直前に呼ぶ）。"""
+        with self._lock:
+            return self._keys == keys
 
     def _password_cue_now(self) -> bool:
         snapshot = self._screen.snapshot(self._snapshot_wait)
@@ -309,6 +329,8 @@ class LoginWatch:
         priv = self._priv_watching()
         if not auto and not priv:
             return
+        with self._lock:
+            keys = self._keys  # 写しを取る前の人の打鍵の数（書く直前に、変わっていないかを確かめる）
         snapshot = self._screen.snapshot(self._snapshot_wait)
         if isinstance(snapshot, ScreenUnavailable):
             if snapshot.reason == "broken":
@@ -325,26 +347,39 @@ class LoginWatch:
         line = "" if snapshot.in_alternate_screen else snapshot.cursor_left_text
         if auto and self._machine is not None:
             action = self._machine.observe(line, newlines) if line else None
-            self._handle(action if action is not None else self._machine.tick())  # 合図が無くても時間は進める
+            self._handle(action if action is not None else self._machine.tick(), keys)  # 合図が無くても時間は進める
         if priv and self._machine_done():
             self._priv_step(line, newlines)
 
     def _machine_done(self) -> bool:
         return self._machine is None or self._machine.finished
 
-    def _handle(self, action: LoginAction | None) -> None:
+    def _handle(self, action: LoginAction | None, keys: int | None = None) -> None:
         if action is None:
             return
         if action.kind == "notify":
             self._emit_notice(action.code, action.message)
             return
         what = action.what
+        guard = (lambda: self._keys_unchanged(keys)) if keys is not None else None
+        confirm = lambda: self._cue_still_shown(what)  # noqa: E731 - 秘密を読んだあと、送る直前の確かめ
         if what == SEND_PASSWORD:
-            result = self._send_secret(self._spec.read_password, SEND_PASSWORD)
+            result = self._send_secret(self._spec.read_password, SEND_PASSWORD, guard=guard, confirm=confirm)
         else:
-            result = self._send_secret(self._username_reader, WHAT_USERNAME)
+            result = self._send_secret(self._username_reader, WHAT_USERNAME, guard=guard, confirm=confirm)
         if result != ANSWER_SENT:
             self._machine_stop()
+
+    def _cue_still_shown(self, what: str) -> bool:
+        """送る直前に、新しい写しでも同じ合図（ユーザー名・パスワードの形）が出ているか（2026-12-09 バグ調査：見てから書くまでの間に
+        画面が変わっていたら送らない）。"""
+        machine = self._machine
+        if machine is None:
+            return False
+        snapshot = self._screen.snapshot(self._snapshot_wait)
+        if not isinstance(snapshot, ScreenSnapshot) or snapshot.in_alternate_screen:
+            return False
+        return classify_line(snapshot.cursor_left_text, machine.username_cues, machine.password_cues) == what
 
     def _username_reader(self) -> str | None:
         return self._spec.username
@@ -365,8 +400,11 @@ class LoginWatch:
 
     # ---------------------------------------------------------------- 送る・知らせる
 
-    def _send_secret(self, reader: SecretReader | None, what: str) -> str:
-        """秘密を読んで、送信の口のログインの口で送る。読んだ文字は送ったら捨てる。返り値は ANSWER_SENT・ANSWER_FAILED。"""
+    def _send_secret(self, reader: SecretReader | None, what: str, *, guard: Callable[[], bool] | None = None,
+                     confirm: Callable[[], bool] | None = None) -> str:
+        """秘密を読んで、送信の口のログインの口で送る。読んだ文字は送ったら捨てる。返り値は ANSWER_SENT・ANSWER_STALE・ANSWER_FAILED。
+
+        `confirm` は秘密を読んだあと・頼む直前に、`guard` は送信の口が書く直前に呼ぶ確かめ（偽なら送らない。合図が消えた・人が打った）。"""
         if reader is None:
             self._emit_notice(NOTICE_NO_PASSWORD, MESSAGE_NO_PASSWORD)
             return ANSWER_FAILED
@@ -375,10 +413,15 @@ class LoginWatch:
         except Exception:  # 保管庫が読めない：例外の文は出さない（項目名を知らせるのは資格情報の側）
             self._emit_notice(NOTICE_SECRET_UNAVAILABLE, self._unavailable_message())
             return ANSWER_FAILED
-        if not text:
+        # ログインのパスワードの空は「パスワードなし」（Enter だけ送る。決定者 2026-12-09）。ユーザー名・特権のパスワードの空は送らない
+        if not text and what != SEND_PASSWORD:
             self._emit_notice(NOTICE_NO_PASSWORD, MESSAGE_NO_PASSWORD)
             return ANSWER_FAILED
-        ticket = self._session.send_login(text, what)
+        if confirm is not None and not confirm():
+            del text
+            self._emit_notice(NOTICE_CUE_GONE, MESSAGE_CUE_GONE)
+            return ANSWER_STALE
+        ticket = self._session.send_login(text, what, guard=guard) if guard is not None else self._session.send_login(text, what)
         del text
         outcome = ticket.wait(self._send_wait)
         if outcome is None:
@@ -392,6 +435,9 @@ class LoginWatch:
             return ANSWER_SENT
         if outcome is None or outcome == UNKNOWN:
             self._emit_notice(NOTICE_SEND_UNKNOWN, MESSAGE_SEND_UNKNOWN)  # 送れたかどうか分からない。手で打ち直すようには言わない
+        elif ticket.reason == DROP_STALE:
+            self._emit_notice(NOTICE_CUE_GONE, MESSAGE_CUE_GONE)
+            return ANSWER_STALE
         elif ticket.reason in (DROP_AI_TURN, DROP_HELD):
             self._emit_notice(NOTICE_BLOCKED, MESSAGE_BLOCKED)
         elif ticket.reason != DROP_CLOSED:

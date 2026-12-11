@@ -55,7 +55,8 @@ def test_mac_returns_none_when_appkit_is_missing_or_fails():
 
 def test_the_module_loads_without_appkit_and_loading_it_is_lazy():
     assert clipboard._load_appkit is not None  # AppKit は関数の中で読む（モジュールを読み込むだけでは読まない）
-    source = open(clipboard.__file__, encoding="utf-8").read()
+    with open(clipboard.__file__, encoding="utf-8") as handle:
+        source = handle.read()
     head = source.split("def _load_appkit")[0]
     assert "import AppKit" not in head
 

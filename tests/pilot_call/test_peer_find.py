@@ -55,7 +55,8 @@ class World:
             return self.launch
 
         values = {"frozen": True, "platform": "darwin", "executable": Path("/Users/tester/Apps/CommandPilot.app/Contents/MacOS/commandpilot-gui"),
-                  "home": Path("/Users/tester"), "launch_services": launch, "probe": probe, "is_file": lambda p: p in self.files}
+                  "home": Path("/Users/tester"), "launch_services": launch, "probe": probe, "is_file": lambda p: p in self.files,
+                  "trusted": lambda cli, container: None}  # 偽の場所は、持ち主・書き込み権の確かめを通さない（確かめは test_bughunt_peer_trust.py）
         values.update(self.more)
         values.update(more)
         return Environment(**values)

@@ -38,9 +38,8 @@ class Step:
         if self.reply is not None:
             if not isinstance(self.reply, str):
                 raise TypeError("reply は文字（か None）にします")
-            if "\n" in self.reply or "\r" in self.reply or any(
-                char != "\t" and unicodedata.category(char) == "Cc" for char in self.reply
-            ):
+            # タブも断る（機器の補完で、承認した答えと違う文字が入るおそれがある）
+            if "\n" in self.reply or "\r" in self.reply or any(unicodedata.category(char) == "Cc" for char in self.reply):
                 raise ValueError("reply は1行だけで、制御文字を含められません")
         if not isinstance(self.commands, tuple) or not all(isinstance(command, str) for command in self.commands):
             raise TypeError("commands は文字の組（tuple）にします")

@@ -17,6 +17,7 @@ Claude 5.5 系・Fable 5.1 の単価は確認できなかったので空（None�
 
 from __future__ import annotations
 
+import math
 import re
 import urllib.parse
 from dataclasses import dataclass
@@ -65,7 +66,7 @@ SOURCE_INFERRED = "inferred"  # 形式から推した
 SOURCE_DEFAULT = "default"  # 既定
 
 _API_FORMATS_WITH_TOKENS = frozenset({CHAT_COMPLETIONS, RESPONSES, ANTHROPIC_MESSAGES})
-_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})  # http を許す手元の送り先（llm/clients/http_json.py の LOOPBACK_HOSTS と同じ）
 
 KIND_NAMES = {
     LIMIT_YEN: "費用",
@@ -134,7 +135,7 @@ def _host_of(url: str | None) -> str | None:
 
 
 def is_local_llm(profile: LlmProfile) -> bool:
-    """ローカルの LLM か（接続先、custom-http-json なら送り先の URL のホストが 127.0.0.1 か localhost）。"""
+    """ローカルの LLM か（接続先、custom-http-json なら送り先の URL のホストが 127.0.0.1・::1・localhost）。"""
     url = profile.custom.url if profile.api_format == CUSTOM_HTTP_JSON and profile.custom is not None else profile.base_url
     host = _host_of(url)
     return host is not None and host.lower() in _LOCAL_HOSTS
@@ -241,13 +242,26 @@ def resolve_limit(profile: LlmProfile, settings: LlmUsageSettings) -> ResolvedLi
 
 
 def tokens_text(count: int | float) -> str:
-    """トークン数を日本語の単位で書く（1,200,000 → 「120万」、20,000,000 → 「2,000万」、150,000,000 → 「1.5億」、1,234 → 「1,234」）。"""
+    """トークン数を日本語の単位で書く（1,200,000 → 「120万」、20,000,000 → 「2,000万」、150,000,000 → 「1.5億」、1,234 → 「1,234」）。
+
+    端数は切り捨てる（上限に届いていない数が、上限と同じに見えないように）。
+    """
     number = int(count)
     if number >= 100_000_000:
-        return f"{number / 100_000_000:,.1f}".rstrip("0").rstrip(".") + "億"
+        tenths = number // 10_000_000  # 0.1億の単位で切り捨て
+        return f"{tenths // 10:,}" + (f".{tenths % 10}" if tenths % 10 else "") + "億"
     if number >= 10_000:
         return f"{number // 10_000:,}万"
     return f"{number:,}"
+
+
+def yen_text(amount: float, *, up: bool = False) -> str:
+    """円の額を整数の円で書く（3桁ごとの「,」）。使った額は切り捨て、上限の額は切り上げ（up）：2,999.6円を「3,000円」と書かない。"""
+    try:
+        whole = math.ceil(amount) if up else math.floor(amount)
+    except (OverflowError, ValueError):  # 有限でない額
+        return "?"
+    return f"{whole:,}"
 
 
 def usage_line(
@@ -264,8 +278,8 @@ def usage_line(
     上限なし「上限なし（今月 42回・トークン不明）」。
     """
     if kind == LIMIT_YEN:
-        cap = "" if limit_value is None else f"／{limit_value:,.0f}円"
-        return f"今月 {cost_yen:,.0f}円{cap}"
+        cap = "" if limit_value is None else f"／{yen_text(limit_value, up=True)}円"
+        return f"今月 {yen_text(cost_yen)}円{cap}"
     if kind == LIMIT_TOKENS:
         cap = "" if limit_value is None else f"／{tokens_text(limit_value)}トークン"
         return f"今月 {tokens_text(tokens)}トークン{cap}"

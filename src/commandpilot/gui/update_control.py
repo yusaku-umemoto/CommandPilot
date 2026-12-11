@@ -250,9 +250,15 @@ class UpdateControl:
         tabs, ai_runs = self._counts()
         lines = [TEXT_TABS.format(count=tabs), TEXT_AI_RUNS.format(count=ai_runs), TEXT_REOPEN, *self._notes()]
         with self._lock:
-            self._prepared = prepared
+            cancelled = cancel.is_set()  # 確かめた後・覚える前に［やめる］が来た：確認の画面を出さずに捨てる
+            if not cancelled:
+                self._prepared = prepared
             self._busy = False
             self._cancel = None
+        if cancelled:
+            self._discard(prepared)
+            self._send({"type": EVENT_CANCELLED})
+            return
         self._send({"type": EVENT_READY, "version": version, "text": TEXT_CONFIRM.format(version=version), "lines": lines,
                     "tabs": tabs, "ai_runs": ai_runs, "yes": TEXT_YES, "no": TEXT_NO})
 

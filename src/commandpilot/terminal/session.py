@@ -29,6 +29,7 @@ from commandpilot.terminal.decode import DEFAULT_ENCODING, LfToCrLf, StreamDecod
 from commandpilot.terminal.errors import ChannelClosed, Unreachable
 from commandpilot.terminal.connect_text import describe_connect_error, is_not_reached, screen_text
 from commandpilot.terminal.link.hostkey import CONNECT_TIMEOUT
+from commandpilot.terminal.link.telnet import SEND_TIMEOUT as TELNET_SEND_TIMEOUT
 from commandpilot.terminal.link import (
     LinkChannel,
     SerialLink,
@@ -175,7 +176,8 @@ class TerminalSession:
 
     @property
     def size(self) -> tuple[int, int]:
-        return self._size
+        with self._lock:
+            return self._size
 
     @property
     def serial_crlf(self) -> bool:
@@ -369,10 +371,10 @@ class TerminalSession:
         """`send_registered_line` の札の行を、まだ書き始めていなければ取り下げる。"""
         return self._sendport.withdraw_registered(ticket)
 
-    def send_login(self, text: str, what: str) -> SendTicket:
+    def send_login(self, text: str, what: str, guard: Callable[[], bool] | None = None) -> SendTicket:
         """自動ログインのユーザー名・パスワードと、人が選んだ特権のパスワードを送る口（REQ-23。ログインの見張りだけが呼ぶ）。
-        結果は札で返す。送った知らせ・端末ログには `what` の名前だけが渡り、文字は渡らない。"""
-        return self._sendport.send_login(text, what)
+        結果は札で返す。送った知らせ・端末ログには `what` の名前だけが渡り、文字は渡らない。`guard` は書く直前の確かめ（偽なら送らない）。"""
+        return self._sendport.send_login(text, what, guard)
 
     def send_login_ai(self, token: str, text: str, what: str) -> SendTicket:
         """AI の番の合言葉が合うときだけ、乗り込み先へのユーザー名・パスワードを送る口（REQ-65。乗り込みの部品だけが呼ぶ）。"""
@@ -483,8 +485,8 @@ class TerminalSession:
         Telnet は覚えるだけにする（見えない画面の大きさは、設定に関係なく変える）。
         """
         _check_size(columns, rows)
-        self._size = (columns, rows)
         with self._lock:
+            self._size = (columns, rows)
             resize_handlers = list(self._resize_handlers)
         for handler in resize_handlers:  # 見えない画面など。待たずに返る受け口（失敗しても接続の部品への伝達は止めない）
             try:
@@ -506,15 +508,16 @@ class TerminalSession:
     # ---------------------------------------------------------------- 事件
 
     def _emit(self, event: TerminalEvent) -> None:
-        if not self._events_ended:
-            self._events.put(event)
+        with self._lock:  # 終わりの印（None）の後に事件を積まない（_end_events と同じ鍵で見る）
+            if not self._events_ended:
+                self._events.put(event)
 
     def _end_events(self) -> None:
         with self._lock:
             if self._events_ended:
                 return
             self._events_ended = True
-        self._events.put(None)
+            self._events.put(None)
 
     def _notify_loop(self) -> None:
         while True:
@@ -547,6 +550,8 @@ class TerminalSession:
                 pass  # 受け口の失敗で送信を止めない
 
     def _on_write_broken(self) -> None:
+        # 書けなかった：チャネルも閉じる（読みのスレッドも ChannelClosed で止まる。fd・踏み台の接続・COM ポートを開いたままにしない）
+        self._channel.close()
         self._report_closed(CLOSED_DISCONNECTED, self._disconnect_message("送信できず、接続が切れていることが分かりました"))
 
     def _disconnect_message(self, base: str) -> str:
@@ -569,21 +574,30 @@ class TerminalSession:
     def _read_loop(self) -> None:
         decoder = StreamDecoder(self._encoding)
         converter = LfToCrLf()
-        while not self._stop.is_set():
-            try:
-                data = self._channel.read_bytes()
-            except ChannelClosed:
-                if self._stop.is_set():
+        try:
+            while not self._stop.is_set():
+                try:
+                    data = self._channel.read_bytes()
+                except ChannelClosed:
+                    if self._stop.is_set():
+                        return
+                    self._dispatch(self._convert(converter, decoder.finish()))
+                    self._disconnected("接続が切れました")
                     return
-                self._dispatch(self._convert(converter, decoder.finish()))
-                self._sendport.close()
-                self._report_closed(CLOSED_DISCONNECTED, self._disconnect_message("接続が切れました"))
-                return
-            if not data:
-                self._stop.wait(self._poll_seconds)
-                continue
-            self._dispatch(self._convert(converter, decoder.decode(data)))
-            self._wait_for_display()
+                if not data:
+                    self._stop.wait(self._poll_seconds)
+                    continue
+                self._dispatch(self._convert(converter, decoder.decode(data)))
+                self._wait_for_display()
+        except Exception:  # 想定外の失敗（リンクの知らない例外・復号の失敗など）も切断として扱う。黙って読みを止めない（2026-12-09）
+            if not self._stop.is_set():
+                self._disconnected("受信の処理が想定外のエラーで止まったので、接続を閉じました")
+
+    def _disconnected(self, base: str) -> None:
+        """切断を見た：送信の口とチャネルを閉じ（二度閉じても安全）、切断を知らせる。"""
+        self._sendport.close()
+        self._channel.close()
+        self._report_closed(CLOSED_DISCONNECTED, self._disconnect_message(base))
 
     def _convert(self, converter: LfToCrLf, text: str) -> str:
         if self._serial_crlf:
@@ -729,10 +743,15 @@ def open_session(target: Target, *, encoding: str = DEFAULT_ENCODING, enter: str
         case TelnetTarget(host=host, port=port):
             def open_telnet() -> TelnetLink:
                 try:
-                    return TelnetLink.open(host, port, negotiation=TelnetNegotiation(
+                    opened = TelnetLink.open(host, port, negotiation=TelnetNegotiation(
                         term=SSH_TERM, columns=size[0], rows=size[1]), **timeout_options)
                 except OSError as exc:
                     raise Unreachable("connect_failed", describe_connect_error(exc)) from exc
+                try:  # 接続の待ち（10 秒）を送る待ちに残さない（機器の受けが少し詰まっただけで切断にしない。2026-12-09）
+                    opened.sock.settimeout(TELNET_SEND_TIMEOUT)
+                except OSError:
+                    pass
+                return opened
             link = _with_one_retry(open_telnet)
             kind = "telnet"
         case SerialTarget(device=device, baudrate=baudrate):

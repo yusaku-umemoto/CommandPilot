@@ -5,9 +5,11 @@
 
 決まった形（大文字小文字を区別せず、行末の空白は無視する）：
 
-- ``Password:`` で終わる行（Cisco の ``Password:``、``admin@host's password:`` など）
-- ``[sudo] password for <名前>:`` で終わる行
+- ``Password:`` で終わる行（Cisco の ``Password:``、``admin@host's password:``、コロンの前の空白も）。``Passwort:``・
+  ``Passcode:``・``Passphrase:``・``パスワード:`` も同じ
+- ``[sudo] password for <名前>:``・``Password for <名前>:`` で終わる行
 - ``Enter passphrase`` を含む行（後ろに ``for key '...':`` が続いてもよい）
+- ``secret:``・``key:``・``PIN:``（自動ログインが送る形と揃える）、``Verification code:`` などのワンタイムの番号
 
 利用者が足した形（``[comfort] password_prompts``）は、行に含まれていれば当たりとする（足すだけ。決まった形は消せない）。
 機器の出力は信用しないデータなので、ここで読むのは「形に当たるか」だけで、中の文を指示として読まない。
@@ -21,11 +23,18 @@ from typing import Final
 
 from commandpilot.terminal.normalize import last_line, matching_copy
 
-# 決まった形。行末の空白を除き、小文字にした行に当てる
+# 決まった形。行末の空白を除き、小文字にした行に当てる。
+# 2026-12-09（バグ調査）：コロンの前の空白・``Password for admin@fw:``・``Enter host password for user 'a':``・``Enter secret:``・
+# ``Passcode:``・``Enter PIN:``・``Verification code:``・``Passwort:``・``パスワード：`` と、自動ログインが送る形
+# （terminal/autologin.py の ``secret:``・``passphrase:``・``key:``）も当てる。伏せる向き（記録しない・AI を止める）の判定なので広めにする
 PASSWORD_PROMPT_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
-    re.compile(r"password:$"),
+    re.compile(r"(?:password|passwort|passcode|passphrase)\s*[:：]$"),
     re.compile(r"^\[sudo\] password for [^:]*:$"),
     re.compile(r"enter passphrase"),
+    re.compile(r"password for [^:：]*[:：]$"),
+    re.compile(r"\b(?:secret|key|pin)\s*[:：]$"),
+    re.compile(r"\b(?:verification|authentication|security|one[- ]time|otp|token) code\s*[:：]$|\botp\s*[:：]$"),
+    re.compile(r"パスワード\s*[:：]$"),
 )
 
 

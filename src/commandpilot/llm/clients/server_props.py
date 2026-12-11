@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from commandpilot.llm.clients.http_json import NoRedirect
+from commandpilot.llm.clients.reply import MAX_TOKENS_PER_CALL
 
 PROPS_TIMEOUT_SECONDS = 3.0
 MAX_PROPS_BYTES = 256 * 1024
@@ -55,11 +56,14 @@ def read_server_context(base_url: str | None) -> int | None:
                 return None
             raw = response.read(MAX_PROPS_BYTES)
         data: Any = json.loads(raw.decode("utf-8"))
+    except urllib.error.HTTPError as exc:  # 404 など。応答を閉じてから使わない（開いたままにしない）
+        exc.close()
+        return None
     except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
-        # つながらない・時間切れ・404・JSON でない・応答が途中で切れた／状態の行が壊れている（HTTPException は URLError に包まれない）
+        # つながらない・時間切れ・JSON でない・応答が途中で切れた／状態の行が壊れている（HTTPException は URLError に包まれない）
         return None
     settings = data.get("default_generation_settings") if isinstance(data, dict) else None
     n_ctx = settings.get("n_ctx") if isinstance(settings, dict) else None
-    if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx >= 1:
-        return n_ctx
+    if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and 1 <= n_ctx <= MAX_TOKENS_PER_CALL:
+        return n_ctx  # 大きすぎる値は使わない（読める量からの文字数の計算が壊れないように）
     return None

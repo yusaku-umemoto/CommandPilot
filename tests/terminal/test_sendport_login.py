@@ -65,10 +65,19 @@ def test_an_unknown_name_is_refused(make):
     assert link.sent_bytes == b""
 
 
-def test_an_empty_text_is_dropped(make):
+@pytest.mark.parametrize("what", [WHAT_USERNAME, WHAT_ENABLE])
+def test_an_empty_text_is_dropped(make, what):
+    session, link, _events = make()
+    ticket = session.send_login("", what)
+    assert ticket.result == DROPPED and link.sent_bytes == b""
+
+
+def test_an_empty_login_password_sends_only_the_enter(make):
+    # パスワードなし（Enter だけでログインする機器。決定者 2026-12-09）
     session, link, _events = make()
     ticket = session.send_login("", WHAT_PASSWORD)
-    assert ticket.result == DROPPED and link.sent_bytes == b""
+    assert ticket.wait(2) == SENT
+    assert wait_until(lambda: link.sent_bytes == b"\r")
 
 
 def test_hold_drops_it_and_the_notice_has_no_secret_and_no_length(make):

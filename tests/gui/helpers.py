@@ -21,8 +21,11 @@ class FakeScreen:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.scripts: list[str] = []
+        self.drawer: Callable[[dict], None] | None = None  # 2026-12-09：問いの知らせが来たら、並べる前に描き終えた合図を返す（画面の代わり）
 
     def __call__(self, script: str) -> None:
+        if self.drawer is not None and '"type":"ai_ask"' in script:
+            self.drawer(json.loads(script[len(RECEIVER) + 1:-1]))
         with self._lock:
             self.scripts.append(script)
 
@@ -58,6 +61,7 @@ class Rig:
         api_options.setdefault("file_opener", self.opened_files.append)
         self.api = Api(known_hosts=self.known_hosts, log_settings=LogSettings(self.log_directory),
                        notifier=self.notifier, **api_options)
+        self.screen.drawer = lambda event: self.api.ai_drawn(event["gen"], event["id"])
 
     def close(self) -> None:
         self.api._shutdown()

@@ -31,6 +31,7 @@ from commandpilot.llm.clients.custom_http import (
 from commandpilot.llm.clients.http_json import ask_with_retries, build_opener, is_allowed_url, is_valid_key, send_once
 from commandpilot.llm.clients.openai_client import DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SECONDS
 from commandpilot.llm.clients.reply import Reply, ReplyShape
+from commandpilot.llm.clients.reply import LimitedOpener, ensure_utf8  # CommandPilot の直し(vendor.toml。2026-12-09)
 from commandpilot.llm.clients.wire import DEFAULT_WIRE, WireOptions
 
 _sleep = time.sleep  # テストで差し替える
@@ -60,6 +61,7 @@ class CustomHttpJsonClient:
         self._timeout = timeout
         self._max_retries = max_retries
         self._opener = build_opener()
+        self._opener = LimitedOpener(self._opener)  # CommandPilot の直し(vendor.toml):応答の大きさの上限と全体の締め切り
 
     @property
     def model_name(self) -> str:
@@ -94,6 +96,7 @@ class CustomHttpJsonClient:
         payload = render_body(
             self._custom.body, model=self._model, prompt=prompt, max_output_tokens=self._max_output_tokens
         )
+        ensure_utf8(prompt)  # UTF-8 にできない文は送らない(CommandPilot の直し。vendor.toml。LLMResponseError)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = self._headers()
         url = self._custom.url

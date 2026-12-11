@@ -9,14 +9,21 @@
   読めないときも同じ
 - ``protected_setting_manual_edit_found`` は保存した値ではない。まだ画面で確かめていない「見つけた書き換え」として、
   同じ内容を何度も書かないために覚える（画面で確かめて ``protected_setting_changed`` が書かれたら忘れる）
+- 監査ログは1回だけ読み、中身の SHA-256 が前に読んだときと同じなら、前の結果（の写し）を使う。中身が1バイトでも違えば、鎖の確かめから
+  やり直す（大きさや更新日時だけで決めないので、確かめは弱くならない）
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from commandpilot.safety.audit import AuditError, read_audit_log, verify_audit_log
+from commandpilot.safety.audit import AuditError
+from commandpilot.safety.audit.audit import read_audit_bytes, read_audit_data, verify_audit_data
 from commandpilot.safety.audit.kinds import CLI, GUI
 from commandpilot.safety.protected import values
 from commandpilot.safety.protected.values import Key, Value
@@ -43,17 +50,35 @@ class SavedState:
         return values.key_of(place, setting) in self.recorded
 
 
+_CACHE: dict[str, tuple[str, SavedState]] = {}  # 監査ログの場所 → （中身の SHA-256, 読んだ結果）。場所ごとに最後の1つだけ
+_CACHE_LOCK = threading.Lock()
+
+
 def read_saved(audit_file: Path | None) -> SavedState:
     """監査ログから、最後に画面で保存した値を読む。ファイルが無ければ記録なし（すべて初期値）。"""
     if audit_file is None:
         return SavedState()
     try:
-        chain = verify_audit_log(audit_file)
-        if chain.status != "ok":
-            return SavedState(problem=CHAIN_BROKEN_TEXT)
-        reading = read_audit_log(audit_file)
+        data = read_audit_bytes(audit_file)
     except AuditError:
         return SavedState(problem=UNREADABLE_TEXT)
+    key = os.path.abspath(audit_file)
+    digest = hashlib.sha256(data).hexdigest()
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+    if cached is not None and cached[0] == digest:
+        return copy.deepcopy(cached[1])  # 呼び出し側が表を直しても、覚えた結果が変わらないよう写しを返す
+    state = _read_saved_data(data)
+    with _CACHE_LOCK:
+        _CACHE[key] = (digest, copy.deepcopy(state))
+    return state
+
+
+def _read_saved_data(data: bytes) -> SavedState:
+    chain = verify_audit_data(data)
+    if chain.status != "ok":
+        return SavedState(problem=CHAIN_BROKEN_TEXT)
+    reading = read_audit_data(data)
     if reading.unreadable_lines:
         return SavedState(problem=CHAIN_BROKEN_TEXT)
     recorded: dict[Key, Value] = {}

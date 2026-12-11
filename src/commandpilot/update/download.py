@@ -4,7 +4,8 @@ DriftPilot の src/driftpilot/update/download.py から写した(コミット 29
 
 - 取ってくるのは DOWNLOAD_PREFIX で始まる URL だけ(GitHub の Release の配る物)。GET だけで、認証のトークンは使わない。
   TLS は check.ssl_context、プロキシは urllib の既定、転送先(リダイレクト)は https:// だけ(HttpsOnlyRedirect)。
-  1 回の読みの待ち時間は 30 秒。dest の隣の .part に書き、大きさが expected_size と同じときだけ dest に名前を変える
+  1 回の読みの待ち時間は 30 秒。全体の締め切りもある(deadline_seconds。大きさ ÷ 最低の速さ + 余裕。細く出し続ける相手で止まらなくならないように)。
+  dest の隣の .part に書き、大きさが expected_size と同じときだけ dest に名前を変える
 - つなぐ関数(urlopen)は差し替えられる(テストは偽物。本物のネットワークにつながない)
 - extract_zip は、先に全部の項目を確かめ、1 つでも当たれば何も書かずに ContentError
 - copy_app_from_dmg は hdiutil と ditto を引数の一覧で呼ぶ(shell は使わない)。呼ぶ関数(run)は差し替えられる
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -31,6 +33,7 @@ from commandpilot.update.check import (
     INSTALL_WINDOWS_ZIP,
     REASON_FAILED,
     _http_reason,
+    is_plain_url_under,
     ssl_context,
 )
 from commandpilot.update.errors import TEXTS as _T
@@ -49,12 +52,20 @@ SIG_MAX_BYTES = 1024  # SHA256SUMS.txt.sig は 1 KiB まで
 ZIP_MAX_ENTRIES = 20000
 ZIP_MAX_TOTAL_BYTES = 2 * 1024**3
 READ_TIMEOUT_SECONDS = 30
+# 全体の締め切り = 余裕 + 大きさ ÷ 最低の速さ(これより遅い回線では、終わらないものとして諦める)
+TOTAL_BASE_SECONDS = 120
+MIN_BYTES_PER_SECOND = 100 * 1024
 CHUNK_BYTES = 64 * 1024
 PART_SUFFIX = ".part"
 
 # zip の中の形(packaging/build.py の Windows の zip。先頭は CommandPilot/)
 ZIP_ROOT = "CommandPilot"
 ZIP_EXE = "CommandPilot/CommandPilot.exe"
+# Windows が予約している装置の名前(拡張子が付いても、末尾の点・空白が付いても同じ装置を指す)
+_WIN_RESERVED = frozenset(
+    {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"}
+    | {f"{name}{n}" for name in ("com", "lpt") for n in [*"123456789", "\u00b9", "\u00b2", "\u00b3"]}
+)
 ZIP_FORBIDDEN_TOP = ("settings", "data", "_update")  # 設定・データ・更新の作業の場所(配る物に入っていてはいけない。ADR-0005 決定2)
 _S_IFMT = 0o170000
 _S_IFLNK = 0o120000
@@ -75,12 +86,8 @@ def asset_name(kind: str, version: str) -> str:
 
 
 def is_download_url(url: Any) -> bool:
-    """取ってきてよい URL か(DOWNLOAD_PREFIX で始まり、空白・制御文字を含まない)。"""
-    return (
-        isinstance(url, str)
-        and url.startswith(DOWNLOAD_PREFIX)
-        and not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url)
-    )
+    """取ってきてよい URL か(DOWNLOAD_PREFIX の下の素直なパス。``..``・``%2e``・バックスラッシュ・非 ASCII・問い合わせ・断片は断る)。"""
+    return is_plain_url_under(url, DOWNLOAD_PREFIX)
 
 
 class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,6 +123,11 @@ def _remove_quietly(path: Path) -> None:
         pass
 
 
+def deadline_seconds(expected_size: int) -> float:
+    """1 回の取ってくる全体の締め切り(秒)。余裕 + 大きさ ÷ 最低の速さ。"""
+    return TOTAL_BASE_SECONDS + max(expected_size, 0) / MIN_BYTES_PER_SECOND
+
+
 def download(
     url: str,
     dest: Path | str,
@@ -125,6 +137,7 @@ def download(
     cancel: threading.Event | None = None,
     urlopen: Urlopen | None = None,
     timeout: float = READ_TIMEOUT_SECONDS,
+    total_seconds: float | None = None,
 ) -> Path:
     """url を GET して dest に書き、dest を返す。
 
@@ -132,6 +145,7 @@ def download(
     塊ごとに cancel(立っていれば UpdateCancelled)を見て、progress(取れたバイト数)を呼ぶ。expected_size を超えたら
     その場で止める。読み終えて大きさが expected_size と同じときだけ dest に名前を変える(ほかは .part を消し、dest は作らない)。
     HTTP の誤り・つながらない・時間切れは DownloadError(文は REQ-252 の理由の文)。
+    全体の締め切り(total_seconds。省くと deadline_seconds(expected_size))を過ぎたら、塊ごとの確かめで DownloadError にして .part を消す。
     """
     if not is_download_url(url):
         raise IntegrityError
@@ -142,6 +156,8 @@ def download(
     opener = urlopen or default_urlopen
     request = urllib.request.Request(url, headers=request_headers(), method="GET")
     received = 0
+    limit = deadline_seconds(expected_size) if total_seconds is None else total_seconds
+    started = time.monotonic()
     try:
         if cancel is not None and cancel.is_set():
             raise UpdateCancelled
@@ -153,6 +169,8 @@ def download(
                 while True:
                     if cancel is not None and cancel.is_set():
                         raise UpdateCancelled
+                    if time.monotonic() - started > limit:
+                        raise DownloadError(REASON_FAILED)
                     chunk = response.read(CHUNK_BYTES)
                     if not chunk:
                         break
@@ -196,7 +214,13 @@ def _entry_problem(info: zipfile.ZipInfo) -> bool:
     parts = name[:-1].split("/") if name.endswith("/") else name.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return True
-    if len(parts) >= 2 and parts[1].casefold() in ZIP_FORBIDDEN_TOP:
+    # Windows は名前の末尾の点・空白を無かったことにする(``settings.`` は settings)。装置の名前(CON・NUL・COM1 など)は拡張子が付いても装置のまま
+    for part in parts:
+        if part[-1] in ". ":
+            return True
+        if part.split(".")[0].rstrip(" ").casefold() in _WIN_RESERVED:
+            return True
+    if len(parts) >= 2 and parts[1].rstrip(". ").casefold() in ZIP_FORBIDDEN_TOP:
         return True
     if ((info.external_attr >> 16) & _S_IFMT) == _S_IFLNK:  # シンボリックリンク
         return True

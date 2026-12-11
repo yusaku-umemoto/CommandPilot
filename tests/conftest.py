@@ -179,6 +179,33 @@ def memory_place_reset():
     memory.reset()
 
 
+@pytest.fixture(autouse=True)
+def isolated_data_dir(monkeypatch, tmp_path_factory, request):
+    """既定のデータ・設定の置き場所を、テストごとの空のフォルダにする（本物の ~/Library/Application Support を読み書きしない）。
+
+    ``resolve_locations()`` を引数なしで呼ぶと、開発（凍結していない）の動きでは環境変数 ``COMMANDPILOT_DATA`` の下を使う。
+    それを tmp に向ける。テストが自分で setenv・delenv するときは、この fixture の後に動くのでテスト側が勝つ。
+    「環境変数が無いときの既定の場所」を確かめるテストは、自分で ``delenv`` するか、``@pytest.mark.real_data_dir`` を付けて外す。
+    """
+    if request.node.get_closest_marker("real_data_dir") is not None:
+        return None
+    from commandpilot.settings.paths import ENV_DATA
+
+    place = tmp_path_factory.mktemp("commandpilot-data")
+    monkeypatch.setenv(ENV_DATA, str(place))
+    return place
+
+
+@pytest.fixture(autouse=True)
+def close_log_writers(monkeypatch):
+    """端末ログの書き手（ファイルを開いたままにする）を、テストの終わりに必ず閉じる（閉じ忘れの ResourceWarning を防ぐ）。"""
+    from tests.terminal.logs.helpers import close_writers, track_writers
+
+    created = track_writers(monkeypatch)
+    yield
+    close_writers(created)
+
+
 def _refuse_github(url):
     raise OSError(f"テストでは本物の GitHub に接続しません: {url}")
 

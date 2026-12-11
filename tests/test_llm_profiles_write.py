@@ -229,7 +229,7 @@ def test_the_write_goes_through_a_temp_file_in_the_same_folder_and_a_failure_kee
         lp.update_profile(path, other, name="書けない")
     assert seen and Path(seen[0][0]).parent == path.parent and Path(seen[0][1]) == path  # 同じフォルダの一時ファイルから置き換える
     assert path.read_bytes() == before  # 元のファイルは残る
-    assert [p.name for p in path.parent.iterdir() if p.name != path.name] == []  # 一時ファイルは残さない
+    assert [p.name for p in path.parent.iterdir() if p.name not in (path.name, f".{path.name}.lock")] == []  # 一時ファイルは残さない（排他のロックファイルだけが増える）
     assert "書けません" in str(info.value)
     monkeypatch.setattr(os, "replace", real_replace)
     lp.update_profile(path, other, name="書ける")
@@ -342,5 +342,5 @@ def test_the_profiles_are_written_to_the_local_file_in_every_storage_mode(tmp_pa
         done = settings.add("default", {"name": "既定", "api_format": "chat-completions", "model": "", "base_url": "", "wire": {}}, "openai")
         assert done["ok"] and (root / "settings" / "llm-profiles.json").is_file()
         assert [row["name"] for row in settings.view()["profiles"]] == ["既定", "OpenAI"]
-        # ほかの置き場（機器一覧など）には触れない。足したプロファイルには、キーが無いことを秘密でない控えに書く（REQ-69。控えと排他のファイルだけが増える）
-        assert sorted(item.name for item in (root / "settings").iterdir()) == [".secret-index.lock", "llm-profiles.json", "secret-index.json"]
+        # ほかの置き場（機器一覧など）には触れない。足したプロファイルには、キーが無いことを秘密でない控えに書く（REQ-69。控えと排他のファイルだけが増える。プロファイルの排他のファイルも）
+        assert sorted(item.name for item in (root / "settings").iterdir()) == [".llm-profiles.json.lock", ".secret-index.lock", "llm-profiles.json", "secret-index.json"]

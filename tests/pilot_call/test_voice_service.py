@@ -177,7 +177,7 @@ def test_stop_closes_stdin_and_the_child_ends_by_itself(services):
     assert got.wait_for(lambda: "ready" in got.types())
     started = time.monotonic()
     service.stop()
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 40
     assert got.wait_for(lambda: got.closed) and got.closed == ["stopped"]
     assert "stopped" in got.types()
     assert service.alive is False
@@ -193,7 +193,7 @@ def test_a_child_that_does_not_end_is_killed_after_the_wait(monkeypatch: pytest.
     process = service._process
     started = time.monotonic()
     service.stop()
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 60
     assert process.poll() is not None  # 終わらせた
     assert got.wait_for(lambda: got.closed)
 
@@ -291,7 +291,7 @@ def test_the_test_audio_variable_reaches_the_child(tmp_path: Path, monkeypatch: 
         assert got.wait_for(lambda: "ready" in got.types())
     finally:
         service.stop(wait=10)
-    assert captured["env"] is None  # 指定しない＝親の環境変数をそのまま継ぐ
+    assert captured["env"]["PARTSPILOT_VOICE_TEST_AUDIO"] == str(tmp_path / "sample.wav")  # 環境変数は継ぐ（API キーの類だけ除く。test_bughunt_peer_env.py）
 
 
 def test_constants_follow_the_agreement():

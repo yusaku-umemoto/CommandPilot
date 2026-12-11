@@ -75,7 +75,7 @@ def test_the_start_button_goes_through_the_confirm_window_when_something_is_atta
 def test_the_api_doors_of_the_attachment_part_are_listed_and_the_csp_still_allows_data_images_only_for_images():
     for name in ("ai_attach_file", "ai_attach_remove", "ai_attach_options", "ai_attach_preview", "ai_attach_cancel"):
         assert name in PUBLIC_NAMES and f"api().{name}(" in JS
-    assert len(PUBLIC_NAMES) == 137
+    assert len(PUBLIC_NAMES) == 138
     csp = re.search(r'Content-Security-Policy"\s+content="([^"]+)"', HTML)
     assert csp is not None and "img-src" in csp.group(1) and "data:" in csp.group(1)
     assert "unsafe-inline" not in csp.group(1).split("script-src")[1].split(";")[0]  # CSP は変えない

@@ -26,6 +26,7 @@ PARITIES: Final = {
     "space": serial.PARITY_SPACE,
 }
 FLOW_CONTROLS: Final = ("none", "rtscts", "xonxoff")  # DSR/DTR のフロー制御は使わない
+WRITE_TIMEOUT: Final = 60.0  # 書く待ちの上限（秒。2026-12-09。CTS が落ちたまま・XOFF のままで、送りがいつまでも戻らないことを防ぐ。越えたら切断として扱う）
 _BYTESIZES: Final = {7: serial.SEVENBITS, 8: serial.EIGHTBITS}
 _STOPBITS: Final = {1: serial.STOPBITS_ONE, 2: serial.STOPBITS_TWO}
 
@@ -79,6 +80,7 @@ class SerialLink:
             return cls._open_with(device, baudrate, settings)
         port = serial.serial_for_url(device, baudrate=baudrate, bytesize=serial.EIGHTBITS,
                                      parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE)
+        _set_write_timeout(port)
         return cls(port)
 
     @classmethod
@@ -95,6 +97,7 @@ class SerialLink:
         port.dtr = settings.dtr
         if settings.flow_control != "rtscts":
             port.rts = settings.rts
+        _set_write_timeout(port)
         port.open()
         return cls(port)
 
@@ -164,3 +167,11 @@ class SerialLink:
             self._port.close()
         except Exception:
             pass
+
+
+def _set_write_timeout(port: serial.Serial) -> None:
+    """書く待ちに上限を付ける（2026-12-09 の足し。付けられないポートの種類は、そのまま）。"""
+    try:
+        port.write_timeout = WRITE_TIMEOUT
+    except (AttributeError, ValueError, serial.SerialException):
+        pass

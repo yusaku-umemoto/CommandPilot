@@ -110,6 +110,8 @@ class EditChange:
     # 戻した機器のうち、消す前の置き場所が「確かめ待ち」だったもの（機器の名前, 消す前に保存した置き場所の値。記録が無かったときは None）。
     # ``added`` には入れない（足した機器の置き場所の記録は、確かめ済みにしてしまうため）。消す前に保存した値へ戻す記録だけを書く
     restored_devices: tuple[tuple[str, Any], ...] = ()
+    # 機器一覧の取り込み（TSV など）だけが付ける：（足した機器の数, 作ったフォルダの数, 変えた既存の機器の数, 中身が同じで飛ばした数）。監査ログの devices_imported になる
+    imported: tuple[int, int, int, int] | None = None
 
     @property
     def empty(self) -> bool:
@@ -181,6 +183,11 @@ def new_device_raw(devices: DeviceList, defaults: NewDeviceDefaults | None = Non
     }
 
 
+def device_to_raw_kind_default() -> str:
+    """新しい機器の最初の接続方式（``new_device_raw`` と同じ）。"""
+    return KIND_SSH
+
+
 def _text(value: object, label: str) -> str:
     if value is None:
         return ""
@@ -242,24 +249,28 @@ def parse_device(raw: Mapping[str, object], devices: DeviceList, *, original: st
     kind = take("kind", lambda: model.check_kind(_text(merged["kind"], "接続方式")))
     ssh = kind == KIND_SSH
     serial = kind == KIND_SERIAL
+    # 接続方式だけを変えたとき、ポート（シリアルは速度）が前の方式の既定のままなら、新しい方式の既定にする（telnet でポート 22・シリアルで速度 22 にならないように）
+    old_kind = base.kind if base is not None else device_to_raw_kind_default()
+    if kind is not None and kind != old_kind and str(merged["port"]).strip() == str(model.DEFAULT_PORTS[old_kind]):
+        merged["port"] = model.DEFAULT_PORTS[kind]
 
     def dep(key: str, build: Any) -> Any:
         """接続方式に頼る欄。接続方式が読めないときは確認しない（接続方式の誤りだけを返す）。"""
         return take(key, build) if kind is not None else None
 
-    name = take("name", lambda: model.check_device_name(_text(merged["name"], "機器名")))
+    name = take("name", lambda: model.check_device_name(_text(merged["name"], "機器名"), strict=True))
     if name is not None:
         key = model.name_key(name)
         for other in devices.devices:
             if model.name_key(other.name) == key and (original is None or model.name_key(original) != key):
                 errors["name"] = "同じ名前の機器があります（大文字・小文字は区別しません）"
                 break
-    host = dep("host", lambda: model.check_host(kind, _text(merged["host"], "ホスト")))
+    host = dep("host", lambda: model.check_host(kind, _text(merged["host"], "ホスト"), strict=True))
     port = dep("port", lambda: model.check_port(kind, _int_or_text(merged["port"], "ポート", model.parse_port_text)))
-    username = take("username", lambda: model.check_username(_text(merged["username"], "ユーザー名")))
+    username = take("username", lambda: model.check_username(_text(merged["username"], "ユーザー名"), strict=True))
     encoding = take("encoding", lambda: model.check_encoding(_text(merged["encoding"], "文字コード")))
-    hostname = take("hostname", lambda: model.check_hostname(_text(merged["hostname"], "プロンプトのホスト名")))
-    folder = take("folder", lambda: model.parse_folder_path(_text(merged["folder"], "フォルダ")))
+    hostname = take("hostname", lambda: model.check_hostname(_text(merged["hostname"], "プロンプトのホスト名"), strict=True))
+    folder = take("folder", lambda: model.parse_folder_path(_text(merged["folder"], "フォルダ"), strict=True))
     if folder is not None and devices.chain(folder) is None:
         errors["folder"] = "そのフォルダは機器一覧にありません"
         folder = None
@@ -441,7 +452,7 @@ def add_folder(devices: DeviceList, parent: Sequence[str], name: str) -> EditRes
     if not isinstance(name, str):
         raise EditError("invalid_input", "フォルダの名前は文字で渡してください", {"name": "は文字で入力してください"})
     try:
-        folder_name = model.check_folder_name(name)
+        folder_name = model.check_folder_name(name, strict=True)
     except FieldError as exc:
         raise _folder_name_error(exc) from None
     parent_path = tuple(parent)
@@ -453,7 +464,7 @@ def add_folder(devices: DeviceList, parent: Sequence[str], name: str) -> EditRes
         siblings = holder.children
     else:
         siblings = new.roots
-    if any(sibling.name == folder_name for sibling in siblings):
+    if any(model.folder_name_key(sibling.name) == model.folder_name_key(folder_name) for sibling in siblings):
         raise EditError("duplicate", "同じフォルダの中に、同じ名前のフォルダがあります", {"name": "同じ名前のフォルダがあります"})
     siblings.append(Folder(folder_name))  # 許可・承認必須・自動許可・プロンプトのパターンは、すべて「親を引き継ぐ」
     return EditResult(_checked(new), EditChange(folders_added=((*parent_path, folder_name),)))
@@ -465,7 +476,7 @@ def rename_folder(devices: DeviceList, path: Sequence[str], new_name: str) -> Ed
     if not isinstance(new_name, str):
         raise EditError("invalid_input", "フォルダの名前は文字で渡してください", {"name": "は文字で入力してください"})
     try:
-        folder_name = model.check_folder_name(new_name)
+        folder_name = model.check_folder_name(new_name, strict=True)
     except FieldError as exc:
         raise _folder_name_error(exc) from None
     if devices.folder(old_path) is None:
@@ -478,7 +489,7 @@ def rename_folder(devices: DeviceList, path: Sequence[str], new_name: str) -> Ed
     assert folder is not None
     parent = new.folder(old_path[:-1]) if len(old_path) > 1 else None
     siblings = parent.children if parent is not None else new.roots
-    if any(sibling.name == folder_name for sibling in siblings):
+    if any(sibling is not folder and model.folder_name_key(sibling.name) == model.folder_name_key(folder_name) for sibling in siblings):
         raise EditError("duplicate", "同じフォルダの中に、同じ名前のフォルダがあります", {"name": "同じ名前のフォルダがあります"})
     new_path = (*old_path[:-1], folder_name)
     pairs = tuple((sub, (*new_path, *sub[len(old_path):])) for sub in devices.folder_paths() if sub[: len(old_path)] == old_path)
@@ -508,7 +519,7 @@ def move_folder(devices: DeviceList, path: Sequence[str], new_parent: Sequence[s
     moving = new.folder(old_path)
     assert moving is not None
     target_siblings = new.folder(parent_path).children if parent_path else new.roots  # type: ignore[union-attr]
-    if any(sibling.name == old_path[-1] for sibling in target_siblings):
+    if any(model.folder_name_key(sibling.name) == model.folder_name_key(old_path[-1]) for sibling in target_siblings):
         raise EditError("duplicate", "移す先に、同じ名前のフォルダがあります", {"name": "同じ名前のフォルダがあります"})
     old_parent = new.folder(old_path[:-1]) if len(old_path) > 1 else None
     old_siblings = old_parent.children if old_parent is not None else new.roots
@@ -630,7 +641,7 @@ def restore_folder_tree(devices: DeviceList, parent: Sequence[str], tree: Folder
         siblings = holder.children
     else:
         siblings = new.roots
-    if any(sibling.name == tree.name for sibling in siblings):
+    if any(model.folder_name_key(sibling.name) == model.folder_name_key(tree.name) for sibling in siblings):
         raise EditError("duplicate", "同じフォルダの中に、同じ名前のフォルダがあります", {"name": "同じフォルダの中に、同じ名前のフォルダがあります"})
     holder_copy = copy.deepcopy(tree)
     siblings.append(holder_copy)

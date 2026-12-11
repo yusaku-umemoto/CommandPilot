@@ -20,6 +20,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -36,7 +37,11 @@ from commandpilot.llm.clients.client import LLMClientUnavailable, LLMConnectionE
 from commandpilot.llm.clients.reply import Reply, ReplyShape
 
 # 利用者に見える文(CommandPilot は日本語だけ)
-_T = {"default_model": "CLI の既定のモデル", "effort_invalid": "cli_effort の値が使えません"}
+_T = {
+    "default_model": "CLI の既定のモデル",
+    "effort_invalid": "cli_effort の値が使えません",
+    "model_invalid": "モデルの名前に使えない文字があります",
+}
 
 CODEX_CLI = "codex-cli"
 CLAUDE_CODE_CLI = "claude-code-cli"
@@ -55,6 +60,17 @@ CLI_EFFORT_TIMEOUT_SECONDS = 300
 # 届いたところから読むとき、行が来ない間に中止を見る間隔(秒)
 STREAM_POLL_SECONDS = 0.2
 
+# CommandPilot での直し(vendor.toml。2026-12-09):
+# --model に入れてよい名前(英数字で始まり、英数字と . _ : / @ [ ] + - だけ。settings/llm_profiles.py の決まりと同じ)。
+# Windows の .cmd の CLI は cmd.exe を通るので、引用符・& | < > ^ % ! や空白・制御文字(NUL は Popen が ValueError)を引数に入れない
+_SAFE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]+\-]{0,199}")
+# CLI の出力を読む大きさの上限(標準出力・回答のファイル)。越えたら CLI を止めて LLMResponseError
+MAX_CLI_OUTPUT_BYTES = 16 * 1024 * 1024
+# 流すときの1行の上限(越えた分は次の行として読むので、壊れた行として読み飛ばされる)
+MAX_STREAM_LINE_BYTES = 4 * 1024 * 1024
+# taskkill を待つ上限(秒)。終わらなければ直接の子だけを止める
+TASKKILL_TIMEOUT_SECONDS = 10
+
 # Windows の作り方の印(Windows 以外の subprocess には無いので値で持つ)
 CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -65,8 +81,47 @@ _popen = subprocess.Popen
 _monotonic = time.monotonic
 
 
+class _OutputTooLarge(Exception):
+    """CLI の出力が MAX_CLI_OUTPUT_BYTES を越えた(CommandPilot の足し。呼ぶ側が CLI を止めて LLMResponseError にする)。"""
+
+
+def _read_capped(pipe, box: list[bytes], over: list[bool]) -> None:
+    """標準出力を MAX_CLI_OUTPUT_BYTES まで読む。越えたら over に印を付けて読むのをやめる。"""
+    total = 0
+    try:
+        while True:
+            chunk = pipe.read1(65536) if hasattr(pipe, "read1") else pipe.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_CLI_OUTPUT_BYTES:
+                over.append(True)
+                break
+            box.append(chunk)
+    except (OSError, ValueError):
+        pass
+
+
 def _communicate(process: subprocess.Popen, data: bytes, timeout: float) -> tuple[bytes | None, bytes | None]:
-    return process.communicate(data, timeout=timeout)
+    """文を標準入力に渡し、終わるのを待つ。標準出力は MAX_CLI_OUTPUT_BYTES まで(CommandPilot の直し。vendor.toml)。
+
+    時間切れは subprocess.TimeoutExpired、出力が大きすぎれば _OutputTooLarge(どちらも呼ぶ側が CLI を止める)。
+    """
+    if process.stdout is None:  # 回答はファイルから読む(標準出力は捨てる)
+        return process.communicate(data, timeout=timeout)
+    deadline = _monotonic() + timeout
+    box: list[bytes] = []
+    over: list[bool] = []
+    threading.Thread(target=_feed, args=(process.stdin, data), daemon=True).start()
+    reader = threading.Thread(target=_read_capped, args=(process.stdout, box, over), daemon=True)
+    reader.start()
+    reader.join(max(0.0, deadline - _monotonic()))
+    if reader.is_alive():
+        raise subprocess.TimeoutExpired(process.args, timeout)
+    if over:
+        raise _OutputTooLarge()
+    process.wait(timeout=max(0.0, deadline - _monotonic()))
+    return b"".join(box), None
 
 
 def _taskkill(env: Mapping[str, str]) -> str:
@@ -89,9 +144,10 @@ def _kill_tree(process: subprocess.Popen, env: Mapping[str, str]) -> None:
                 stderr=subprocess.DEVNULL,
                 creationflags=CREATE_NO_WINDOW,
                 check=False,
+                timeout=TASKKILL_TIMEOUT_SECONDS,
             )
             ok = done.returncode == 0
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             ok = False
         if not ok:
             process.kill()
@@ -122,6 +178,8 @@ class CliSpec:
 
 
 def _model_args(model: str | None) -> list[str]:
+    if model and _SAFE_MODEL.fullmatch(model) is None:  # 引数に入れる前にもう一度見る(CliClient が作るときにも確かめる)
+        raise ValueError(_T["model_invalid"])
     return ["--model", model] if model else []
 
 
@@ -212,6 +270,15 @@ def _stop(process: subprocess.Popen, env: Mapping[str, str]) -> None:
                     pass
 
 
+def _utf8(prompt: str) -> bytes:
+    """文を UTF-8 にする。対になっていないサロゲートなど、UTF-8 にできない文は送らずに LLMResponseError(CommandPilot の直し)。"""
+    try:
+        return prompt.encode("utf-8")
+    except UnicodeEncodeError:
+        pass
+    raise LLMResponseError()
+
+
 def _text(raw: bytes | None) -> str | None:
     """回答の本文。UTF-8 でない・空白だけなら None。"""
     if raw is None:
@@ -273,8 +340,12 @@ def _feed(pipe, data: bytes) -> None:
 
 def _drain(pipe, lines: "queue.Queue[bytes | None]") -> None:
     """標準出力を1行ずつ lines に入れる。閉じたら None を入れて、管を閉じる。"""
+    total = 0
     try:
-        for line in iter(pipe.readline, b""):
+        for line in iter(lambda: pipe.readline(MAX_STREAM_LINE_BYTES), b""):
+            total += len(line)
+            if total > MAX_CLI_OUTPUT_BYTES:  # 出力が大きすぎる:読むのをやめて管を閉じる(結果の行が無いので失敗になる)
+                break
             lines.put(line)
     except (OSError, ValueError):
         pass
@@ -362,6 +433,8 @@ class CliClient:
         effort: str | None = None,
     ) -> None:
         del api_key, base_url  # 使わない(キーを属性に残さない)
+        if model and _SAFE_MODEL.fullmatch(model) is None:  # CommandPilot の直し(vendor.toml):使えない文字のモデルは作らない
+            raise ValueError(_T["model_invalid"])
         if effort is not None and effort not in CLI_EFFORTS[kind]:
             # 一覧に無い値は引数に入れない。文に値を入れない(ADR-0157 決定10)
             raise ValueError(_T["effort_invalid"])
@@ -384,7 +457,7 @@ class CliClient:
         return f"CliClient(model={self.model_name!r})"
 
     def ask(self, prompt: str) -> str:
-        data = prompt.encode("utf-8")
+        data = _utf8(prompt)
         with tempfile.TemporaryDirectory(prefix="driftpilot-cli-", ignore_cleanup_errors=True) as tmp:
             work = Path(tmp)
             answer_file = work / ANSWER_FILE
@@ -421,7 +494,7 @@ class CliClient:
         stream_args = self._spec.stream_args
         if stream_args is None:
             return self.ask(prompt)
-        data = prompt.encode("utf-8")
+        data = _utf8(prompt)
         seen = _Seen(on_delta, on_thinking)
         with tempfile.TemporaryDirectory(prefix="driftpilot-cli-", ignore_cleanup_errors=True) as tmp:
             work = Path(tmp)
@@ -446,8 +519,8 @@ class CliClient:
                 shell=False,
                 **_spawn_options(),
             )
-        except OSError:
-            process = None  # 見つからない・動かす権限が無い・形式が違う
+        except (OSError, ValueError):
+            process = None  # 見つからない・動かす権限が無い・形式が違う・引数や環境に NUL がある
         if process is None:
             return None, LLMClientUnavailable()
         lines: queue.Queue[bytes | None] = queue.Queue()
@@ -518,15 +591,19 @@ class CliClient:
                 shell=False,
                 **_spawn_options(),
             )
-        except OSError:
-            process = None  # 見つからない・動かす権限が無い・形式が違う
+        except (OSError, ValueError):
+            process = None  # 見つからない・動かす権限が無い・形式が違う・引数や環境に NUL がある
         if process is None:
             return None, LLMClientUnavailable()
         timed_out = False
+        too_large = False
         try:
             stdout, _ = _communicate(process, data, self._timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
+            stdout = None
+        except _OutputTooLarge:
+            too_large = True
             stdout = None
         except BaseException:
             _stop(process, self._env)  # Ctrl+C などでも CLI を残さない
@@ -534,13 +611,19 @@ class CliClient:
         if timed_out:
             _stop(process, self._env)
             return None, LLMConnectionError()
+        if too_large:
+            _stop(process, self._env)
+            return None, LLMResponseError()
         if process.returncode != 0:
             return None, LLMLoginRequired() if _login_trouble(stdout) else LLMResponseError()
         if from_file:
             try:
-                raw = answer_file.read_bytes()
+                with answer_file.open("rb") as handle:
+                    raw = handle.read(MAX_CLI_OUTPUT_BYTES + 1)
             except OSError:
                 raw = None
+            if raw is not None and len(raw) > MAX_CLI_OUTPUT_BYTES:
+                raw = None  # 回答のファイルが大きすぎる
         else:
             raw = stdout
         answer = _text(raw)

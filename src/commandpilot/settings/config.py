@@ -25,6 +25,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
+from commandpilot.settings import file_lock
 from commandpilot.settings.llm_permission import (
     ALL_MODE,
     NO_PERMISSION,
@@ -940,6 +941,8 @@ def save_config(config: Config, path: Path) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(render_config(config))
+            handle.flush()
+            os.fsync(handle.fileno())  # 置き換える前にディスクへ（devices.json と同じ。電源が落ちても空のファイルにならないように）
         os.replace(tmp_name, path)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
@@ -992,9 +995,10 @@ def save_display_keys(path: Path, values: Mapping[str, Any]) -> Config:
     """config.toml の「表示とキー」の欄だけを書き換える。ファイルを読み直し、渡された欄だけを入れ替えて保存し、保存した ``Config`` を返す。
     ファイルが読めない（壊れている）ときは ``ConfigError`` で、保存しない。安全の欄とほかの使い勝手の欄は、ファイルにある値のまま書く。
     ファイル全体を書き直すので、手で書いたコメントは消える。"""
-    current = load_config(path)  # 読めなければ ConfigError（保存しない）。無ければ既定値
-    updated = replace_display_keys(current, values)
-    save_config(updated, path)
+    with CONFIG_FILE_LOCK, file_lock.locked(path):  # 読み直して書くまでの間、ほかのプロセス・スレッドの保存を入れない
+        current = load_config(path)  # 読めなければ ConfigError（保存しない）。無ければ既定値
+        updated = replace_display_keys(current, values)
+        save_config(updated, path)
     return updated
 
 
@@ -1005,7 +1009,7 @@ def save_storage(path: Path, mode: str, last_file: str) -> Config:
     if mode not in STORAGE_MODES:
         raise ConfigError(f"知らない値です（{mode!r}）。使えるのは {' / '.join(STORAGE_MODES)}", location="storage.mode")
     last = check_last_file(last_file)
-    with CONFIG_FILE_LOCK:
+    with CONFIG_FILE_LOCK, file_lock.locked(path):
         current = load_config(path)
         updated = replace(current, storage=Storage(mode, last))
         save_config(updated, path)
@@ -1029,7 +1033,7 @@ def save_llm_roles(path: Path, fast_profile: str, strong_profile: str, part_prof
         if not _is_role_profile_id(value):
             raise ConfigError("プロファイルの id の形ではありません", location=f"{where}.{name}")
         pairs.append((name, value))
-    with CONFIG_FILE_LOCK:
+    with CONFIG_FILE_LOCK, file_lock.locked(path):
         current = load_config(path)
         updated = replace(current, llm=LlmRoles(fast_profile, strong_profile, tuple(pairs)))
         save_config(updated, path)
@@ -1074,9 +1078,10 @@ def replace_comfort_fields(config: Config, values: Mapping[str, Any]) -> Config:
 def save_comfort_fields(path: Path, values: Mapping[str, Any]) -> Config:
     """config.toml の「接続」「端末ログ」と機器一覧の幅の欄だけを書き換える（``save_display_keys`` と同じやり方）。
     ファイルが読めないときは ``ConfigError`` で、保存しない。安全の欄と、ほかの欄は、ファイルにある値のまま書く。"""
-    current = load_config(path)
-    updated = replace_comfort_fields(current, values)
-    save_config(updated, path)
+    with CONFIG_FILE_LOCK, file_lock.locked(path):  # 読み直して書くまでの間、ほかのプロセス・スレッドの保存を入れない
+        current = load_config(path)
+        updated = replace_comfort_fields(current, values)
+        save_config(updated, path)
     return updated
 
 
@@ -1103,7 +1108,8 @@ def replace_voice_fields(config: Config, values: Mapping[str, Any]) -> Config:
 
 def save_voice_fields(path: Path, values: Mapping[str, Any]) -> Config:
     """config.toml の音声入力の欄だけを書き換える（``save_comfort_fields`` と同じやり方）。ファイルが読めないときは ``ConfigError`` で、保存しない。"""
-    current = load_config(path)
-    updated = replace_voice_fields(current, values)
-    save_config(updated, path)
+    with CONFIG_FILE_LOCK, file_lock.locked(path):  # 読み直して書くまでの間、ほかのプロセス・スレッドの保存を入れない
+        current = load_config(path)
+        updated = replace_voice_fields(current, values)
+        save_config(updated, path)
     return updated

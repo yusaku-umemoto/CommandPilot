@@ -72,6 +72,15 @@ DROP_TOKEN: Final = "token"  # AI の番の合言葉が違う（AI の番でな�
 DROP_CLOSED: Final = "closed"  # 閉じた後・切れた後
 DROP_LOG_PAUSED: Final = "log_paused"  # 人が端末ログを一時停止している（AI の送信だけを断る。REQ-31）
 DROP_WITHDRAWN: Final = "withdrawn"  # 結果を待つ側が諦めて、まだ書き始めていない項目を取り下げた（ログインの口。REQ-23）
+DROP_STALE: Final = "stale"  # ログインの口：書く直前の確かめ（頼んだ側の guard）が通らなかった（人が打った。2026-12-09）
+DROP_PASTE_LINE: Final = "paste_line"  # 貼り付けの送りかけの行が入力行に残っている（AI の送信を断る。2026-12-09 決定者）
+
+# AI の番が貼り付けの行の途中で始まったとき、その行を改行まで書き終えるのを待つ上限（秒。2026-12-09 決定者）。
+# 過ぎたら貼り付けをそこで止め、行が入力行に残っているとして AI の送信を断る（半端な行の上に AI のコマンドを送らない）
+PASTE_LINE_WAIT_SECONDS: Final = 2.0
+PASTE_LINE_LEFT_MESSAGE: Final = (
+    "貼り付けの行の途中で AI が操作を始めたため、行を最後まで送れませんでした。入力行に送りかけの行が残っているため、"
+    "AI の送信を停止しました。［手動で操作］で行を消すか Enter を押してから、やり直してください")
 
 AI_TYPING_MESSAGE: Final = "AI がコマンドを実行中です"
 LOG_PAUSED_MESSAGE: Final = "端末ログを一時停止しているため、AI の送信を停止しました。再開すると送信できます"
@@ -152,6 +161,7 @@ DEFAULT_BACKSPACE: Final = "DEL"
 CHUNK_CHARS: Final = 1024  # 待ち時間なしのとき、1回に書く文字数のおよその上限（優先の口がすぐ割り込めるように）
 
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_KEY_BREAK = re.compile(r"\r\n?")
 
 # 入力の出どころ
 KEYS: Final = "keys"
@@ -169,6 +179,27 @@ WHAT_USERNAME: Final = "username"
 WHAT_PASSWORD: Final = "password"
 WHAT_ENABLE: Final = "enable"
 LOGIN_WHATS: Final = (WHAT_USERNAME, WHAT_PASSWORD, WHAT_ENABLE)
+
+
+def _pieces(text: str, size: int) -> list[str]:
+    """1回に書く分に切る。CR LF は切れ目で割らない（Telnet で単独の CR を CR NUL にするので、割ると CR NUL LF になる。2026-12-09）。"""
+    pieces: list[str] = []
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text) and text[end - 1] == "\r" and text[end] == "\n":
+            end += 1
+        pieces.append(text[start:end])
+        start = end
+    return pieces
+
+
+def _guard_ok(guard: Callable[[], bool]) -> bool:
+    """書く直前の確かめを呼ぶ。例外は「通らない」とみなす（送らない向き）。"""
+    try:
+        return guard() is True
+    except Exception:
+        return False
 
 
 def check_enter(enter: str) -> str:
@@ -201,6 +232,9 @@ class _Item:
     whole: bool = False  # 登録コマンドの1行の口：書き始めたら、中止が来ても最後まで書く
     abort_mark: int | None = None  # 登録コマンドの1行の口：頼んだときの中止の回数（変わっていたら書かずに捨てる）
     via_ai: bool = False  # ログインの口：AI の番の合言葉が合ったうえで頼まれた（乗り込み先へのログイン。REQ-65）。AI の番が終わったら捨てる
+    guard: Callable[[], bool] | None = None  # ログインの口：書く直前に呼ぶ確かめ（偽なら書かずに捨てる。2026-12-09）
+    stop_after_line: bool = False  # 貼り付け：AI の番が行の途中で始まった。今の行を改行まで書いたら、残りの行は捨てる（2026-12-09）
+    line_expired: bool = False  # 貼り付け：今の行を書き終えるのを待つ上限を過ぎた。次の部分から書かない（2026-12-09）
 
 
 class SendPort:
@@ -233,6 +267,10 @@ class SendPort:
         self._abort_count = 0  # 中止（優先の口）を受けた回数（REQ-26。登録コマンドの流れが「中止されたか」を見る）
         self._typed = 0  # 人が Enter・Ctrl+C のあとに打った、まだ送っていない（打ちかけの）文字の数
         self._typed_signal = False  # 矢印などの合図を打った（次の Enter まで「打ちかけあり」とする）
+        # 貼り付けの行の書きかけ（送りのスレッドが鍵の中で決める）：None＝書きかけの行なし、
+        # "eol"＝改行で終わる行を書いている途中、"tail"＝改行の無い最後の行を書いている（書き終えても改行は来ない）
+        self._paste_line: str | None = None
+        self._paste_left = False  # 貼り付けの送りかけの行が入力行に残った（人が Enter・Ctrl+C・Ctrl+U を打つまで「打ちかけあり」）
 
     # ---------------------------------------------------------------- 設定・状態
 
@@ -244,15 +282,17 @@ class SendPort:
 
     @property
     def has_unsent_typing(self) -> bool:
-        """人が Enter・Ctrl+C のあとに、まだ送っていない文字（打ちかけ）を打っているか。矢印などの合図は次の Enter まで「あり」。"""
+        """人が Enter・Ctrl+C のあとに、まだ送っていない文字（打ちかけ）を打っているか。矢印などの合図は次の Enter まで「あり」。
+        貼り付けを行の途中で止めた（送りかけの行が入力行に残った）ときも、次の Enter・Ctrl+C・Ctrl+U まで「あり」。"""
         with self._cv:
-            return self._typed > 0 or self._typed_signal
+            return self._typed > 0 or self._typed_signal or self._paste_left
 
     def _track_typing_locked(self, text: str) -> None:
         for char in text:
             if char in "\r\n\x03\x15":  # Enter・Ctrl+C・Ctrl+U（行を消す）
                 self._typed = 0
                 self._typed_signal = False
+                self._paste_left = False
             elif char in "\x7f\x08":
                 self._typed = max(self._typed - 1, 0)
             elif char == "\x1b" or ord(char) < 0x20:  # 矢印などの合図・Tab・そのほかの制御文字：何が起きたか分からない
@@ -342,7 +382,8 @@ class SendPort:
         if source == KEYS:
             # 打鍵の 0x7F は Backspace キー。選んだ文字に直す（Ctrl+H の 0x08 はそのまま。貼り付け・登録・AI は直さない）
             text = text.replace("\x7f", BACKSPACES[self._backspace])
-            return text.replace("\r", eol), eol
+            # 打鍵の CR と CRLF は Enter の改行に直す（CRLF の設定で \r\n を \r\n\n にしない。2026-12-09）。単独の LF（Ctrl+J）はそのまま
+            return _KEY_BREAK.sub(lambda _m: eol, text), eol
         return _LINE_BREAK.sub(lambda _m: eol, text), eol
 
     def _enqueue(self, source: str, text: str, line_delay_ms: int, char_delay_ms: int) -> None:
@@ -387,6 +428,7 @@ class SendPort:
             DROP_LOG_PAUSED: LOG_PAUSED_MESSAGE,
             DROP_CLOSED: "接続が閉じています",
             DROP_TOKEN: "AI の操作権のトークンが一致しません",
+            DROP_PASTE_LINE: "入力行に貼り付けの送りかけの行が残っているため、AI の送信を停止しました",
         }.get(reason, note or reason)
         # ログインの口は、パスワードの長さが分かるので文字数を書かない
         tail = f"{label}は送っていません" if source == LOGIN else f"{label} {chars} 文字は送っていません"
@@ -394,14 +436,16 @@ class SendPort:
 
     # ---------------------------------------------------------------- ログインの口（REQ-23）
 
-    def send_login(self, text: str, what: str) -> SendTicket:
+    def send_login(self, text: str, what: str, guard: Callable[[], bool] | None = None) -> SendTicket:
         """自動ログインのユーザー名・パスワードと、人が「送る」を選んだ特権のパスワードを送る口（これが唯一）。
         text に Enter の改行を付けて1回で書く。結果は札で返す。AI の番の間・送信を止めている間・閉じた後・文字コードにできない
-        ときは送らない（破棄した知らせの文に文字は入れない）。送れたら、送った知らせへ渡すのは what の名前だけ（文字は渡さない）。"""
+        ときは送らない（破棄した知らせの文に文字は入れない）。送れたら、送った知らせへ渡すのは what の名前だけ（文字は渡さない）。
+        `guard` を渡すと、送りのスレッドが書く直前に呼び、偽（か例外）なら書かずに捨てる（札の理由は `DROP_STALE`。合図を見てから
+        書くまでの間に、前に並んでいた人の打鍵が書かれた、など）。"""
         if what not in LOGIN_WHATS:
             raise ValueError(f"送るものの名前が違う: {what!r}")
         ticket = SendTicket()
-        if not text:
+        if not text and what != WHAT_PASSWORD:  # ログインのパスワードの空は「パスワードなし」で、Enter だけ送る（決定者 2026-12-09）
             ticket._resolve(DROPPED, "empty")
             return ticket
         normalized = text + ENTERS[self._enter]
@@ -415,7 +459,7 @@ class SendPort:
             if reason is None and not encodable:
                 reason = DROP_ENCODE
             if reason is None:
-                self._queue.append(_Item(LOGIN, normalized, ENTERS[self._enter], ticket=ticket, what=what))
+                self._queue.append(_Item(LOGIN, normalized, ENTERS[self._enter], ticket=ticket, what=what, guard=guard))
                 self._cv.notify_all()
         del normalized
         if reason is not None:
@@ -449,6 +493,8 @@ class SendPort:
                 reason = DROP_HELD
             elif self._ai_holds:
                 reason = DROP_LOG_PAUSED
+            elif self._paste_left:  # 貼り付けの送りかけの行の続きにつなげない（2026-12-09）
+                reason = DROP_PASTE_LINE
             elif not encodable:
                 reason = DROP_ENCODE
             else:
@@ -604,6 +650,9 @@ class SendPort:
                 self._priority.append(CTRL_C)
                 self._typed = 0  # Ctrl+C で、打ちかけの文字は消える
                 self._typed_signal = False
+                self._paste_left = False
+            elif self._paste_line is not None:  # 「次を送らない」で貼り付けを行の途中で止めた：送りかけの行が入力行に残る
+                self._paste_left = True
             self._cv.notify_all()
         if items:
             self._emit(TerminalEvent(KIND_INPUT_DROPPED, DROP_PRIORITY,
@@ -634,7 +683,13 @@ class SendPort:
     # ---------------------------------------------------------------- AI の番
 
     def begin_ai_turn(self) -> str:
-        """AI の番を始め、合言葉を返す。合言葉は始めた側だけが持つ。もう AI の番なら `RuntimeError`。"""
+        """AI の番を始め、合言葉を返す。合言葉は始めた側だけが持つ。もう AI の番なら `RuntimeError`。
+
+        貼り付けの行の途中なら、その行を改行まで書き終えるまで待ってから返す（2026-12-09 決定者。残りの行は今までどおり捨てる）。
+        待つのは `PASTE_LINE_WAIT_SECONDS` まで。過ぎたとき・改行の無い最後の行の途中だったときは、貼り付けをそこで止め、
+        送りかけの行が入力行に残ったとして「打ちかけあり」にする（AI の送信は `DROP_PASTE_LINE` で断る）。番は取れたまま返す。
+        """
+        left = False
         with self._cv:
             if self._ai_token is not None:
                 raise RuntimeError("すでに AI の操作権がある")
@@ -643,7 +698,25 @@ class SendPort:
             token = secrets.token_hex(16)
             self._ai_token = token
             self._cv.notify_all()
+            current = self._current
+            if current is not None and current.source == PASTE and self._paste_line is not None and not current.abandoned:
+                current.stop_after_line = True  # 番が途中で手動に戻っても、残りの行は送らない
+                if self._paste_line == "tail":  # 改行は来ない：待たずに止める
+                    self._paste_left = left = True
+                else:
+                    deadline = time.monotonic() + PASTE_LINE_WAIT_SECONDS
+                    while (self._paste_line == "eol" and self._current is current and not current.abandoned
+                           and not self._closed):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            current.line_expired = True
+                            self._paste_left = left = True
+                            self._cv.notify_all()
+                            break
+                        self._cv.wait(remaining)
         self._emit(TerminalEvent(KIND_AI_TURN, "begin", AI_TYPING_MESSAGE))
+        if left:
+            self._emit(TerminalEvent(KIND_INPUT_DROPPED, DROP_PASTE_LINE, PASTE_LINE_LEFT_MESSAGE))
         return token
 
     def end_ai_turn(self, token: str) -> bool:
@@ -684,8 +757,25 @@ class SendPort:
         合言葉が合わない・AI の番でない・送信を止めている・閉じている・文字コードにできない、のどれかなら送らない。
         """
         ticket = SendTicket()
-        if not text:
-            ticket._resolve(SENT, "empty")
+        if not text:  # 空でも、合言葉・閉じている・止めているを先に確かめる（合わなければ送れたとは返さない。2026-12-09）
+            with self._cv:
+                current = self._ai_token
+                if self._closed:
+                    reason: str | None = DROP_CLOSED
+                elif current is None or not isinstance(token, str) or not secrets.compare_digest(
+                        token.encode("utf-8", "replace"), current.encode("utf-8")):
+                    reason = DROP_TOKEN
+                elif self._holds:
+                    reason = DROP_HELD
+                elif self._ai_holds:
+                    reason = DROP_LOG_PAUSED
+                else:
+                    reason = None
+            if reason is None:
+                ticket._resolve(SENT, "empty")
+            else:
+                ticket._resolve(DROPPED, reason)
+                self._drop(AI, reason, 0)
             return ticket
         normalized, eol = self._normalize(AI, text)
         try:
@@ -704,6 +794,8 @@ class SendPort:
                 reason = DROP_HELD
             elif self._ai_holds:
                 reason = DROP_LOG_PAUSED
+            elif self._paste_left:  # 貼り付けの送りかけの行の続きにつなげない（2026-12-09）
+                reason = DROP_PASTE_LINE
             elif not encodable:
                 reason = DROP_ENCODE
             else:
@@ -793,6 +885,8 @@ class SendPort:
             finally:
                 with self._cv:
                     self._current = None
+                    self._paste_line = None
+                    self._cv.notify_all()  # 貼り付けの行の終わりを待つ AI の番の始まりを起こす
 
     def _block_reason_for_start_locked(self, item: _Item) -> str | None:
         if item.source == AI:
@@ -800,7 +894,9 @@ class SendPort:
                 return DROP_TOKEN
             if self._holds:
                 return DROP_HELD
-            return DROP_LOG_PAUSED if self._ai_holds else None
+            if self._ai_holds:
+                return DROP_LOG_PAUSED
+            return DROP_PASTE_LINE if self._paste_left else None
         if item.source == LOGIN and item.via_ai:  # 乗り込み先へのログイン：AI の番の間に送る（番が終わっていたら送らない）
             if self._closed:
                 return DROP_CLOSED
@@ -808,7 +904,9 @@ class SendPort:
                 return DROP_TOKEN
             if self._holds:
                 return DROP_HELD
-            return DROP_LOG_PAUSED if self._ai_holds else None
+            if self._ai_holds:
+                return DROP_LOG_PAUSED
+            return DROP_PASTE_LINE if self._paste_left else None
         reason = self._block_reason_locked(item.source)
         if reason is None and item.abort_mark is not None and item.abort_mark != self._abort_count:
             return DROP_PRIORITY  # 登録コマンドの1行：頼んでから書き始めるまでに中止があった
@@ -854,6 +952,17 @@ class SendPort:
                     if item.ticket is not None:
                         item.ticket._resolve(DROPPED, DROP_WITHDRAWN)
                     return
+            if item.guard is not None and not _guard_ok(item.guard):  # 書く直前の確かめ（鍵の外で呼ぶ。頼んだ側の鍵を取るため）
+                if item.ticket is not None:
+                    item.ticket._resolve(DROPPED, DROP_STALE)
+                return
+            with self._cv:
+                late = (DROP_WITHDRAWN if item.abandoned else DROP_CLOSED if self._closed
+                        else DROP_AI_TURN if not item.via_ai and self._ai_token is not None else None)
+                if late is not None:  # 取り出したあとで、取り下げ・閉じる・AI の番の始まりがあった：書かない
+                    if item.ticket is not None:
+                        item.ticket._resolve(DROPPED, late)
+                    return
                 item.started = True  # ここから先は取り下げられない
             self._channel.write(item.text)
             item.written = len(item.text)
@@ -871,16 +980,15 @@ class SendPort:
         char_wait = item.char_delay_ms / 1000
         line_wait = item.line_delay_ms / 1000
         for s_index, (segment, has_eol) in enumerate(segments):
-            if char_wait:
-                pieces = list(segment)
-            else:
-                pieces = [segment[i:i + self._chunk] for i in range(0, len(segment), self._chunk)]
+            pieces = _pieces(segment, 1 if char_wait else self._chunk)
             last_segment = s_index == len(segments) - 1
             # 打鍵は書いた分ごとに、貼り付け・登録コマンドは1行を書き終えたときに（途中で止めたときは書けた分を）渡す
             line_done: list[str] = []
             for p_index, piece in enumerate(pieces):
                 with self._cv:
-                    reason = self._interrupt_reason_locked(item, new_line=p_index == 0 and s_index > 0)
+                    reason = self._interrupt_reason_locked(item, new_line=p_index == 0 and s_index > 0, mid_line=p_index > 0)
+                    if reason is None and item.source == PASTE:  # 書く前に、鍵の中で「行の途中」を立てる（AI の番の始まりが見る）
+                        self._paste_line = "eol" if has_eol else "tail"
                 if reason is not None:
                     self._notify_sent(item.source, "".join(line_done))
                     self._abandon_rest(item, reason)
@@ -891,6 +999,10 @@ class SendPort:
                     self._notify_sent(item.source, "".join(line_done))  # 前の部分は書けている。この部分は結果不明なので渡さない
                     raise
                 item.written += len(piece)
+                if item.source == PASTE and has_eol and p_index == len(pieces) - 1:
+                    with self._cv:  # 行を改行まで書き終えた
+                        self._paste_line = None
+                        self._cv.notify_all()
                 if item.source == KEYS:
                     self._notify_sent(KEYS, piece)
                 else:
@@ -911,7 +1023,7 @@ class SendPort:
                     ticket._resolve(DROPPED, DROP_WITHDRAWN)
                 return
             item.started = True  # ここから先は取り下げられない
-        pieces = [item.text[i:i + self._chunk] for i in range(0, len(item.text), self._chunk)]
+        pieces = _pieces(item.text, self._chunk)
         done: list[str] = []
         for index, piece in enumerate(pieces):
             if index > 0:
@@ -934,28 +1046,36 @@ class SendPort:
         if ticket is not None:
             ticket._resolve(SENT)
 
-    def _interrupt_reason_locked(self, item: _Item, *, new_line: bool) -> str | None:
+    def _interrupt_reason_locked(self, item: _Item, *, new_line: bool, mid_line: bool = False) -> str | None:
         """次を書く前に、この項目を続けてよいか。続けないなら理由（`DROP_PRIORITY`・`DROP_CLOSED` は事件を出さない）。"""
         if self._closed:
             return DROP_CLOSED
         if item.abandoned:
             return DROP_PRIORITY
-        if self._ai_token is not None:
+        if self._ai_token is not None or item.stop_after_line:
+            if mid_line and self._finishing_line_locked(item):
+                return None  # 貼り付けの行の途中：改行まで書き終えてから AI の番に渡す（2026-12-09 決定者）
             return DROP_AI_TURN
         # 送信を止める対象は貼り付け・登録コマンドだけ。人の打鍵は、改行のあとに続きがあっても最後まで送る
         if new_line and self._holds and item.source in _HELD_SOURCES:
             return DROP_HELD
         return None
 
+    def _finishing_line_locked(self, item: _Item) -> bool:
+        """AI の番が始まった後も、貼り付けの今の行を改行まで書き続けるか（改行で終わる行の途中で、待つ上限を過ぎていない）。"""
+        return item.source == PASTE and item.stop_after_line and not item.line_expired and self._paste_line == "eol"
+
     def _abandon_rest(self, item: _Item, reason: str) -> None:
         if reason in (DROP_AI_TURN, DROP_HELD):
             self._drop(item.source, reason, max(len(item.text) - item.written, 0))
 
     def _sleep(self, item: _Item, seconds: float) -> None:
-        """待つ。優先の口・AI の番・閉じる処理・この項目を捨てる合図ですぐ起きる。"""
+        """待つ。優先の口・AI の番・閉じる処理・この項目を捨てる合図ですぐ起きる。
+        貼り付けの行を改行まで書き終えている途中は、AI の番では起きない（文字ごとの待ちを守る）。待つ上限を過ぎたら起きる。"""
         deadline = time.monotonic() + seconds
         with self._cv:
-            while not (self._closed or item.abandoned or self._priority or self._ai_token is not None):
+            while not (self._closed or item.abandoned or self._priority
+                       or ((self._ai_token is not None or item.stop_after_line) and not self._finishing_line_locked(item))):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return

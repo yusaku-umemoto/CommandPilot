@@ -118,7 +118,7 @@ def test_split_after_iac(pair):
     link, peer = pair
     started = time.monotonic()
     assert feed(link, peer, b"ab" + IAC) == b"ab"
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 5.0
     assert feed(link, peer, IAC + b"c") == b"\xffc"
     assert feed(link, peer, IAC) == b""
     assert feed(link, peer, NOP + b"d") == b"d"

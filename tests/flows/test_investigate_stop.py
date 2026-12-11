@@ -222,13 +222,16 @@ def test_without_the_argument_the_flow_behaves_as_before(worlds):
     assert outcome.exit_code == 0 and outcome.report is not None
 
 
-def test_a_stop_signal_that_raises_does_not_break_the_flow(worlds):
+def test_a_stop_signal_that_raises_stops_the_flow_on_the_safe_side(worlds):
+    """2026-12-09 の直し：中止の印を確かめられないときは、止める側（見落として送り続けない）。中断で終え、作業の終わりを書く。"""
+
     def broken() -> bool:
         raise RuntimeError("見張りの誤り")
 
     w = worlds(brain=Brain(plans=[sufficient()]), scripts=scripts())
     outcome = w.run(should_stop=broken)
-    assert outcome.exit_code == 0 and outcome.report is not None
+    assert outcome.exit_code == flow.EXIT_INTERRUPTED
+    assert w.of("task_finished")[-1]["stop_reason"] == flow.STOP_INTERRUPTED
 
 
 def test_a_false_stop_signal_changes_nothing(worlds):
@@ -316,8 +319,8 @@ def test_when_the_stop_comes_just_before_the_reader_is_called_the_output_is_not_
     w = worlds(brain=brain, scripts=scripts(**{"df -h": {"output": "x\r\n"}}))
     original = flow.add_command
 
-    def raising_after_add(memo, command):  # noqa: ANN001
-        result = original(memo, command)
+    def raising_after_add(memo, command, **kwargs):  # noqa: ANN001, ANN003
+        result = original(memo, command, **kwargs)
         if getattr(flag, "armed", False):
             flag.value = True  # 結果を受け取った後、読み取りを呼ぶ直前に立つ
         return result

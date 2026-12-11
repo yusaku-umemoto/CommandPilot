@@ -33,6 +33,23 @@ def rigs(tmp_path):
         server.close()
 
 
+def _slow_break(rig: LoginRig, seconds: float):
+    """送りの列の先頭に、`seconds` 秒かかる Break を入れる（送った文字の受け口は呼ばれない）。終わったら立つ印を返す。"""
+    import threading
+    import time
+
+    done = threading.Event()
+    channel = rig.session._channel
+
+    def slow_break() -> None:
+        time.sleep(seconds)
+        done.set()
+
+    channel.send_break = slow_break
+    rig.session.send_break()
+    return done
+
+
 def secrets_absent(rig: LoginRig) -> None:
     rig.opened.log.wait_idle()
     assert PASSWORD not in rig.raw_text()  # 生ログは機器から届いた文字だけ（こちらが送った秘密は書かない）
@@ -142,12 +159,14 @@ def test_a_send_that_does_not_finish_in_time_is_withdrawn_and_the_secret_is_neve
     from commandpilot.terminal.autologin import MESSAGE_SEND_TIMEOUT
 
     rig = rigs(login_options={"send_wait_seconds": 0.2})
-    rig.session.send_paste("p1\np2\np3\np4\np5\n", line_delay_ms=500)
+    # 列の先頭で時間をかける項目。貼り付けは人が引き取った印として自動ログインを終える（2026-12-09）ので、送った文字の知らせが
+    # 出ない Break を遅くして使う
+    done = _slow_break(rig, 2.5)
     rig.server.release()
     assert wait_until(lambda: rig.notices("send_timeout"), 3)
     assert rig.notices("send_timeout")[0].message == MESSAGE_SEND_TIMEOUT
     assert "何も送信していません" in MESSAGE_SEND_TIMEOUT
-    assert rig.wait_lines(5, 8)  # 貼り付けは最後まで書かれる
+    assert done.wait(5)  # 先頭の項目は最後まで届く
     assert not wait_until(lambda: USERNAME.encode() in rig.lines_sent(), 0.7)  # 取り下げたユーザー名は、あとからも書かれない
     assert [line for line in rig.lines_sent() if line == USERNAME.encode()] == []
     assert rig.watch.auto_finished  # 自動ログインは終わっている（次の合図でも送らない）
@@ -160,7 +179,7 @@ def test_an_unknown_send_result_is_told_as_unknown_not_as_not_sent(rigs):
 
     rig = rigs(login_options={"send_wait_seconds": 0.05})
     rig.session.withdraw_login = lambda ticket: False  # 取り下げられない（もう書き始めている）
-    rig.session.send_paste("p1\np2\np3\n", line_delay_ms=400)
+    _slow_break(rig, 1.2)
     rig.server.release()
     assert wait_until(lambda: rig.notices(NOTICE_SEND_UNKNOWN), 5)
     assert rig.notices(NOTICE_SEND_UNKNOWN)[0].message == MESSAGE_SEND_UNKNOWN

@@ -42,6 +42,7 @@ from commandpilot.llm.clients.reply import (
     reply_of,
     reply_parser,
 )
+from commandpilot.llm.clients.reply import LimitedOpener, ensure_utf8, utf8  # CommandPilot の直し(vendor.toml。2026-12-09)
 from commandpilot.llm.clients.wire import ANTHROPIC_MESSAGES, DEFAULT_WIRE, WireOptions, extra_body
 
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
@@ -125,6 +126,7 @@ class AnthropicMessagesClient:
         self._max_tokens = wire.max_output_tokens if wire.max_output_tokens is not None else max_tokens
         self._extra = extra_body(ANTHROPIC_MESSAGES, wire)
         self._opener = build_opener()
+        self._opener = LimitedOpener(self._opener)  # CommandPilot の直し(vendor.toml):応答の大きさの上限と全体の締め切り
 
     @property
     def model_name(self) -> str:
@@ -140,6 +142,7 @@ class AnthropicMessagesClient:
             raise LLMResponseError()
 
     def _body(self, prompt: str, **more: Any) -> bytes:
+        ensure_utf8(prompt)  # UTF-8 にできない文は送らない(CommandPilot の直し。vendor.toml。LLMResponseError)
         return json.dumps(
             {
                 "model": self._model,
@@ -156,7 +159,7 @@ class AnthropicMessagesClient:
         写した _body の行は直さず、作った本文の content だけを差し替える。"""
         payload = json.loads(self._body(prompt, **more))
         payload["messages"][0]["content"] = anthropic_user_content(prompt, images)
-        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        return utf8(json.dumps(payload, ensure_ascii=False))  # UTF-8 にできない文は送らない(LLMResponseError)
 
     def _messages_body(self, messages: list[dict[str, str]]) -> bytes:
         """役割つきの並びの本文(CommandPilot の足し。vendor.toml)。system は messages に入れず、トップレベルの system に分ける。"""
@@ -165,7 +168,7 @@ class AnthropicMessagesClient:
         payload: dict[str, Any] = {"model": self._model, "max_tokens": self._max_tokens, "messages": rest}
         if system:
             payload["system"] = system
-        return json.dumps({**payload, **self._extra}, ensure_ascii=False).encode("utf-8")
+        return utf8(json.dumps({**payload, **self._extra}, ensure_ascii=False))  # UTF-8 にできない文は送らない(LLMResponseError)
 
     def _headers(self) -> dict[str, str]:
         return {"x-api-key": self._api_key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}

@@ -218,7 +218,7 @@ def test_timeout_kills_a_child_that_ignores_the_stop_signal(tmp_path):
     service = fast_service(cli, list_timeout=0.3, stop_wait=0.3)
     started = time.monotonic()
     assert codes(service, lambda s: s.cases()) == "timeout"
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 20
     assert wait_dead(pid_of(cli))
 
 

@@ -56,6 +56,22 @@
 
   const api = () => window.pywebview.api;
 
+  // 二度押しの守り（2026-12-09 のバグ調査）：同じ処理が終わるまでは、もう一度押しても何もしない（2回送らない）。終わったら（失敗・例外でも）戻す。
+  // key は処理の名前（文字）か、引数から名前を作る関数。button を渡すと、処理の間は押せない形にして、終わったら押せる形に戻す
+  const busyKeys = new Set();
+  const guarded = (key, handler, button = null) => async (...args) => {
+    const name = typeof key === 'function' ? key(...args) : key;
+    if (busyKeys.has(name)) return undefined;
+    busyKeys.add(name);
+    if (button !== null) button.disabled = true;
+    try {
+      return await handler(...args);
+    } finally {
+      busyKeys.delete(name);
+      if (button !== null) button.disabled = false;
+    }
+  };
+
   let canConnect = true;       // 設定ファイルが壊れていると false
   let nextTabNumber = 1;
   let copyWarned = false;      // 「コピーできませんでした」は一度だけ出す
@@ -190,6 +206,7 @@
   const settleTab = tab => {
     tab.connected = false;
     tab.sending = false;
+    tab.inputBuffer = '';   // 切れた接続へ送るつもりでためた打鍵は、次の接続へ持ち越さない
     tab.logState = null;
     tab.aiTurn = false;
     tab.borrowed = false;
@@ -341,11 +358,27 @@
     tabsBar.replaceChildren(...items, $('new-tab'));   // タブの並びに入れるのは「＋」だけ（「登録コマンド ▾」は機器一覧の中。REQ-85 件19）
   };
 
+  // js_api は呼び出しごとに別のスレッドで動くので、続けて送ると前の題が後から着いて残ることがある。1つずつ送り、送っている間に変わったら、
+  // 送り終えてから今のタブの題を送り直す（最後に送る題は、いつも今のタブの題）
+  let titleSending = false;
+  let titleAgain = false;
   const setWindowTitle = async () => {
+    if (titleSending) {
+      titleAgain = true;
+      return;
+    }
+    titleSending = true;
     try {
-      await api().set_window_title(current !== null && current.title ? current.title : '');
-    } catch (error) {
-      // 窓が閉じかけ
+      do {
+        titleAgain = false;
+        try {
+          await api().set_window_title(current !== null && current.title ? current.title : '');
+        } catch (error) {
+          // 窓が閉じかけ
+        }
+      } while (titleAgain);
+    } finally {
+      titleSending = false;
     }
   };
 
@@ -470,8 +503,9 @@
     enqueue(tab, async () => {
       tab.flushScheduled = false;
       const text = tab.inputBuffer;
+      const gen = tab.inputGen;   // 打ったときの接続の番号。つなぎ直した後の接続へは送らない
       tab.inputBuffer = '';
-      if (text && tab.connected) await api().send_input(tab.gen, text);
+      if (text && tab.connected && tab.gen === gen) await api().send_input(gen, text);
     });
   };
 
@@ -491,7 +525,7 @@
     }
   };
   const fit = tab => {
-    if (tab.pane.hidden) return;
+    if (tab.closed || tab.pane.hidden) return;   // 開いてすぐ閉じたタブ：片付けた端末の大きさは合わせない
     tab.fitAddon.fit();
     if (tab.connected) {
       tab.sizeDirty = true;
@@ -551,7 +585,8 @@
       return text;
     }
     if (tab.promptLine === null || tab.promptLine === undefined) resetPromptLine(tab);
-    const pair = PROMPT_COLORS[display.prompt_color] || PROMPT_COLORS.cyan;
+    // 色の名前は表の自分の項目だけを見る（constructor などの名前で、表の外の値を拾わない）
+    const pair = typeof display.prompt_color === 'string' && Object.hasOwn(PROMPT_COLORS, display.prompt_color) ? PROMPT_COLORS[display.prompt_color] : PROMPT_COLORS.cyan;
     const hex = pair[display.color_scheme === 'light' ? 1 : 0];
     const open = `\x1b[1;38;2;${parseInt(hex.slice(1, 3), 16)};${parseInt(hex.slice(3, 5), 16)};${parseInt(hex.slice(5, 7), 16)}m`;
     const close = '\x1b[22;39m';
@@ -740,9 +775,10 @@
 
   const startPaste = (tab, text) => {
     if (!tab.connected || typeof text !== 'string' || text === '') return;
+    const gen = tab.gen;   // 貼り付けたときの接続。列の順番が来るまでに切れた・つなぎ直したら、捨てる（新しい接続へ送らない）
     enqueue(tab, async () => {
-      const gen = tab.gen;
-      const result = await api().paste(tab.gen, text);
+      if (!tab.connected || tab.gen !== gen) return;
+      const result = await api().paste(tab.gen, text);   // 直前に確かめたので、tab.gen は貼り付けたときの番号と同じ
       if (!result.ok) showBand(tab, 'error', [result.message], result.code);
       else if (result.confirm) askPaste(tab, result, gen);
     });
@@ -755,11 +791,12 @@
   const pasteFromPython = tab => {
     if (!tab.connected || tab.pasting) return;
     tab.pasting = true;
+    const gen = tab.gen;   // 押したときの接続（列の順番が来るまでに変わっていたら、捨てる）
     enqueue(tab, async () => {
       let waitingAnswer = false;
       try {
-        const gen = tab.gen;
-        const result = await api().paste_clipboard(tab.gen);
+        if (!tab.connected || tab.gen !== gen) return;
+        const result = await api().paste_clipboard(tab.gen);   // 直前に確かめたので、押したときの番号と同じ
         if (!result.ok) showBand(tab, 'warning', [result.message], result.code);
         else if (result.confirm) waitingAnswer = askPaste(tab, result, gen);
       } finally {
@@ -820,7 +857,9 @@
     // 前の貼り付けが終わる前（答えが返る前・確認の窓が開いている間）に押した Ctrl+V は、押した時点で「重ねて押した」と覚えておく。
     // Python の答えが「貼り付け」のときだけ捨てる（「Ctrl+V を機器へ送信する」の設定のときの Ctrl+V は、捨てずに送る）
     const pressedWhilePasting = tab.pasting;
+    const gen = tab.gen;   // 押したときの接続（列の順番が来るまでに変わっていたら、捨てる）
     enqueue(tab, async () => {
+      if (tab.gen !== gen) return;
       doKeyAction(tab, await askKey(tab, key, selected), text, false, pressedWhilePasting);
     });
   };
@@ -943,7 +982,10 @@
       scrollback: display.scrollback_lines,
       fontFamily: display.font_stack,
       fontSize: display.font_size,
-      theme: themeOf(display.color_scheme)
+      theme: themeOf(display.color_scheme),
+      // 機器の出力の OSC 8 のリンク（ESC ] 8 ; ; URL）は、押しても何も開かない。xterm.js の既定（confirm で聞いて window.open で開く）を使わせない。
+      // 機器の出力は信用しないデータなので、画面から外のページを開く口を作らない
+      linkHandler: { activate: () => {}, allowNonHttpProtocols: false }
     });
     const fitAddon = new FitAddon.FitAddon();
     terminal.loadAddon(fitAddon);
@@ -980,6 +1022,8 @@
       queue: Promise.resolve(),
       pasting: false,          // Ctrl+V・右クリックの貼り付けの途中（確認の窓が開いている間も）。重ねて押した分は捨てる（REQ-70）
       inputBuffer: '',
+      inputGen: 0,             // ためている打鍵を打ったときの接続の番号
+      appOptionsLoading: null, // 接続していないタブの AI の欄の選択肢を読んでいる途中の約束（同時に2回読まない）
       flushScheduled: false,
       sizeDirty: false,
       sizeBusy: false
@@ -993,6 +1037,10 @@
         tab.inputBuffer = '';
         api().send_input(tab.gen, data).catch(() => {});
         return;
+      }
+      if (tab.inputBuffer === '' || tab.inputGen !== tab.gen) {   // ためた打鍵は、打ったときの接続の分だけ（前の接続の残りは捨てる）
+        tab.inputBuffer = '';
+        tab.inputGen = tab.gen;
       }
       tab.inputBuffer += data;
       scheduleFlush(tab);
@@ -1405,6 +1453,8 @@
     }
     if (tab.gen !== gen || tab.closed) return;   // 答えを待つ間に、このタブはもうつなぎ直した（新しい接続の番号を捨てない）
     leaveGen(tab);
+    // 答えを待つ間に、同じタブで新しい接続を始めた（接続の途中・ホスト鍵の確認中）：「切断したらタブを閉じる」で新しい接続ごと閉じない・状態を上書きしない
+    if (isLocked(tab)) return;
     tab.status = '未接続';
     if (result !== null && typeof result.title === 'string') setTitle(tab, result.title);   // AI の番の途中で切った：「AI 操作中」を外した題
     if (result !== null && result.close_tab === true && !working) {   // 設定がオンで、AI の番の途中でなければ、Python がタブを閉じる印を返す（REQ-31）。AI の作業の途中なら、終わりの報告を見せるために閉じない
@@ -1500,7 +1550,7 @@
     $('port-change-port').focus();
   };
 
-  const applyPortChange = async () => {
+  const applyPortChange = guarded('port-change', async () => {   // 二度押しで2回つなぎ直さない
     const now = portChangeNow;
     if (now === null) return;
     const { tab } = now;
@@ -1546,7 +1596,7 @@
     closePortChange();
     if (tab.closed || tab.busy || tab.keyConfirm !== null) return;
     await reconnectTab(tab, request);
-  };
+  });
   $('port-change-port').addEventListener('change', syncPortChangeManual);
   $('port-change-ok').addEventListener('click', applyPortChange);
   $('port-change-cancel').addEventListener('click', closePortChange);
@@ -1713,19 +1763,35 @@
   });
 
   const logSwitchSay = (text, isError = true) => sayTo('log-switch-message', text, isError);
+  // 名前を変えるために自分で止めたログ { tab, gen }：切り替えをやめた・切り替えられなかったら、再開する（止めたままにしない）。
+  // 人が先に止めていたログは、やめても止めたまま
+  let logSwitchResume = null;
+  const resumeLogIfOurs = held => {
+    if (held === null) return;
+    const { tab, gen } = held;
+    if (tab.closed || !tab.connected || tab.gen !== gen || tab.logState !== 'paused') return;
+    logCall(tab, () => api().log_resume(gen), '端末ログを再開できませんでした');
+  };
   const closeLogSwitch = () => {
     if (logSwitchDialog.open) logSwitchDialog.close();
     logSwitchTab = null;
+    const held = logSwitchResume;
+    logSwitchResume = null;
+    resumeLogIfOurs(held);   // 切り替えずに閉じた（キャンセル・Esc・タブが切れた）
   };
   // タブの列のファイル名を押すと、その場で名前を変えられる（記録中なら止めて、新しい名前のファイルへ切り替えて続ける。2026-11-20）
   const renameLog = async (tab, name) => {
+    let held = null;
     if (tab.logState !== 'paused') {
+      const gen = tab.gen;
       const paused = await logCall(tab, () => api().log_pause(tab.gen), '端末ログを止められませんでした');
       if (paused === null) return false;
+      held = { tab, gen };
     }
     const result = await callApi(() => api().log_switch(tab.gen, name, ''), 'ログファイル名を変更できませんでした');
     if (!result.ok) {
       showBand(tab, 'error', [result.message], result.code);
+      resumeLogIfOurs(held);   // 自分で止めた分は、再開して元のファイルに書き続ける
       return false;
     }
     applyLogView(tab, result.log);
@@ -1771,28 +1837,37 @@
   $('log-menu-rename').addEventListener('click', async () => {
     const tab = current;
     if (tab === null || !tab.connected) return;
+    let held = null;
     if (tab.logState !== 'paused') {
+      const gen = tab.gen;
       const paused = await logCall(tab, () => api().log_pause(tab.gen), '端末ログを止められませんでした');
       if (paused === null) return;
+      held = { tab, gen };
     }
-    $('log-menu-switch').click();   // 止めている間だけ切り替えられる（REQ-31）。切り替えると再開する
+    // 止めている間だけ切り替えられる（REQ-31）。切り替えると再開する。窓を開けなかったとき・やめたときは、自分で止めた分を再開する
+    if (!(await openLogSwitch(tab, held))) resumeLogIfOurs(held);
   });
-  $('log-menu-switch').addEventListener('click', async () => {
-    const tab = current;
-    if (tab === null || !tab.connected || tab.logState !== 'paused') return;
+  // 切り替えの窓を開く。開けたら true。held は、名前を変えるために自分で止めたログ（やめたら再開する。人が止めていたなら null）
+  const openLogSwitch = async (tab, held = null) => {
+    if (tab === null || !tab.connected || tab.logState !== 'paused') return false;
     const defaults = await callApi(() => api().log_switch_defaults(tab.gen), 'ログ切り替えの初期値を読み込めませんでした');
     if (!defaults.ok) {
       showBand(tab, 'error', [defaults.message], defaults.code);
-      return;
+      return false;
     }
-    if (!tab.connected) return;   // 答えを待つ間に切れた
+    if (!tab.connected) return false;   // 答えを待つ間に切れた
+    if (logSwitchTab !== null && logSwitchTab !== tab) closeLogSwitch();   // 別のタブの切り替えの窓が開いていた：そちらはやめる
+    if (logSwitchTab !== tab) logSwitchResume = null;
     logSwitchTab = tab;
+    if (held !== null) logSwitchResume = held;   // 同じタブで開き直したときは、前に自分で止めた印を残す
     $('log-switch-name').value = defaults.name;
     $('log-switch-dir').value = defaults.directory;
     logSwitchSay('');
     if (!logSwitchDialog.open) logSwitchDialog.showModal();
     $('log-switch-name').focus();
-  });
+    return true;
+  };
+  $('log-menu-switch').addEventListener('click', () => openLogSwitch(current));
   $('log-switch-choose').addEventListener('click', async () => {
     const tab = logSwitchTab;
     if (tab === null) return;
@@ -1803,7 +1878,7 @@
     }
     if (typeof result.directory === 'string' && result.directory) $('log-switch-dir').value = result.directory;
   });
-  $('log-switch-ok').addEventListener('click', async () => {
+  $('log-switch-ok').addEventListener('click', guarded('log-switch', async () => {   // 二度押しで2回切り替えない
     const tab = logSwitchTab;
     if (tab === null) return;
     logSwitchSay('');
@@ -1813,9 +1888,12 @@
       logSwitchSay(result.message);   // 窓は開いたまま。止めたまま・古いファイルもそのまま
       return;
     }
-    closeLogSwitch();
+    if (logSwitchTab === tab) {
+      logSwitchResume = null;   // 切り替えると Python が再開する（ここでは再開を頼まない）
+      closeLogSwitch();
+    }
     applyLogView(tab, result.log);
-  });
+  }));
   $('log-switch-cancel').addEventListener('click', closeLogSwitch);
   logSwitchDialog.addEventListener('cancel', event => {
     event.preventDefault();
@@ -1878,8 +1956,8 @@
     if (!button) return;
     button.focus();
     const name = button.dataset.name;
-    if (extend && lastClickedDevice !== null) {
-      const all = deviceButtons().map(el => el.dataset.name);
+    const all = deviceButtons().map(el => el.dataset.name);
+    if (extend && lastClickedDevice !== null && all.includes(lastClickedDevice)) {   // 起点が一覧に無い（読み直して消えた）ときは、範囲にしない（クリックと同じ）
       const [from, to] = [all.indexOf(lastClickedDevice), all.indexOf(name)].sort((x, y) => x - y);
       selectedDevices.clear();
       for (const each of all.slice(from, to + 1)) selectedDevices.add(each);
@@ -1896,10 +1974,11 @@
   deviceTree.addEventListener('keydown', event => {
     const button = event.target instanceof Element ? event.target.closest('.cp-device') : null;
     if (button === null) return;
-    const list = deviceButtons();
-    const index = list.indexOf(button);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
+      const list = deviceButtons().filter(deviceShown);   // 移るのは見えている機器だけ（閉じたフォルダの中の機器へは移らない）
+      const index = list.indexOf(button);
+      if (index < 0) return;
       focusDevice(list[index + (event.key === 'ArrowDown' ? 1 : -1)], event.shiftKey);
     } else if (event.key === ' ') {
       event.preventDefault();
@@ -1992,8 +2071,11 @@
     const details = document.createElement('details');
     details.className = 'cp-folder';
     details.open = treeFiltered || !closedFolders.has(path);
+    let openShown = details.open;   // 最後に知っている開け閉め。作ったときに開いた知らせ（プログラムで開いた分）では描き直さない
     details.addEventListener('toggle', () => {
       if (!deviceTree.contains(details)) return;   // 作り直す前の一覧の知らせ
+      if (details.open === openShown) return;   // 読み直すたびに、開いているフォルダの数だけ全体を描き直さない
+      openShown = details.open;
       if (!treeFiltered) {
         if (details.open) closedFolders.delete(path);
         else closedFolders.add(path);
@@ -2405,11 +2487,17 @@
     $('cred-keyfile-field').hidden = !keyFile;
     $('cred-secret-label').textContent = keyFile ? '秘密鍵のパスフレーズ（任意）' : 'パスワード';
     $('cred-set-secret').textContent = keyFile ? 'パスフレーズを変更' : 'パスワードを変更';
+    // パスワードなし（Enter だけでログインする機器。決定者 2026-12-09）。印を付けたら、パスワードの欄は使わない
+    $('cred-no-password-field').hidden = keyFile;
+    if (keyFile) $('cred-no-password').checked = false;
+    $('cred-secret').disabled = !keyFile && $('cred-no-password').checked;
+    if ($('cred-secret').disabled) takeSecret('cred-secret');
     // 登録済みの認証情報は、認証方式を変えられない（前の方式のパスワードが残るため。REQ-94 件7）。変えるときは新しく追加する
     $('cred-auth').disabled = credSelected !== null;
     $('cred-auth-note').hidden = credSelected === null;
   };
   $('cred-auth').addEventListener('change', updateCredFields);
+  $('cred-no-password').addEventListener('change', updateCredFields);
 
   const resetCredRemove = () => {
     credRemoveAsk = null;
@@ -2468,6 +2556,8 @@
     takeSecret('cred-secret');
     takeSecret('cred-enable');
     $('cred-auth').value = 'password';
+    $('cred-no-password').checked = false;
+    updateCredFields();
     renderCredRows();
   };
   $('cred-new').addEventListener('click', () => {
@@ -2522,7 +2612,7 @@
     credSay('');
   };
 
-  $('cred-add').addEventListener('click', async () => {
+  $('cred-add').addEventListener('click', guarded('cred-add', async () => {   // 二度押しの2回目が、空にしたパスワードの欄のまま送られないように
     resetCredRemove();
     const auth = $('cred-auth').value;
     const params = {
@@ -2531,7 +2621,8 @@
       auth,
       key_file: auth === 'key_file' ? $('cred-keyfile').value : '',
       secret: takeSecret('cred-secret'),
-      enable: takeSecret('cred-enable')
+      enable: takeSecret('cred-enable'),
+      no_password: auth === 'password' && $('cred-no-password').checked
     };
     const result = await credCall(() => api().credentials_add(params), done => `追加しました：${done.credential.name}`);
     delete params.secret;
@@ -2542,7 +2633,7 @@
       await loadCredentials();
     }
     refreshDirtyMarks();   // パスワードの欄を空にした
-  });
+  }));
 
   $('cred-update').addEventListener('click', async () => {
     resetCredRemove();
@@ -2572,7 +2663,9 @@
       return;
     }
     const value = takeSecret(id);
-    const result = await credCall(() => api().credentials_set_secret(credSelected, kind, value), doneText);
+    // パスワードなしの印があれば、ログインのパスワードを「パスワードなし」にする
+    const sendKind = kind === 'password' && $('cred-auth').value === 'password' && $('cred-no-password').checked ? 'no_password' : kind;
+    const result = await credCall(() => api().credentials_set_secret(credSelected, sendKind, value), doneText);
     refreshDirtyMarks();   // パスワードの欄を空にした
     if (result !== null) await loadCredentials();
   };
@@ -2820,6 +2913,8 @@
 
   // settle は、確認が終わったこと（'applied'＝適用した・'cancelled'＝取りやめた・'failed'＝失敗）を知らせる関数（REQ-81 件23。まとめた［保存］が待つ）
   const openProtect = (result, say, done, apply, settle) => {
+    // 前の確認が開いたまま新しい確認が来た（AI からの頼みなど）：前の確認は答えが来ないので、取りやめたとして待っている側（まとめた［保存］など）を解く
+    if (protectNow !== null) protectNow.settle('cancelled');
     protectNow = { token: result.token, say, done, apply, settle: settle || (() => {}) };
     const moves = result.moves || [];
     const prompts = result.prompts || [];
@@ -2861,16 +2956,20 @@
       now.settle('cancelled');
       return;
     }
-    const result = await callApi(() => (now.apply ? now.apply(now.token) : api().protected_apply(now.token)));
-    if (!result.ok) {
-      now.say(result.message, true);
-      if (now.apply) await now.done(result);   // 取り込みは、失敗しても見た中身が捨てられるので、画面の側も片付ける
-      now.settle('failed');
-      return;
+    let outcome = 'failed';   // 後の片付け（done）が例外で止まっても、待っている側（設定の［保存］など）は必ず解く
+    try {
+      const result = await callApi(() => (now.apply ? now.apply(now.token) : api().protected_apply(now.token)));
+      if (!result.ok) {
+        now.say(result.message, true);
+        if (now.apply) await now.done(result);   // 取り込みは、失敗しても見た中身が捨てられるので、画面の側も片付ける
+        return;
+      }
+      await now.done(result);   // 機器一覧の編集は、書いた結果（名前の対応など）を受け取る
+      now.say(now.apply ? 'インポートしました' : '保存しました');
+      outcome = 'applied';
+    } finally {
+      now.settle(outcome);
     }
-    await now.done(result);   // 機器一覧の編集は、書いた結果（名前の対応など）を受け取る
-    now.say(now.apply ? 'インポートしました' : '保存しました');
-    now.settle('applied');
   };
   $('protect-apply').addEventListener('click', () => answerProtect(true));
   $('protect-cancel').addEventListener('click', () => answerProtect(false));
@@ -2988,7 +3087,8 @@
 
   const rulesFillOses = oses => {
     const select = $('rules-os');
-    if (select.options.length === oses.length) return;
+    // 数だけでなく中身で比べる（同じ数の別の機種の並びに変わったときも作り直す）
+    if (select.options.length === oses.length && oses.every((name, index) => select.options[index].value === name)) return;
     select.replaceChildren(...oses.map(name => {
       const option = document.createElement('option');
       option.value = name;
@@ -3101,8 +3201,8 @@
         button.type = 'button';
         button.className = 'pilot-button pilot-button--secondary';
         button.textContent = text;
-        button.addEventListener('click', () => submitProtected(
-          { mode, items: [{ place: edit.place, setting: edit.setting }] }, say, done));
+        button.addEventListener('click', guarded(`edit:${edit.place}:${edit.setting}`, () => submitProtected(   // 確認が済むまで、もう一度押しても頼み直さない
+          { mode, items: [{ place: edit.place, setting: edit.setting }] }, say, done)));
         return button;
       };
       buttons.append(make('この値を使う', 'adopt'), make('元に戻す', 'revert'));
@@ -4017,8 +4117,10 @@
     llmCheckLine(event.line, event.ok);
     // 確かめた結果（トークン数・単価・選べる縛り方）が変わるので、「上限」の欄を読み直す（入れかけの値は残す）
     if (llm.view !== null && llm.view.error === null && event.profile_id === llm.currentId) {
-      callApi(() => api().llm_profiles_view(llm.currentId)).then(result => {
-        if (result.ok) llmRender(result.view, true);
+      const id = llm.currentId;
+      callApi(() => api().llm_profiles_view(id)).then(result => {
+        // 答えを待つ間に窓を閉じた・別のプロファイルを選び直した：古い中身で描かない
+        if (result.ok && settingsDialog.open && llm.view !== null && llm.currentId === id) llmRender(result.view, true);
       });
     }
   };
@@ -4512,7 +4614,7 @@
     await afterSettingsChange();
   };
 
-  $('storage-import-apply').addEventListener('click', async () => {
+  $('storage-import-apply').addEventListener('click', guarded('storage-import', async () => {   // 二度押しで2回取り込まない（処理の間は押せない形）
     if (importToken === null) return;
     const token = importToken;
     const result = await callApi(() => api().config_import(token, false), 'インポートできませんでした');
@@ -4528,7 +4630,7 @@
     }
     await afterImport(result);
     storageSay('storage-import-message', 'インポートしました');
-  });
+  }, $('storage-import-apply')));
 
   $('storage-import-cancel').addEventListener('click', async () => {
     resetImportView();
@@ -4788,7 +4890,7 @@
   // keepRestore が true のときは、②③から①へ戻す計画を捨てない（確認の窓へ進むとき）。それ以外で閉じるときは、見せた中身を捨てる
   const closeSwitch = keepRestore => {
     const was = switchNow;
-    if (was !== null && was.kind === 'restore' && keepRestore !== true) api().config_import_cancel();
+    if (was !== null && was.kind === 'restore' && keepRestore !== true) callApi(() => api().config_import_cancel());   // 失敗しても窓は閉じる（Python の側の計画は、次の計画で置き換わる）
     switchNow = null;
     $('switch-passphrase').value = '';
     $('switch-passphrase-again').value = '';
@@ -4871,7 +4973,7 @@
     $('storage-switch-cancel').focus();
   };
 
-  const submitSwitch = async () => {
+  const submitSwitch = guarded('storage-switch', async () => {   // 二度押しで2回切り替えない（処理の間は押せない形）
     const now = switchNow;
     if (now === null) return;
     const creating = now.kind === 'create';
@@ -4917,7 +5019,7 @@
     $('switch-passphrase').value = '';
     if (switchDialog.open) switchDialog.close();
     await afterStorageApplied(result);
-  };
+  }, $('storage-switch-apply'));
   $('storage-switch-apply').addEventListener('click', submitSwitch);
   $('storage-switch-cancel').addEventListener('click', closeSwitch);
   switchDialog.addEventListener('cancel', event => {
@@ -5151,7 +5253,10 @@
       result = { ok: false, message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
     }
     folderRagBusy = '';
-    if (seq !== folderRagSeq || !folderDialog.open) return;
+    if (seq !== folderRagSeq || !folderDialog.open) {
+      if (folderDialog.open && folderRagRow !== null) renderFolderRag(folderRagRow, true);   // 開き直した窓のボタンを「更新中…」から戻す
+      return;
+    }
     if (result.ok) folderSay(result.notice || `索引を更新しました：${name}`, result.review === true);
     else folderSay(result.message || '索引を更新できませんでした', true);
     applyRagCases(await readRagCases());   // 印（未索引・索引が古い）を読み直す
@@ -5339,7 +5444,7 @@
     }
     openFolderSettings(result.folders[0].path, { say: settingsFolderSay });
   });
-  $('folder-save').addEventListener('click', () => {
+  $('folder-save').addEventListener('click', guarded('folder-save', async () => {   // 確認が済むまで、もう一度押しても頼み直さない
     if (folderState === null) return;
     const changes = [];
     const llm = folderState.llm_profiles;
@@ -5390,8 +5495,8 @@
       folderSay('変更された設定はありません');
       return;
     }
-    submitProtected({ mode: 'set', changes }, folderSay, reloadFolder);
-  });
+    await submitProtected({ mode: 'set', changes }, folderSay, reloadFolder);
+  }));
 
   // ---- 「違う鍵」の受け入れ直しの窓（古い鍵と新しい鍵の指紋を並べ、機器の名前を打って一致したときだけ差し替える）
   const replaceDialog = $('replace-dialog');
@@ -5521,7 +5626,7 @@
     $('name-input').select();
   };
 
-  const answerName = async () => {
+  const answerName = guarded('name', async () => {   // ［OK］の二度押し・Enter の連打で2回送らない
     const now = nameNow;
     if (now === null) return;
     const result = await callApi(() => now.submit($('name-input').value));
@@ -5531,7 +5636,7 @@
     }
     closeNameDialog();
     await afterEdit(result, now.text);
-  };
+  });
   $('name-ok').addEventListener('click', answerName);
   $('name-cancel').addEventListener('click', closeNameDialog);
   nameDialog.addEventListener('cancel', event => {
@@ -5714,9 +5819,11 @@
     if (now === null) return;
     const request = { file: $('import-file').value, folder: $('import-folder').value, platforms: { ...now.platforms } };
     now.token = null;
+    now.previewSeq = (now.previewSeq || 0) + 1;   // 頼みごとの通し番号（後から頼んだ確認・欄を変えて捨てた確認より古い答えは使わない）
+    const seq = now.previewSeq;
     $('import-apply').disabled = true;
     const result = await callApi(() => api().devices_import_preview(request));
-    if (importNow !== now) return;   // 待っている間に閉じた・開き直した
+    if (importNow !== now || now.previewSeq !== seq) return;   // 待っている間に閉じた・開き直した・頼み直した・ファイルか取り込む先を変えた
     if (!result.ok) {
       $('import-view').replaceChildren();
       importSay(result.message, true);
@@ -5734,6 +5841,7 @@
     if (now === null) return;
     const hadPreview = now.token !== null || $('import-view').children.length > 0;
     now.token = null;
+    now.previewSeq = (now.previewSeq || 0) + 1;   // 待っている確認の答えは、届いても使わない（変える前のファイルの札で取り込まない）
     now.platforms = {};
     $('import-apply').disabled = true;
     $('import-view').replaceChildren();
@@ -5749,7 +5857,10 @@
   });
 
   $('import-choose').addEventListener('click', async () => {
+    const now = importNow;
+    if (now === null) return;
     const result = await callApi(() => api().devices_import_choose_file($('import-file').value));
+    if (importNow !== now) return;   // 選んでいる間に窓を閉じた・開き直した
     if (!result.ok) {
       importSay(result.message, true);   // 窓が開けないときは、パスを直接入力してもらう
       return;
@@ -5991,7 +6102,7 @@
 
   // 機器の窓で、その場でフォルダを作る（REQ-70）：今のフォルダの追加の口（folder_add）をそのまま呼ぶ。作るのはいちばん上のフォルダで、
   // 設定はすべて「親フォルダから継承」。作れたら選べるフォルダを読み直し、作ったフォルダを選んだ状態にする
-  const createDeviceFolder = async () => {
+  const createDeviceFolder = guarded('device-folder', async () => {   // 二度押しで同じフォルダを2回作りに行かない
     const now = deviceNow;
     if (now === null) return;
     const name = $('dev-new-folder-name').value;
@@ -6014,7 +6125,7 @@
     fillFolders(detail.folders, made);
     sayTo('dev-message', `フォルダ「${made}」を作りました。このフォルダに機器を保存できます`, false);
     await afterEdit(result, '');
-  };
+  });
   $('dev-new-folder-create').addEventListener('click', createDeviceFolder);
 
   const collectDevice = () => {
@@ -6057,7 +6168,7 @@
     devEl('name').focus();
   };
 
-  const saveDevice = async () => {
+  const saveDevice = guarded('device-save', async () => {   // 二度押しで2回保存しない
     const now = deviceNow;
     if (now === null) return;
     showDeviceErrors({}, '');
@@ -6077,7 +6188,7 @@
       return;
     }
     openProtect(result, editSay, afterEdit);   // 移す・聞く形を足す：確認の窓。「移す／変更する」を押したときだけ書かれる
-  };
+  });
   $('dev-save').addEventListener('click', saveDevice);
   // 書きかけの変更があるときは、1回目の「キャンセル」で知らせ、2回目で捨てて閉じる（鉄則 23）
   const cancelDeviceDialog = () => {
@@ -6255,9 +6366,14 @@
     $('commands-prepare-hint').hidden = reason === '';
   };
 
+  let cmdLoadSeq = 0;   // 一覧の読み直しの番号（遅れて届いた古い答え・別のタブから開き直す前の答えは捨てる）
   const loadCommands = async () => {
-    const gen = cmdTab !== null && cmdTab.connected ? cmdTab.gen : 0;
-    const result = await api().commands_available(gen);
+    const tab = cmdTab;
+    const gen = tab !== null && tab.connected ? tab.gen : 0;
+    cmdLoadSeq += 1;
+    const seq = cmdLoadSeq;
+    const result = await callApi(() => api().commands_available(gen), '登録コマンドの一覧を読めませんでした');
+    if (seq !== cmdLoadSeq || cmdTab !== tab || (tab !== null && tab.connected ? tab.gen : 0) !== gen) return;   // 待つ間に開き直した・切れた・つなぎ直した
     if (!result.ok) {
       cmdItems = [];
       renderCommandRows();
@@ -6291,7 +6407,7 @@
   });
 
   // 送る前の確認：中身は Python が変数を置き換えて検査したものをそのまま見せる。「送る」を押したときだけ送る
-  $('commands-prepare').addEventListener('click', async () => {
+  $('commands-prepare').addEventListener('click', guarded('commands-prepare', async () => {   // 二度押しで2回確かめに行かない・確認の窓を2回開かない
     const tab = cmdTab;
     if (tab === null || !tab.connected) {
       cmdSay('commands-message', '送信するには、接続中のタブから開いてください', true);
@@ -6302,7 +6418,7 @@
       return;
     }
     const gen = tab.gen;
-    const result = await api().command_prepare(tab.gen, cmdSelected.origin, cmdSelected.name);
+    const result = await callApi(() => api().command_prepare(gen, cmdSelected.origin, cmdSelected.name), '送る前の確認を作れませんでした');
     if (cmdTab !== tab || !tab.connected || tab.gen !== gen) return;   // 答えを待つ間に切れた・閉じた
     if (!result.ok) {
       cmdSay('commands-message', result.message, true);
@@ -6315,12 +6431,12 @@
     $('command-confirm-warning').hidden = result.warning === '';
     $('command-confirm-body').textContent = result.text;
     $('command-confirm-message').textContent = '';
-    cmdDialog.close();
-    cmdConfirmDialog.showModal();
+    if (cmdDialog.open) cmdDialog.close();
+    if (!cmdConfirmDialog.open) cmdConfirmDialog.showModal();
     $('command-confirm-cancel').focus();   // 開いた直後の Enter で送らない
-  });
+  }));
 
-  const answerCommand = async send => {
+  const answerCommand = guarded('command-send', async send => {   // ［送る］の二度押しで2回送らない
     const ask = cmdAsk;
     if (ask === null) {
       cmdConfirmDialog.close();
@@ -6331,14 +6447,15 @@
       cmdConfirmDialog.close();
       return;
     }
-    const result = await api().command_send(ask.gen, ask.token);
+    const result = await callApi(() => api().command_send(ask.gen, ask.token), '登録コマンドを送れませんでした');
+    if (cmdAsk !== ask) return;   // 待つ間に切れた・ほかの確認に替わった
     if (!result.ok) {
       $('command-confirm-message').textContent = result.message;
       return;
     }
     cmdAsk = null;
     cmdConfirmDialog.close();
-  };
+  });
   $('command-confirm-send').addEventListener('click', () => answerCommand(true));
   $('command-confirm-cancel').addEventListener('click', () => answerCommand(false));
   cmdConfirmDialog.addEventListener('cancel', event => {
@@ -6478,12 +6595,12 @@
     $(id).addEventListener('input', clearCommandErrors);   // 直し始めたら、前の誤りの文を消す
   }
 
-  const saveCommand = async original => {
+  const saveCommand = guarded('command-save', async original => {   // 二度押しで2回保存しない
     cmdRemoveArmed = null;
     $('cmd-remove').textContent = '削除';
     const place = cmdPlace();
     clearCommandErrors();
-    const result = await api().commands_save(place, original, commandFromForm());
+    const result = await callApi(() => api().commands_save(place, original, commandFromForm()), '登録コマンドを保存できませんでした');
     if (!result.ok) {
       if (cmdFieldErrors.includes(result.field)) {   // 名前・コマンドの誤りは、その欄のそばに出す（W6）
         $(`cmd-${result.field}-error`).textContent = result.message;
@@ -6497,7 +6614,7 @@
     draftClean('cmd_draft');
     cmdSay('cmd-edit-message', '');   // 成功の知らせは出さない（「選択中：」の行で、今どれを選んでいるかが分かる。決定者 2026-11-28）
     await loadPlaces();
-  };
+  });
   $('cmd-add').addEventListener('click', () => saveCommand(null));
   $('cmd-update').addEventListener('click', () => {
     if (cmdEditSelected === null) {
@@ -6521,7 +6638,7 @@
     const name = cmdEditSelected;
     cmdRemoveArmed = null;
     $('cmd-remove').textContent = '削除';
-    const result = await api().commands_remove(place, name);
+    const result = await callApi(() => api().commands_remove(place, name), '登録コマンドを削除できませんでした');
     if (!result.ok) {
       cmdSay('cmd-edit-message', result.message, true);
       return;
@@ -6691,7 +6808,16 @@
     if (aiOpen && current !== null) refreshAiOptions(current);
   };
   // 接続していないタブ：選べるプロファイル（全部。初めは「今使う設定」）と、送り先の名前・接続先（送る前から欄に見せる）。何も送らない。初めて呼ぶと、欄の番号が振られる
-  const refreshAppOptions = async (tab, retried = false) => {
+  // 同時に2回呼ばれたら（タブの切り替えと依頼の Enter など）、読んでいる途中の約束をそのまま返す（欄の番号を2つ振らせない。待つ側は同じ答えを待つ）
+  const refreshAppOptions = tab => {
+    if (tab.appOptionsLoading) return tab.appOptionsLoading;
+    const loading = loadAppOptions(tab).finally(() => {
+      if (tab.appOptionsLoading === loading) tab.appOptionsLoading = null;
+    });
+    tab.appOptionsLoading = loading;
+    return loading;
+  };
+  const loadAppOptions = async (tab, retried = false) => {
     const asked = tab.appPane === null ? 0 : tab.appPane;
     let result;
     try {
@@ -6710,7 +6836,7 @@
         tabByGen.delete(asked);
         tab.appPane = null;
       }
-      if (!retried && tab.appPane === null) refreshAppOptions(tab, true);
+      if (!retried && tab.appPane === null) await loadAppOptions(tab, true);   // 振り直しも待つ（待っている依頼が、新しい番号で送れるように）
       return;
     }
     if (result.ok) {
@@ -6808,7 +6934,7 @@
       tab.ai.attachBusy = true;
       let result;
       try {
-        result = await remover(tab.gen, item.key);
+        result = await remover(attachGen(tab), item.key);   // 添付の［外す］と同じ番号（接続していないタブは欄の番号）
       } catch (error) {
         result = { ok: false, message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
       }
@@ -7865,8 +7991,9 @@
   const renderAiTurns = tab => {
     const ai = tab.ai;
     const version = ai.turns.length;
-    if (turnsShown !== null && turnsShown.ai === ai && turnsShown.version === version && turnsShown.tab === tab) return;
-    turnsShown = { ai, version, tab };
+    // 件数だけでなく、並びそのもの（turns の配列）も同じときだけ作り直さない（前の会話を開く・［新しい会話］で配列を入れ替えると、件数が同じでも中身が違う）
+    if (turnsShown !== null && turnsShown.ai === ai && turnsShown.turns === ai.turns && turnsShown.version === version && turnsShown.tab === tab) return;
+    turnsShown = { ai, turns: ai.turns, version, tab };
     $('ai-turns').replaceChildren(...ai.turns.map(turn => aiTurnNode(tab, turn)));
   };
 
@@ -7883,7 +8010,9 @@
 
   // ---- 承認・質問
   // 窓が画面に描かれてから 1 秒は、ボタンを押せない（ダブルクリックの2回目・キーの押しっぱなしが、続けて出た次の窓に入らないように。REQ-46）。
-  // 数え始めるのは窓が実際に見えたとき（畳んだ欄を開いた・別のタブから戻ったときも、そこから数え直す）。Python 側も、出してから 1 秒未満の答えを断る。
+  // 数え始めるのは窓が描き終わったとき（決定者 2026-12-09）：DOM に入れて requestAnimationFrame を2回待ってから、その問いの ID を付けて Python に「描いた」と返し（ai_drawn）、
+  // Python が受けた返事が来た時刻から 1 秒を数える（Python は合図を受けた時刻から数え、合図が来ていない問いの答えを断る。返事の後から数えるので、画面が先に押せる形にはならない）。
+  // 畳んだ欄を開いた・別のタブから戻ったときも、描き終わったときから数え直す（合図は問いごとに最初の1回だけ Python に送る。2回目からは画面の中だけで数え直す）。
   const AI_ANSWER_DELAY_MS = 1000;
   const AI_DELAY_TICK_MS = 100;
   const aiNow = () => performance.now();   // 戻されても狂わない時計
@@ -7891,6 +8020,44 @@
   let aiDelayLive = null;   // いま見えている窓のボタンと残りの表示（0.1秒ごとに、この部品を直接書き換える。欄は作り直さない）
 
   const aiDelayLeft = ask => (typeof ask.shownAt === 'number' ? Math.max(0, AI_ANSWER_DELAY_MS - (aiNow() - ask.shownAt)) : AI_ANSWER_DELAY_MS);
+  const aiAskGen = (tab, ask) => (typeof ask.gen === 'number' ? ask.gen : tab.gen);   // 問いの知らせに付いてきた番号（接続していないタブでは欄の番号。REQ-96）
+  const aiAskVisible = (tab, ask) => aiOpen && current === tab && tab.ai.ask === ask;
+
+  // 描き終わった合図を出す。描くまで（合図の返事が来るまで）は shownAt が無いので押せない。合図が届かなかったときは、欄を開き直す（見えなくなって、また見える）まで出し直さない
+  // （描くたびに出し直すと、届かないまま描き直しが続く）。そのあいだは押せないまま（安全側）
+  const aiArmDraw = (tab, a) => {
+    if (typeof a.shownAt === 'number' || a.drawWaiting === true || a.drawFailed === true) return;
+    a.drawWaiting = true;
+    requestAnimationFrame(() => requestAnimationFrame(() => aiDrawn(tab, a)));
+  };
+
+  const aiDrawn = async (tab, a) => {
+    if (!aiAskVisible(tab, a)) {   // 描く前に隠れた・別の問いに替わった：見えたときに出し直す
+      a.drawWaiting = false;
+      return;
+    }
+    if (a.drawnSent !== true) {
+      let result;
+      try {
+        result = await api().ai_drawn(aiAskGen(tab, a), a.id);
+      } catch (error) {
+        result = { ok: false, code: 'error' };
+      }
+      a.drawWaiting = false;
+      if (result.ok !== true) {
+        a.drawFailed = true;
+        if (result.code !== 'stale_question' && result.code !== 'no_question' && tab.ai.ask === a) {
+          aiSay(tab, '確認の表示をアプリ本体に伝えられなかったため、ボタンを押せません。AI アシスタントの欄を閉じて、開き直してください', true);
+        }
+        return;
+      }
+      a.drawnSent = true;
+    }
+    a.drawWaiting = false;
+    if (!aiAskVisible(tab, a)) return;   // 返事を待つ間に隠れた：見えたときに数え直す
+    a.shownAt = aiNow();   // 1 秒を数え始める（Python が合図を受けた後）
+    renderAi();
+  };
   // REQ-106：押せない 1 秒の間も、残りの秒の文は出さない（ボタンを薄くするだけ。決定者 2026-12-08）。空の文の欄は CSS で隠れる
   const aiDelayText = () => '';
 
@@ -7950,6 +8117,9 @@
     }
     if (result.code === 'stale_question' || result.code === 'no_question') {
       if (tab.ai.ask === ask) tab.ai.ask = null;
+    }
+    if (result.code === 'not_drawn' && tab.ai.ask === ask) {   // Python に描き終わった合図が届いていない：合図を出し直し、そこから 1 秒を数え直す
+      Object.assign(ask, { shownAt: null, drawnSent: false, drawWaiting: false, drawFailed: false });
     }
     // 'too_soon'（出してから 1 秒たっていない）：問いは消さずに、理由の文を出す（もう一度押せば答えになる）
     aiSay(tab, result.message || '回答を受け付けられませんでした', true);
@@ -8796,12 +8966,23 @@
     a.cancelButton.disabled = locked;
   };
 
+  // 選び直しの送信が断られた（1 秒たっていない・古い問い・通信の失敗など）：チェックと移す先を、このカードが出たときの選択（本体が知っている選択）に戻す（決定者 2026-12-09）。
+  // 戻さないと、本体が受けていない選択が表に残り、そのまま［実行］の答えに入る
+  const editTableRestore = a => {
+    a.checked = [...a.checkedAtOpen];
+    a.dest = a.destAtOpen;
+    if (a.destSelect !== null) a.destSelect.value = a.dest === null ? '' : String(a.dest);
+    editTableRefresh(a);
+  };
+
   const editTableCard = (tab, a) => {
     const rows = registerList(a.rows);
     a.checked = rows.map(row => row.checked === true && row.selectable !== false);
+    a.checkedAtOpen = [...a.checked];   // カードが出たときの選択（断られたら、ここへ戻す）
     a.selectable = rows.map(row => row.selectable !== false);
     a.boxes = [];
     a.dest = Number.isInteger(a.dest_chosen) ? a.dest_chosen : null;
+    a.destAtOpen = a.dest;
     a.destSelect = null;
     const card = aiEl('div', 'cp-ai-ask--question cp-ai-ask--register cp-ai-ask--edit-table');
     card.append(aiEl('h3', '', registerText(a.title)));
@@ -8812,7 +8993,7 @@
     const dests = registerList(a.dests);
     const sendSelect = async () => {
       await answerAi(tab, a, { action: 'select', rows: editChosenRows(a, rows), dest: a.dest });
-      if (tab.ai.ask === a) editTableRefresh(a);   // 受け付けられなかった：問いは残っている。表示を戻す
+      if (tab.ai.ask === a) editTableRestore(a);   // 受け付けられなかった：問いは残っている。選択をカードが出たときに戻す
     };
     if (dests.length > 0) {
       const line = aiEl('div', 'cp-ai-register-line cp-ai-edit-dest');
@@ -8969,6 +9150,8 @@
     return card;
   };
 
+  // 承認などの問いの窓を作り直すかを決める鍵：中身を変える値（送っている・古くなった・許可リストに足す範囲）が変わったときだけ作り直す
+  const askViewKey = a => `${a.id}|${a.stale === true}|${a.sending === true}|${a.boundary === undefined ? '' : a.boundary}`;
   const renderAiAsk = tab => {
     const ai = tab.ai;
     const a = ai.ask;
@@ -8986,7 +9169,7 @@
     stopAiDelayTimer();
     let delayNote = null;
     if (a !== null && a.kind === 'ai_question') {   // AI の質問（REQ-73）：カードは問いに持たせて使い回す（描き直しても選んだもの・書いた文字が消えない）
-      if (typeof a.shownAt !== 'number') a.shownAt = aiNow();
+      aiArmDraw(tab, a);
       const card = aiQuestionCard(tab, a);
       aiQuestionRefresh(a);
       const cardLeft = aiDelayLeft(a);
@@ -8997,7 +9180,7 @@
       }
       boxes.push(card);
     } else if (a !== null && a.kind === 'connect_pick') {   // 接続する機器の一覧（REQ-96）：カードは問いに持たせて使い回す。出てから 1 秒は押せない
-      if (typeof a.shownAt !== 'number') a.shownAt = aiNow();
+      aiArmDraw(tab, a);
       const card = connectPickCard(tab, a);
       connectPickRefresh(a);
       const pickLeft = aiDelayLeft(a);
@@ -9008,7 +9191,7 @@
       }
       boxes.push(card);
     } else if (a !== null && AI_REGISTER_KINDS.includes(a.kind)) {   // 機器の一覧の一括登録（REQ-97）：LLM へ送る内容の確認・読んだ表の確認・元に戻す確認。カードは問いに持たせて使い回す。出てから 1 秒は押せない
-      if (typeof a.shownAt !== 'number') a.shownAt = aiNow();
+      aiArmDraw(tab, a);
       const card = registerCard(tab, a);
       a.refreshCard();
       const registerLeft = aiDelayLeft(a);
@@ -9018,8 +9201,16 @@
         aiDelayLive = { ask: a, buttons: [], note: a.note_delay, refresh: () => a.refreshCard() };
       }
       boxes.push(card);
+    } else if (a !== null && a.askView !== undefined && a.askView.key === askViewKey(a)) {
+      // 同じ問いで、見せる中身（送っている・古くなった・許可の範囲）が変わっていない：作り直さない（進み具合が届くたびに作り直すと、
+      // 押しかけのボタンが入れ替わってクリックが落ち、開いた「詳細」も畳まれる）。出てから 1 秒の押せない形だけを当て直す
+      aiArmDraw(tab, a);
+      const left = aiDelayLeft(a);
+      for (const button of a.askView.buttons) button.disabled = a.stale === true || a.sending === true || left > 0;
+      if (left > 0) aiDelayLive = { ask: a, buttons: a.askView.buttons, note: null };
+      boxes.push(a.askView.box);
     } else if (a !== null) {
-      if (typeof a.shownAt !== 'number') a.shownAt = aiNow();   // この窓が実際に描かれた時刻（見えていなかった間は、renderAi が消している）
+      aiArmDraw(tab, a);   // 描き終わった合図を出す（1 秒は、その返事から数える。見えていなかった間は、renderAi が消している）
       const box = aiEl('div', `cp-ai-ask--${a.kind === 'approval' ? 'approval' : 'question'}`);
       box.append(...askBody(a, tab));
       if (a.kind === 'limit') {   // 「上限を上げる」：案内だけ（今の作業には効かない）
@@ -9054,6 +9245,7 @@
       if (left > 0) {   // REQ-106：残りの秒の文は出さない（ボタンを薄くするだけ）。0.1秒ごとに、ボタンだけを書き換える
         aiDelayLive = { ask: a, buttons: answerButtons, note: null };
       }
+      a.askView = { key: askViewKey(a), box, buttons: answerButtons };   // 同じ中身のあいだは、この部品を使い回す
       boxes.push(box);
     }
     if (aiDelayLive !== null) aiDelayTimer = setInterval(tickAiDelay, AI_DELAY_TICK_MS);
@@ -9324,7 +9516,7 @@
     if (recoveryDialog.open) $('ai-recovery-list').replaceChildren(...recoveryItems.map(recoveryNode));
   };
 
-  const closeRecord = async (item, choice) => {
+  const closeRecord = guarded(item => `ai-record:${item.task_id}`, async (item, choice) => {   // 同じ記録を2回閉じに行かない
     let result;
     try {
       result = await api().ai_record_close(item.task_id, choice);
@@ -9346,7 +9538,7 @@
       $('ai-ask').focus();
     }
     renderAi();
-  };
+  });
 
   const refreshRecovery = async () => {
     let result;
@@ -9594,6 +9786,7 @@
       result = await api().ai_conversations(gen);
     } catch (error) {
       tab.ai.previousBusy = false;
+      tab.ai.previousAgain = false;   // 読めなかった：「もう一度読む」の印も戻す（次に呼ばれたときに読み直す）
       return;
     }
     tab.ai.previousBusy = false;
@@ -9622,15 +9815,17 @@
       return li;
     }));
   };
-  const openAiPrevious = async (tab, item) => {
+  const openAiPrevious = guarded(tab => `ai-previous:${tab.token}`, async (tab, item) => {   // 二度押しで2つの会話を重ねて開かない
     const ai = tab.ai;
     if (ai.running || ai.busy || !aiConversationEmpty(ai)) return;
+    const gen = tab.gen;
     let result;
     try {
-      result = await api().ai_open_conversation(tab.gen, item.conversation_id);
+      result = await api().ai_open_conversation(gen, item.conversation_id);
     } catch (error) {
       result = { ok: false, message: '内部エラー：画面とアプリ本体の通信に失敗しました' };
     }
+    if (tab.closed || tab.ai !== ai || tab.gen !== gen || ai.running || ai.busy) return;   // 待つ間につなぎ直した・依頼を始めた：今の欄を上書きしない
     if (!result.ok) {
       aiSay(tab, result.message || '前の会話を開けませんでした', true);
       return;
@@ -9648,8 +9843,9 @@
     }
     ai.previousOpen = false;
     aiChatPinned = true;
+    turnsShown = null;   // 並びを入れ替えた：前の吹き出しを描き直す
     renderAi();
-  };
+  });
   $('ai-previous-open').addEventListener('click', () => {
     if (current === null) return;
     current.ai.previousOpen = !current.ai.previousOpen;
@@ -9667,12 +9863,16 @@
   $('ai-new-conversation').addEventListener('click', async () => {
     const tab = current;
     if (tab === null || tab.ai.running || tab.ai.busy) return;
+    const ai = tab.ai;
+    const gen = tab.gen;
     let result = { ok: true };   // 切断した後は、画面の会話を片付けるだけ（Python の側は、切断のときにもう片付けている）
     if (tab.connected) try {
-      result = await api().ai_new_conversation(tab.gen);
+      result = await api().ai_new_conversation(gen);
     } catch (error) {
       result = { ok: true };   // 口が無い・読めなくても、画面の会話は片付ける（記録は残っている）
     }
+    // 答えを待つ間に次の依頼を始めた・つなぎ直した・閉じた：始まった依頼の表示を消さない
+    if (tab.closed || tab.ai !== ai || tab.gen !== gen || ai.running || ai.busy) return;
     if (result.ok === false) {
       aiSay(tab, result.message || '新しい会話を始められませんでした', true);
       return;
@@ -9705,7 +9905,10 @@
     aiSplitter.hidden = !aiOpen;
     aiEdge.hidden = aiOpen;
     for (const other of tabs) {   // 見えていない窓は、見えたときに 1 秒を数え直す（畳んだ欄を開いた・タブを切り替えた直後も押せない）
-      if ((!aiOpen || other !== current) && other.ai.ask !== null) other.ai.ask.shownAt = null;
+      if ((!aiOpen || other !== current) && other.ai.ask !== null) {
+        other.ai.ask.shownAt = null;
+        other.ai.ask.drawFailed = false;   // 描き終わった合図が届かなかった窓も、見え直したときに合図を出し直す（2026-12-09）
+      }
     }
     const tab = current;
     if (!aiOpen || tab === null) {
@@ -9824,11 +10027,19 @@
       document.removeEventListener('pointermove', move);
       document.removeEventListener('pointerup', up);
       document.removeEventListener('pointercancel', up);
+      document.removeEventListener('lostpointercapture', up);
       aiSplitter.classList.remove('cp-splitter--dragging');
     };
+    // ポインターを端末の上や窓の外へ動かしても、離すまでつまみが受け取る（離した知らせを取りこぼして、引っぱったままにならない）
+    try {
+      aiSplitter.setPointerCapture(event.pointerId);
+    } catch (error) {
+      // つかめない（指の番号が無い）：今までどおり document で受ける
+    }
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
     document.addEventListener('pointercancel', up);
+    document.addEventListener('lostpointercapture', up);
   });
   aiSplitter.addEventListener('keydown', event => {
     const step = event.key === 'ArrowLeft' ? 16 : event.key === 'ArrowRight' ? -16 : 0;
@@ -9913,7 +10124,12 @@
   // 接続していないタブから、アプリの操作を頼む（REQ-96）。送る先のプロファイルは、欄で人が選んだもの（初めは「今使う設定」）。欄の番号は ai_app_options が振ったもの
   const startAppAi = async tab => {
     const ai = tab.ai;
-    if (tab.appPane === null) await refreshAppOptions(tab);
+    ai.busy = true;   // 欄の番号を振ってもらう待ちの間も「作業中」にする（Enter の2回目で重ねて送らない）
+    try {
+      if (tab.appPane === null) await refreshAppOptions(tab);
+    } finally {
+      ai.busy = false;
+    }
     if (tab.closed || tab.connected || tab.appPane === null) {
       aiSay(tab, ai.unavailable || 'AI アシスタントを開始できません', true);
       return null;
@@ -10049,7 +10265,8 @@
     }
   };
   const startVoiceTimer = () => {
-    if (voice.timer === null) voice.timer = setInterval(() => { if (current !== null) renderVoice(current, ''); }, 250);
+    // 経過の秒を描き直す。使えない理由は今のタブのものを渡す（空を渡すと、使えないタブでボタンが押せる形に戻る）
+    if (voice.timer === null) voice.timer = setInterval(() => { if (current !== null && aiOpen) renderVoice(current, aiLocalProblem(current) || current.ai.unavailable); }, 250);
   };
 
   // 状態（ボタン・状態の行）を描く。録音中の音量の表示と経過の秒もここ。文字は textContent だけ
@@ -10060,9 +10277,12 @@
     const ai = tab.ai;
     const mine = voice.gen === tab.gen && voiceActive();
     const recording = voice.state === 'recording' && mine;
+    const appOnly = aiAppOnly(tab);   // 接続していないタブ（REQ-96）には、マイクを出さない（録音中の 250ms ごとの描き直しでも、見える形に戻さない）
     voiceButton.hidden = !voice.available;
+    if (appOnly) voiceButton.hidden = true;
     const canStart = voice.state === 'idle' && !ai.running && !ai.busy && problem === '';
     voiceButton.disabled = !(canStart || recording);
+    if (appOnly) voiceButton.disabled = true;
     voiceButton.classList.toggle('cp-ai-voice--recording', recording);
     voiceButton.classList.toggle('pilot-voice-button--recording', recording);   // 入力欄の枠の中のマイク（pilot.css の形）の録音中の赤
     voiceButton.setAttribute('aria-pressed', recording ? 'true' : 'false');
@@ -10138,7 +10358,7 @@
   const voiceStart = async tab => {
     if (voice.busy || voice.state !== 'idle' || !voice.available) return false;
     const ai = tab.ai;
-    if (ai.running || ai.busy || aiLocalProblem(tab) !== '' || ai.unavailable !== '') return false;
+    if (ai.running || ai.busy || aiLocalProblem(tab) !== '' || ai.unavailable !== '' || aiAppOnly(tab)) return false;   // 接続していないタブでは録音しない（近道のキーでも）
     const field = $('ai-ask');
     voice.insertAt = typeof field.selectionStart === 'number' ? field.selectionStart : ai.draft.length;   // 録音を始めたときのカーソルの位置
     voice.busy = true;
@@ -10225,7 +10445,7 @@
       if (voiceActive() && voice.gen === tab.gen) voiceCancel(tab);
       return;
     }
-    if (!aiOpen || !isVoiceShortcut(event)) return;
+    if (!aiOpen || !isVoiceShortcut(event) || aiAppOnly(tab)) return;   // 接続していないタブには、音声入力が無い
     event.preventDefault();
     if (event.repeat === true) return;
     if (voice.mode === 'hold') {
@@ -10264,6 +10484,7 @@
     const at = Math.max(0, Math.min(voice.insertAt, value.length));
     const next = value.slice(0, at) + event.text + value.slice(at);
     ai.voicePending = event.correcting === true ? { start: at, text: event.text, value: next } : null;
+    voice.insertAt = at + event.text.length;   // 次に届いた文字は、今の文字の後ろに足す（前に割り込まない）
     voicePut(tab, next);
     if (tab === current) {
       const field = $('ai-ask');
@@ -10292,6 +10513,7 @@
     }
     const before = typeof event.before === 'string' && event.before !== '' ? event.before : pending.text;
     voicePut(tab, ai.draft.slice(0, pending.start) + event.text + ai.draft.slice(pending.start + pending.text.length));
+    if (voice.insertAt >= pending.start + pending.text.length) voice.insertAt += event.text.length - pending.text.length;   // 置き換えで長さが変わった分、足す位置もずらす
     ai.voiceUndo = { start: pending.start, corrected: event.text, before };
     renderAi();
   };

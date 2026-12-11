@@ -8,14 +8,22 @@
   足すのはこのファイルの関数だけ。どれも元のメモを書き換えず、新しいメモを返す（型は変更できない）
 - ID はコードが付ける。事実は F1・F2…、仮説は H1・H2…。最後の番号に1を足す
 - 上限は 8,000文字（``MEMO_LIMIT``）。数えるのは、LLM に渡す形に書き出した文（見出しと省いた印を含む）。足すたびに確かめ、
-  超えたら「古い打ったコマンド → どの仮説の根拠にもなっていない古い事実（ID の順）」の順に1件ずつ省いて印を残す。
+  超えたら「古い打ったコマンドの原文（要約だけ残す）→ 事実の根拠（手順N）に使われていない古い打ったコマンド → どの仮説の根拠にもなっていない
+  古い事実（ID の順）」の順に1件ずつ省いて印を残す。残っている事実が指す手順のコマンドは、少なくとも要約の形で残す（2026-12-09。
+  コマンドを先に全部省くと、事実の「手順N」がどのコマンドか見えず、AI が同じコマンドを打ち直そうとして止まった）。
+- **事実の根拠は手順の番号で書く**（2026-12-09。決定者が NAS で試し、根拠のコマンドの全文を事実ごとに付けていたため、長いコマンドだと事実が
+  20件ほどしか入らず、古い事実を省いた AI が同じコマンドを何度も打ち直した）。打ったコマンドは「手順N：要約／原文」の形で1回だけ載せ、
+  事実は「（根拠：手順N）」と書く。要約は次の一手の部品がコマンドごとに返す理由（LLM をもう一度呼ばない）。手順の番号が無い事実
+  （前の依頼から引き継いだもの・注記）は、根拠のコマンドを ``SOURCE_SHOWN_CHARS`` 文字で切って見せる（全文は作業記録と報告の根拠に残る）
   機器の基本情報・仮説・仮説の根拠になっている事実は省かない。省ける物を全部省いても超えるなら ``MemoLimitExceeded``
   （元のメモは変わらない。流れが「上限に来たら聞く」につなぐ）
 - LLM に渡す形（``render_memo``）：事実には ID ではなく 1. 2. … の番号を付ける（LLM は番号で答え、コードが ID に直す。
   ADR-0020 決定3）。省いた後は番号と ID の数字がずれるので、対応表（``fact_ids``）を一緒に返す。文は1行にそろえる
   （事実の文の中の改行で、偽の「2. …」の行を作れないように）
 
-伏せ字は当てない（部品のフォルダの依存の向き。ADR-0004）。書き出しは、整形の文と値（``Value``）に分けた並び（``pieces``）も返す。
+伏せ字は当てない（部品のフォルダの依存の向き。ADR-0004）。**切って見せる値**（手順の番号が無い事実の根拠のコマンド・要約・原文を省いたコマンドの頭）は、
+ここで切ってから ``Value`` に入れるので、既知の秘密の語が切れ目をまたぐと関所の伏せ字に当たらない。コマンドと要約は、流れが**伏せ字を当ててから**
+足す（``flows/investigate.py``。「全文に伏せ字を当ててから切る」の決まり）。書き出しは、整形の文と値（``Value``）に分けた並び（``pieces``）も返す。
 LLM へ渡すときは ``DataBlock.of_pieces`` に入れ、関所が値を、番号や根拠を付ける前に1つずつ伏せ字にかける
 （整形した後の行では、行頭から探す伏せ字の規則が当たらず、秘密が残るため）。端末・作業記録は知らない。
 """
@@ -27,11 +35,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from commandpilot.llm.gateway import Value
 
 MEMO_LIMIT = 8_000
+SOURCE_SHOWN_CHARS = 80  # 手順の番号が無い事実の根拠のコマンドを、メモに見せる長さ（引き継ぎの数え方も同じ長さを使う）
+SUMMARY_CHARS = 80  # 打ったコマンドの要約の長さ
+ORIGINAL_SHORT_CHARS = 60  # 原文を省いた古いコマンドで、要約が無いときに見せる原文の頭の長さ
 
 FACT_ID_PATTERN = re.compile(r"F([1-9][0-9]*)")
 HYPOTHESIS_ID_PATTERN = re.compile(r"H([1-9][0-9]*)")
@@ -118,6 +129,16 @@ class Fact(_Frozen):
     id: str  # F1・F2…。コードが付ける
     text: str
     source: FactSource
+    steps: tuple[int, ...] = ()  # 根拠の手順の番号（あればメモには「根拠：手順N」と見せる）
+
+
+class MemoCommand(_Frozen):
+    """打ったコマンドの1件。メモには「手順N：要約／原文」と1回だけ見せる。上限に近づくと、古いものから原文を省く（要約は残す）。"""
+
+    text: str = Field(min_length=1)
+    step: int | None = None  # 手順の番号（進み具合・報告の「手順N」と同じ番号）
+    summary: str = ""  # 次の一手の部品が返した、このコマンドの理由（短い要約）
+    compact: bool = False  # 上限のために原文を省いた
 
 
 class Hypothesis(_Frozen):
@@ -129,12 +150,20 @@ class Hypothesis(_Frozen):
 class InvestigationMemo(_Frozen):
     device_info: tuple[InfoItem, ...] = ()
     facts: tuple[Fact, ...] = ()
-    commands: tuple[str, ...] = ()  # 古い順
+    commands: tuple[MemoCommand, ...] = ()  # 古い順
     hypotheses: tuple[Hypothesis, ...] = ()
     omitted_commands: int = Field(default=0, ge=0)  # 上限のために省いたコマンドの件数
     omitted_fact_ids: tuple[str, ...] = ()  # 上限のために省いた事実の ID
     last_fact_no: int = Field(default=0, ge=0)  # 最後に付けた事実の番号（F の後ろの数）
     last_hypothesis_no: int = Field(default=0, ge=0)
+
+    @field_validator("commands", mode="before")
+    @classmethod
+    def _plain_commands(cls, value: object) -> object:
+        """コマンドは文だけでも受ける（手順の番号と要約の無い形。部品の試験の入力・前の形のメモ）。"""
+        if isinstance(value, (list, tuple)):
+            return tuple({"text": item} if isinstance(item, str) else item for item in value)
+        return value
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -203,7 +232,7 @@ def render_memo(memo: InvestigationMemo) -> RenderedMemo:
         for item in memo.device_info
     ]
     facts: list[_Line] = [
-        [f"{index}. ", Value(fact.text), "（根拠：", *fact.source.pieces(), "）"]
+        [f"{index}. ", Value(fact.text), "（根拠：", *_source_pieces(fact), "）"]
         for index, fact in enumerate(memo.facts, start=1)
     ]
     if memo.omitted_fact_ids:
@@ -212,7 +241,7 @@ def render_memo(memo: InvestigationMemo) -> RenderedMemo:
     commands: list[_Line] = []
     if memo.omitted_commands:
         commands.append([f"（省いた印：古いコマンドを {memo.omitted_commands} 件省いた）"])
-    commands.extend(["- ", Value(command)] for command in memo.commands)
+    commands.extend(_command_line(command) for command in memo.commands)
 
     hypotheses: list[_Line] = []
     for hypothesis in memo.hypotheses:
@@ -236,6 +265,63 @@ def render_memo(memo: InvestigationMemo) -> RenderedMemo:
     return RenderedMemo(text, tuple(fact.id for fact in memo.facts), tuple(pieces))
 
 
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _cut(text: str, limit: int) -> str:
+    text = _one_line(text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def steps_text(steps: Sequence[int]) -> str:
+    """手順の番号を「手順3」「手順3・4」「手順3〜5」の形にする。"""
+    numbers = sorted(set(steps))
+    if len(numbers) >= 3 and numbers == list(range(numbers[0], numbers[-1] + 1)):
+        return f"手順{numbers[0]}〜{numbers[-1]}"
+    return "手順" + "・".join(str(number) for number in numbers)
+
+
+def _source_pieces(fact: Fact) -> list[str | Value]:
+    """事実の根拠：手順の番号があれば「手順N」。無ければ根拠を短く切って見せる（ログの根拠はそのまま）。"""
+    if fact.steps:
+        return [steps_text(fact.steps)]
+    source = fact.source
+    if source.command is not None:
+        return ["コマンド「", Value(_cut(source.command, SOURCE_SHOWN_CHARS)), "」"]
+    return source.pieces()
+
+
+def command_fact_chars(text: str, command: str, number: int = 1) -> int:
+    """手順の番号が無く、根拠がコマンドの事実1件が、メモの書き出しで使う文字数（番号・「（根拠：コマンド「…」）」と改行を含む）。
+    前の依頼から引き継ぐ事実を選ぶとき、メモと同じ数え方で数えるために使う。"""
+    fact = Fact(id="F1", text=text, source=FactSource.of_command(command))
+    return 1 + _line_chars([f"{number}. ", Value(fact.text), "（根拠：", *_source_pieces(fact), "）"])
+
+
+def _command_line(command: MemoCommand) -> _Line:
+    head = f"- 手順{command.step}：" if command.step is not None else "- "
+    summary = _cut(command.summary, SUMMARY_CHARS) if command.summary.strip() else ""
+    if command.compact:
+        if summary:
+            return [head, Value(summary), "（原文は省いた）"]
+        return [head, Value(_cut(command.text, ORIGINAL_SHORT_CHARS)), "（原文は省いた）"]
+    if summary:
+        return [head, Value(summary), "／原文：", Value(_one_line(command.text))]
+    return [head, Value(_one_line(command.text))]
+
+
+def _line_chars(line: _Line) -> int:
+    return sum(len(piece.line) if isinstance(piece, Value) else len(piece) for piece in line)
+
+
+def _shrinks(command: MemoCommand) -> bool:
+    """原文を省くと短くなるか（短いコマンドは、印を付けるとかえって長くなるので省かない）。"""
+    if command.compact:
+        return False
+    return _line_chars(_command_line(command.model_copy(update={"compact": True}))) < _line_chars(_command_line(command))
+
+
 # --- 足す・消す（コードだけがメモを変える） ---
 
 
@@ -245,21 +331,22 @@ def set_device_info(memo: InvestigationMemo, items: Sequence[tuple[str, str]]) -
     return _fit(memo.model_copy(update={"device_info": info}))
 
 
-def add_fact(memo: InvestigationMemo, text: str, source: FactSource) -> tuple[InvestigationMemo, str]:
-    """事実を足す。(新しいメモ, 付けた ID)。"""
+def add_fact(memo: InvestigationMemo, text: str, source: FactSource, steps: Sequence[int] = ()) -> tuple[InvestigationMemo, str]:
+    """事実を足す。(新しいメモ, 付けた ID)。``steps`` は根拠の手順の番号（あればメモに「根拠：手順N」と見せる）。"""
     if not text.strip():
         raise MemoError("事実の文が空です")
     number = memo.last_fact_no + 1
-    fact = Fact(id=f"F{number}", text=text, source=source)
+    fact = Fact(id=f"F{number}", text=text, source=source, steps=tuple(steps))
     updated = memo.model_copy(update={"facts": (*memo.facts, fact), "last_fact_no": number})
     return _fit(updated), fact.id
 
 
-def add_command(memo: InvestigationMemo, command: str) -> InvestigationMemo:
-    """打ったコマンドを足す（古い順の最後）。"""
+def add_command(memo: InvestigationMemo, command: str, *, step: int | None = None, summary: str = "") -> InvestigationMemo:
+    """打ったコマンドを足す（古い順の最後）。``step`` は手順の番号、``summary`` はコマンドの理由（短い要約）。"""
     if not command.strip():
         raise MemoError("コマンドが空です")
-    return _fit(memo.model_copy(update={"commands": (*memo.commands, command)}))
+    item = MemoCommand(text=command, step=step, summary=summary.strip())
+    return _fit(memo.model_copy(update={"commands": (*memo.commands, item)}))
 
 
 def add_hypothesis(memo: InvestigationMemo, text: str, fact_ids: Sequence[str]) -> tuple[InvestigationMemo, str]:
@@ -288,12 +375,35 @@ def remove_hypothesis(memo: InvestigationMemo, hypothesis_id: str) -> Investigat
 
 
 def _fit(memo: InvestigationMemo) -> InvestigationMemo:
-    """上限に収まるまで、古いコマンド → 仮説の根拠でない古い事実の順に1件ずつ省く。収まらなければ ``MemoLimitExceeded``。"""
+    """上限に収まるまで、古いコマンドの原文 → 事実の根拠に使われていない古いコマンド → 仮説の根拠でない古い事実（その事実だけが指していた
+    コマンドは、次の周で省ける側に回る）の順に1件ずつ省く。収まらなければ ``MemoLimitExceeded``。
+    一番新しいコマンドの原文は省かない（直前に打ったものは、そのまま見せる）。"""
     current = memo
     while (chars := render_memo(current).chars) > MEMO_LIMIT:
-        if current.commands:
+        full = next((index for index, item in enumerate(current.commands[:-1]) if _shrinks(item)), None)
+        if full is not None:
+            items = list(current.commands)
+            items[full] = items[full].model_copy(update={"compact": True})
+            current = current.model_copy(update={"commands": tuple(items)})
+            continue
+        # 残っている事実が「根拠：手順N」で指すコマンドは省かない（要約の形で残す）。省くと、どのコマンドの結果かが AI から見えず、
+        # 同じコマンドを打ち直そうとして「すでに打った」で外され続ける（2026-12-09 の直しの退行）。指されていない古いコマンドから省く
+        # 一番新しい根拠の手順より後のコマンドは、これから事実が付く（打った直後で、読み取りの事実はまだ足していない）ので省かない
+        cited = {step for fact in current.facts for step in fact.steps}
+        newest = max(cited, default=None)
+        loose = next(
+            (
+                index for index, item in enumerate(current.commands)
+                if item.step is None or newest is None or (item.step not in cited and item.step < newest)
+            ),
+            None,
+        )
+        if loose is not None:
             current = current.model_copy(
-                update={"commands": current.commands[1:], "omitted_commands": current.omitted_commands + 1}
+                update={
+                    "commands": (*current.commands[:loose], *current.commands[loose + 1 :]),
+                    "omitted_commands": current.omitted_commands + 1,
+                }
             )
             continue
         based = {item for hypothesis in current.hypotheses for item in hypothesis.fact_ids}

@@ -22,6 +22,7 @@ class CheckContext:
     """判定が使う一覧の値（書き先の危険な場所など）。"""
 
     danger_targets: tuple[str, ...] = ()
+    stdin_terminal: bool = False  # この段の標準入力が端末のまま（パイプの左の段で、< などのリダイレクトが無い）。終わらないの印で使う
 
 
 # ---- sed ----
@@ -90,26 +91,80 @@ def sed_script_is_safe(args: tuple[str, ...], ctx: CheckContext) -> bool:
     return _sed_script_ok("\n".join(scripts))
 
 
-def _skip_delimited(script: str, index: int, delimiter: str) -> int:
-    """``index`` から、区切り文字で閉じるところの次の位置を返す（\\ のあとの1文字は飛ばす。[ ] の中は区切りではない）。無ければ -1。"""
-    in_class = False
+# 正規表現の中の [ ] の読み方（2026-12-09 のバグ調査の直し）。sed によって違うので、どの読み方でも安全なときだけ読み取りにする：
+# - gnu：GNU sed は [ ] を見ず、\ の付かない最初の区切り文字で閉じる（s/[/]/x/ の [ の後ろの / で閉じる）
+# - class_escape：[ ] の中は区切りではなく、[ ] の中でも \ が次の1文字を飛ばす
+# - posix：[ ] の中は区切りではなく、[ ] の中の \ はただの文字（POSIX の決まり。[]abc]・[^]abc] の最初の ] は文字。[:alpha:] などを飛ばす）
+_SED_READINGS = ("gnu", "class_escape", "posix")
+
+
+def _skip_delimited(script: str, index: int, delimiter: str, reading: str = "class_escape") -> int:
+    """``index`` から、区切り文字で閉じるところの次の位置を返す（``reading`` は上の読み方）。無ければ -1。"""
+    if reading == "gnu":
+        return _skip_literal(script, index, delimiter)
+    n = len(script)
+    while index < n:
+        char = script[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            index = _skip_class(script, index + 1, escape=reading == "class_escape")
+            if index < 0:
+                return -1
+            continue
+        if char == delimiter:
+            return index + 1
+        index += 1
+    return -1
+
+
+def _skip_class(script: str, index: int, *, escape: bool) -> int:
+    """``[`` の次（``index``）から、文字クラスを閉じる ``]`` の次の位置を返す。無ければ -1。"""
+    n = len(script)
+    if index < n and script[index] == "^":
+        index += 1
+    if index < n and script[index] == "]":
+        index += 1  # 最初の ] は文字
+    while index < n:
+        char = script[index]
+        if escape and char == "\\":
+            index += 2
+            continue
+        if char == "[" and index + 1 < n and script[index + 1] in ":.=":
+            end = script.find(script[index + 1] + "]", index + 2)
+            if end < 0:
+                return -1
+            index = end + 2
+            continue
+        if char == "]":
+            return index + 1
+        index += 1
+    return -1
+
+
+def _skip_literal(script: str, index: int, delimiter: str) -> int:
+    """``index`` から、区切り文字で閉じるところの次の位置を返す（\\ のあとの1文字だけ飛ばす。[ ] は見ない）。無ければ -1。
+
+    ``s`` の置き換えの部分と ``y`` の両側に使う（そこでは ``[`` は文字クラスではなく、ただの文字。UnisonPilot の REQ-242 の直し。2026-12-09）。
+    """
     while index < len(script):
         char = script[index]
         if char == "\\":
             index += 2
             continue
-        if in_class:
-            if char == "]":
-                in_class = False
-        elif char == "[":
-            in_class = True
-        elif char == delimiter:
+        if char == delimiter:
             return index + 1
         index += 1
     return -1
 
 
 def _sed_script_ok(script: str) -> bool:
+    """どの読み方（``_SED_READINGS``）でも、書く・読む・動かす命令が無い。"""
+    return all(_sed_script_ok_reading(script, reading) for reading in _SED_READINGS)
+
+
+def _sed_script_ok_reading(script: str, reading: str) -> bool:
     index = 0
     n = len(script)
     while index < n:
@@ -132,7 +187,7 @@ def _sed_script_ok(script: str) -> bool:
                     index += 2
                 else:
                     index += 1
-                index = _skip_delimited(script, index, delimiter)
+                index = _skip_delimited(script, index, delimiter, reading)
                 if index < 0:
                     return False
                 while index < n and script[index] in "IM":
@@ -151,10 +206,10 @@ def _sed_script_ok(script: str) -> bool:
             delimiter = script[index]
             if delimiter in "\\\n":
                 return False
-            index = _skip_delimited(script, index + 1, delimiter)
+            index = _skip_delimited(script, index + 1, delimiter, reading)
             if index < 0:
                 return False
-            index = _skip_delimited(script, index, delimiter)
+            index = _skip_literal(script, index, delimiter)
             if index < 0:
                 return False
             flags_start = index
@@ -167,10 +222,10 @@ def _sed_script_ok(script: str) -> bool:
             if index >= n:
                 return False
             delimiter = script[index]
-            index = _skip_delimited(script, index + 1, delimiter)
+            index = _skip_literal(script, index + 1, delimiter)
             if index < 0:
                 return False
-            index = _skip_delimited(script, index, delimiter)
+            index = _skip_literal(script, index, delimiter)
             if index < 0:
                 return False
         elif command in "aic":
@@ -179,11 +234,12 @@ def _sed_script_ok(script: str) -> bool:
         elif command == "#":
             while index < n and script[index] != "\n":
                 index += 1
-        elif command == ":":
-            while index < n and script[index] not in ";\n":
+        elif command in ":btT":
+            # ラベルの終わりは sed によって違う（GNU sed は空白か ; で終わり、後ろを次の命令として読む）。厳しい側として、
+            # 空白・;・改行・} のどれかで終わるとみて、後ろを命令として読み続ける（:a w /tmp/x の w も見つける）
+            while index < n and script[index] in " \t":
                 index += 1
-        elif command in "btT":
-            while index < n and script[index] not in ";\n}":
+            while index < n and script[index] not in " \t;\n}":
                 index += 1
         elif command in "qQlL":
             while index < n and script[index].isdigit():
@@ -344,12 +400,21 @@ def missing_count(args: tuple[str, ...], ctx: CheckContext) -> bool:
 # ---- 書き先 ----
 
 
+_PROC_ROOT = re.compile(r"^/proc/[^/]+/root(?:/(.*))?$")
+
+
 def path_matches_target(path: str, targets: tuple[str, ...]) -> str | None:
     """書き先が、危険な場所の形（/etc/* など）に当たるか。当たった形を返す。
 
     先頭の // や ..・. は整えてから照らす。/etc/* の形には、フォルダ /etc そのもの（cp x /etc/）も当てる。
     """
     candidate = normalize_path(path) if path.startswith("/") else path
+    # /proc/<番号か self>/root/… は、そのプロセスから見た / の下と同じもの（/proc/self/root/etc/passwd は /etc/passwd）
+    while True:
+        match = _PROC_ROOT.match(candidate)
+        if match is None:
+            break
+        candidate = normalize_path("/" + (match.group(1) or ""))
     for target in targets:
         if fnmatch.fnmatchcase(candidate, target) or fnmatch.fnmatchcase(path, target):
             return target
@@ -361,6 +426,19 @@ def path_matches_target(path: str, targets: tuple[str, ...]) -> str | None:
 def writes_to_danger_target(args: tuple[str, ...], ctx: CheckContext) -> bool:
     """引数のどれかが、危険な書き先の形に当たる（tee・truncate の書き先）。"""
     return any(not arg.startswith("-") and path_matches_target(arg, ctx.danger_targets) for arg in args)
+
+
+def moves_danger_directory(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """mv の元の側（書き先を除く位置引数）が、危険な場所そのもの（/etc・/dev/sda など）か。/etc の下のファイルを外へ動かす形（mv /etc/x /tmp/y）は当てない。"""
+    positionals = [arg for arg in args if not arg.startswith("-")]
+    for source in positionals[:-1] if len(positionals) > 1 else positionals:
+        hit = path_matches_target(source, ctx.danger_targets)
+        if hit is None:
+            continue
+        candidate = normalize_path(source) if source.startswith("/") else source
+        if not hit.endswith("/*") or candidate == hit[:-2]:
+            return True
+    return False
 
 
 _DEST_VALUE_LONG = ("--suffix", "--mode", "--owner", "--group", "--context")
@@ -562,7 +640,23 @@ def find_exec_runs_reads(args: tuple[str, ...], ctx: CheckContext) -> bool:
             return False
         if any(mark in word for word in segment for mark in (">", "<", "|", "`", "$(", ";", "&")):
             return False
+        if any(_find_exec_writes(segment[0], word) for word in segment[1:]):
+            return False
     return True
+
+
+# -exec の後ろのコマンドの、書き込むオプション（file -C は -m の魔法ファイルを .mgc に書き出す）。縮めた長いオプションも当てる
+_FIND_EXEC_WRITE_OPTIONS = {"file": ("C", ("--compile",))}
+
+
+def _find_exec_writes(command: str, word: str) -> bool:
+    if command not in _FIND_EXEC_WRITE_OPTIONS or not word.startswith("-") or word == "-":
+        return False
+    shorts, longs = _FIND_EXEC_WRITE_OPTIONS[command]
+    if word.startswith("--"):
+        stem = word.split("=", 1)[0]
+        return len(stem) >= 3 and any(option.startswith(stem) for option in longs)
+    return any(char in word[1:] for char in shorts)
 
 
 def find_runs_other_commands(args: tuple[str, ...], ctx: CheckContext) -> bool:
@@ -572,14 +666,16 @@ def find_runs_other_commands(args: tuple[str, ...], ctx: CheckContext) -> bool:
 
 # ---- export・declare・typeset・readonly（環境を汚す変数。REQ-63）----
 
-# 変数の組（PATH・ENV・BASH_ENV・IFS・LD_PRELOAD・LD_LIBRARY_PATH と、今の前置きの決まりと同じ危ない変数）は wrappers.py の ``is_dangerous_variable``
-_VARIABLE_WORD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?(?:=.*)?$", re.DOTALL)
+# 変数の組（PATH・ENV・BASH_ENV・IFS・LD_PRELOAD・LD_LIBRARY_PATH・ページャの変数など、前置きの決まりと同じ危ない変数）は
+# wrappers.py の ``is_dangerous_variable``（名前と値で決める。UnisonPilot の REQ-242 の直し。2026-12-09）
+_VARIABLE_WORD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+)?(?:(=)(.*))?$", re.DOTALL)
 
 
 def sets_dangerous_variable(args: tuple[str, ...], ctx: CheckContext) -> bool:
-    """export・declare・typeset・readonly の引数に、環境を汚す変数の名前がある（``PATH=…`` も、名前だけの ``export PATH`` も当てる）。
+    """export・declare・typeset・readonly の引数に、環境を汚す変数がある（``PATH=…`` も、名前だけの ``export PATH`` も当てる）。
 
     オプション（``-x``・``-n``・``-p`` など。``--`` の後ろは位置引数）は読み飛ばす。名前の後ろの ``+=`` も当てる。
+    ページャの変数（``PAGER`` など）は、値が空か ``cat`` の ``=`` だけを許す。値の無い形と ``+=`` は元の値が分からないので当てる。
     名前だけの ``export``（一覧の表示）や、ほかの変数だけの形は当てない。
     """
     after_options = False
@@ -590,7 +686,11 @@ def sets_dangerous_variable(args: tuple[str, ...], ctx: CheckContext) -> bool:
         if not after_options and arg.startswith("-"):
             continue
         match = _VARIABLE_WORD.match(arg)
-        if match is not None and is_dangerous_variable(match.group(1)):
+        if match is None:
+            continue
+        name, plus, equals, value = match.groups()
+        # 値の無い形（``export PAGER``）と ``+=`` は、元の値が分からないので値なし（None）として渡す
+        if is_dangerous_variable(name, value if equals and not plus else None):
             return True
     return False
 
@@ -610,6 +710,276 @@ def apt_simulate_without_value(args: tuple[str, ...], ctx: CheckContext) -> bool
     return not any(not arg.startswith("-") and _APT_NUMBER_LIKE.fullmatch(arg) for arg in args)
 
 
+# ---- パーティションの道具（2026-12-09 のバグ調査の直し）----
+
+
+def _only_listed_options(args: tuple[str, ...], *, short_flags: str, short_values: str, long_flags: frozenset[str], long_values: frozenset[str],
+                         required: frozenset[str], max_positionals: int | None = None) -> bool:
+    """オプションが全部、決まったもの（値を取らない・取る）だけで、``required`` のどれかがあるか。縮めた長いオプション・知らないオプションは偽。"""
+    found = False
+    positionals = 0
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            positionals += len(args) - index
+            break
+        if arg == "-" or not arg.startswith("-"):
+            positionals += 1
+            continue
+        if arg.startswith("--"):
+            name, equals, _ = arg.partition("=")
+            if name in long_values:
+                if not equals:
+                    index += 1
+            elif name not in long_flags or equals:
+                return False
+            found = found or name in required
+            continue
+        for offset, char in enumerate(arg[1:], start=1):
+            if char in short_values:
+                found = found or f"-{char}" in required
+                if offset == len(arg) - 1:
+                    index += 1
+                break
+            if char not in short_flags:
+                return False
+            found = found or f"-{char}" in required
+    if max_positionals is not None and positionals > max_positionals:
+        return False
+    return found
+
+
+_SFDISK_LISTS = frozenset({"-l", "--list", "-F", "--list-free", "-s", "--show-size", "-g", "--show-geometry", "-V", "--verify", "-d", "--dump", "-J", "--json"})
+
+
+def sfdisk_lists_only(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """sfdisk が一覧・情報を出すだけ（-l・-F・-s・-g・-V・-d・-J と、-q・--bytes・-o <列> だけ。--delete・-N などが1つでもあれば偽）。"""
+    return _only_listed_options(
+        args, short_flags="lFsgVdJq", short_values="o",
+        long_flags=frozenset({"--list", "--list-free", "--show-size", "--show-geometry", "--verify", "--dump", "--json", "--quiet", "--bytes"}),
+        long_values=frozenset({"--output"}), required=_SFDISK_LISTS,
+    )
+
+
+def sfdisk_changes(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """sfdisk が、一覧・情報を出すだけの形ではない（危険の項目で使う）。"""
+    return not sfdisk_lists_only(args, ctx)
+
+
+_SGDISK_PRINTS = frozenset({"-p", "--print", "-v", "--verify", "-i", "--info", "-O", "--print-mbr", "-L", "--list-types"})
+
+
+def sgdisk_prints_only(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """sgdisk が一覧・情報を出すだけ（-p・-v・-i <番号>・-O・-L だけで、デバイスは1つまで）。sgdisk の -l は --load-backup（控えを読み込んで書く）なので偽。"""
+    return _only_listed_options(
+        args, short_flags="pvOL", short_values="i",
+        long_flags=frozenset({"--print", "--verify", "--print-mbr", "--list-types"}), long_values=frozenset({"--info"}),
+        required=_SGDISK_PRINTS, max_positionals=1,
+    )
+
+
+def sgdisk_changes(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """sgdisk が、一覧・情報を出すだけの形ではない（危険の項目で使う）。"""
+    return not sgdisk_prints_only(args, ctx)
+
+
+# ---- service ----
+
+
+def service_name_is_plain(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """service の名前（最初のオプションでない語）に / が無く、. か .. でもない（service ../../tmp/x status は /etc/init.d の外のスクリプトを動かす）。"""
+    name = next((arg for arg in args if not arg.startswith("-")), None)
+    return name is not None and "/" not in name and name not in (".", "..")
+
+
+# ---- nft（; で区切った命令の中のファイアウォールの全消し）----
+
+
+def nft_script_flushes_ruleset(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """nft の引数（nft は引数を空白でつないで1つの命令の並びとして読み、; で区切る）の、どれかの命令が ``flush ruleset``（頭だけに縮めた形も）か。
+
+    命令の頭は、引数の最初（前のオプションと、その値かもしれない語を飛ばした位置）と、``;`` の後ろ。迷う形は当たる側に倒す。
+    """
+    tokens = " ".join(args).replace(";", " ; ").split()
+    starts = {0}
+    for index, token in enumerate(tokens):
+        if index in starts and token.startswith("-"):
+            starts.update((index + 1, index + 2))  # オプションの後ろ（値を取らないとき・取るとき）
+        if token == ";":
+            starts.add(index + 1)
+    for index in starts:
+        if index + 1 < len(tokens) and "flush".startswith(tokens[index]) and tokens[index] and "ruleset".startswith(tokens[index + 1]):
+            return True
+    return False
+
+
+# ---- pkill・killall（すべてのプロセスに送る形）----
+
+_KILL_VALUE_SHORT = set("uUgGPstFnoyO")  # 値を取る短いオプション（pkill・killall）
+_KILL_VALUE_LONG = frozenset({
+    "--euid", "--uid", "--user", "--group", "--pgroup", "--parent", "--session", "--terminal", "--pidfile", "--ns", "--nslist", "--signal",
+    "--older-than", "--younger-than", "--older", "--newer", "--runstates", "--cgroup", "--env",
+})
+_KILL_USER_OPTIONS = frozenset({"-u", "-U", "--euid", "--uid", "--user"})
+_MATCH_ALL = frozenset({"", ".", ".*", ".+", "^", "$", "^.*", ".*$", "^.*$", "^.", "^.+"})
+
+
+def kills_everything(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """pkill・killall が、root（UID 0）のすべてのプロセス、またはすべてに当たる名前の形（``.``・``.*`` など）に送るか。
+
+    root の指定（``-u root``・``-u 0``・``--euid=root``。``,`` で並べたものの中も）があって名前の形が無い、または名前の形が何にでも当たる形のとき。
+    """
+    root = False
+    patterns: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            patterns.extend(args[index:])
+            break
+        if arg == "-" or not arg.startswith("-"):
+            patterns.append(arg)
+            continue
+        option, value = arg, None
+        if arg.startswith("--"):
+            name, equals, rest = arg.partition("=")
+            option = name
+            if name in _KILL_VALUE_LONG:
+                if equals:
+                    value = rest
+                elif index < len(args):
+                    value = args[index]
+                    index += 1
+        elif len(arg) >= 2 and arg[1] in _KILL_VALUE_SHORT:
+            option = arg[:2]
+            if len(arg) > 2:
+                value = arg[2:]
+            elif index < len(args):
+                value = args[index]
+                index += 1
+        if option in _KILL_USER_OPTIONS and value is not None and any(part.strip() in ("root", "0") for part in value.split(",")):
+            root = True
+    return (root and not patterns) or any(pattern in _MATCH_ALL for pattern in patterns)
+
+
+# ---- 標準入力を待つ形（終わらないの印）----
+
+
+def stdin_is_terminal(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """この段の標準入力が端末のまま（パイプの左の段で、``<`` などのリダイレクトが無い）。ファイルを渡さない ``cat`` は入力を待ち続ける。"""
+    return ctx.stdin_terminal
+
+
+# ---- 生のディスク・メモリを読む形（秘密ファイル・重い読み取りの印）----
+
+_RAW_DEVICES = (
+    "/dev/sd*", "/dev/nvme*", "/dev/vd*", "/dev/xvd*", "/dev/hd*", "/dev/mmcblk*", "/dev/mapper/*", "/dev/md*", "/dev/dm-*", "/dev/loop*",
+    "/dev/nbd*", "/dev/disk/*", "/dev/mem", "/dev/kmem", "/dev/port", "/proc/kcore",
+)
+
+
+def names_raw_device(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """引数（``if=…`` のような ``=`` の右側も）が、ディスクの生のデバイスかメモリ（``/dev/sda``・``/dev/mem``・``/proc/kcore`` など）を指すか。"""
+    for arg in args:
+        for candidate in (arg, arg.split("=", 1)[1] if "=" in arg else ""):
+            if candidate.startswith("/") and path_matches_target(candidate, _RAW_DEVICES):
+                return True
+    return False
+
+
+# ---- ps（環境変数を出す形）----
+
+_PS_VALUE_SHORT = set("oOpqtuUgGCN")  # 値を取る短いオプション（-o 列・-p 番号 など）
+_PS_BSD_VALUE = set("oOpUtkN")  # 値を取る BSD 形式の文字（ps axo pid,comm の o）
+
+
+def ps_shows_environment(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """ps が、プロセスの環境変数を出すか（BSD 形式の ``e``：``ps e``・``ps auxe``・``ps eww``。環境変数にトークンや鍵が入っていることがある）。"""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg.startswith("--"):
+            if "=" not in arg and arg in ("--format", "--pid", "--ppid", "--user", "--User", "--group", "--Group", "--sort", "--tty", "--cols", "--columns",
+                                          "--rows", "--lines", "--width", "--sid", "--quick-pid"):
+                index += 1
+            continue
+        if arg.startswith("-"):
+            if len(arg) == 2 and arg[1] in _PS_VALUE_SHORT:
+                index += 1
+            continue
+        if not arg.isalpha():
+            continue
+        if "e" in arg:
+            return True
+        if any(char in _PS_BSD_VALUE for char in arg):
+            index += 1
+    return False
+
+
+# ---- ping（とても長い・重い形）----
+
+PING_MAX_COUNT = 1000  # これより多い回数を、時間の上限（-w）なしで送る ping は終わらない形とみる（1秒ごとで17分ほど）
+PING_MAX_SIZE = 1472  # これより大きいパケット（イーサネットの1フレームに入らず、分けて送る）は重い形とみる
+
+
+def _ping_values(args: tuple[str, ...]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg.startswith("-") and not arg.startswith("--") and len(arg) >= 2 and arg[1] in "cwsi":
+            if len(arg) > 2:
+                values[arg[1]] = arg[2:]
+            elif index < len(args):
+                values[arg[1]] = args[index]
+                index += 1
+    return values
+
+
+def _number(text: str | None) -> float | None:
+    try:
+        return float(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def ping_runs_long(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """ping の回数（-c）が ``PING_MAX_COUNT`` より多く、時間の上限（-w）が無いか、それより長い。"""
+    values = _ping_values(args)
+    count = _number(values.get("c"))
+    deadline = _number(values.get("w"))
+    return count is not None and count > PING_MAX_COUNT and (deadline is None or deadline > PING_MAX_COUNT)
+
+
+def ping_is_heavy(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """ping のパケットの大きさ（-s）が ``PING_MAX_SIZE`` より大きいか、送る間隔（-i）が 0.2 秒より短い。"""
+    values = _ping_values(args)
+    size = _number(values.get("s"))
+    interval = _number(values.get("i"))
+    return (size is not None and size > PING_MAX_SIZE) or (interval is not None and interval < 0.2)
+
+
+# ---- ~/.ssh の中のファイル（秘密鍵の名前は自由に付けられる）----
+
+_SSH_PUBLIC_NAMES = frozenset({"known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2", "config", "rc", "environment"})
+
+
+def names_private_ssh_file(args: tuple[str, ...], ctx: CheckContext) -> bool:
+    """引数（``=`` の右側も）が、``.ssh`` フォルダの中の、公開しても困らない名前（known_hosts・authorized_keys・config・*.pub など）以外のファイルを指すか。"""
+    for arg in args:
+        for candidate in (arg, arg.split("=", 1)[1] if "=" in arg else ""):
+            path = posixpath.normpath(candidate) if candidate else ""
+            parent, name = posixpath.split(path)
+            if posixpath.basename(parent) == ".ssh" and name and not name.endswith(".pub") and name not in _SSH_PUBLIC_NAMES:
+                return True
+    return False
+
+
 CHECKS: dict[str, Callable[[tuple[str, ...], CheckContext], bool]] = {
     "sets_dangerous_variable": sets_dangerous_variable,
     "find_exec_runs_reads": find_exec_runs_reads,
@@ -623,4 +993,18 @@ CHECKS: dict[str, Callable[[tuple[str, ...], CheckContext], bool]] = {
     "no_shell_macro": no_shell_macro,
     "kubectl_get_shows_secret_data": kubectl_get_shows_secret_data,
     "apt_simulate_without_value": apt_simulate_without_value,
+    "sfdisk_lists_only": sfdisk_lists_only,
+    "sfdisk_changes": sfdisk_changes,
+    "sgdisk_prints_only": sgdisk_prints_only,
+    "sgdisk_changes": sgdisk_changes,
+    "service_name_is_plain": service_name_is_plain,
+    "nft_script_flushes_ruleset": nft_script_flushes_ruleset,
+    "kills_everything": kills_everything,
+    "stdin_is_terminal": stdin_is_terminal,
+    "names_raw_device": names_raw_device,
+    "ps_shows_environment": ps_shows_environment,
+    "ping_runs_long": ping_runs_long,
+    "ping_is_heavy": ping_is_heavy,
+    "names_private_ssh_file": names_private_ssh_file,
+    "moves_danger_directory": moves_danger_directory,
 }

@@ -65,5 +65,5 @@ def test_the_report_shows_the_hop_record_only_when_there_is_one():
 
 
 def test_the_new_check_is_not_a_new_door_and_the_text_goes_in_by_textcontent():
-    assert len(PUBLIC_NAMES) == 137  # 承認を通す口も、道を選ぶ口も増やさない
+    assert len(PUBLIC_NAMES) == 138  # 承認を通す口も、道を選ぶ口も増やさない
     assert "innerHTML" not in HOP_ROUTE_CHECK and "insertAdjacentHTML" not in HOP_ROUTE_CHECK

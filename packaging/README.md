@@ -10,6 +10,7 @@ CommandPilot を、Mac は `.app` を入れた dmg、Windows は exe の ZIP に
 | `commandpilot.spec` | PyInstaller の設定（onedir。Mac は `.app`） |
 | `entry_gui.py`・`entry_cli.py` | 画面と CLI の入口 |
 | `requirements-build.txt` | 配布物を作る人だけが入れる PyInstaller |
+| `constraints.txt` | 配布物を作るときの依存の版の固定（`pip install -c` で使う。`build.py` が作る前に照らす） |
 | `third_party_licenses.py` | 依存のライセンスの一覧（`THIRD_PARTY_LICENSES.txt`）を作る |
 | `check_dist.py` | dmg（つないで見る）と ZIP の中身を確かめる |
 | `release_common.py` | 配る物の名前・SHA256SUMS の形・bundle identifier・版の読み方など、道具が共有する値 |
@@ -23,16 +24,24 @@ CommandPilot を、Mac は `.app` を入れた dmg、Windows は exe の ZIP に
 ```bash
 # Python 3.14 の venv
 python3.14 -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/pip install -r packaging/requirements-build.txt
+.venv/bin/pip install -e . -c packaging/constraints.txt
+.venv/bin/pip install -r packaging/requirements-build.txt -c packaging/constraints.txt
 .venv/bin/python packaging/build.py
 ```
+
+**依存の版は固定する**（決定者 2026-12-09）。作るたびに中に入るライブラリの版が変わらないよう、作る venv には `packaging/constraints.txt` の版だけを入れる（上の `-c packaging/constraints.txt`）。
+
+- `pyproject.toml` の依存は範囲のまま（ライブラリとしての入れ方を壊さない）。固定は `constraints.txt` で行う。実行時の依存とその先の依存、作る道具（PyInstaller とその依存）が入っている。開発だけの道具（pytest など）は入れない
+- `build.py` は PyInstaller の前に、この OS に当たる行の版と入っている版を照らし、違えば入れ直し方を出して止まる
+- Windows だけの依存（pythonnet・clr-loader・pywin32-ctypes・pefile）は、まだ固定していない。Windows で初めて作るときに、その venv の版を `; sys_platform == "win32"` 付きで足す
+- 版を上げるとき：venv で上げ、`constraints.txt` を直し、`tests/test_bughunt2_update.py` を流す（開発のリポジトリでは、`.venv` と食い違うと落ちる）。作り直して確かめる
+- ハッシュの固定（`--require-hashes`）はまだしていない
 
 Windows では `.venv\Scripts\python` と `.venv\Scripts\pip` を使う。リポジトリの直下で動かす。
 
 `build.py` がすること：
 
-1. PyInstaller が入っているかを確かめる（無ければ入れ方を出して止まる）
+1. PyInstaller が入っているかを確かめる（無ければ入れ方を出して止まる）。入っている依存の版が `constraints.txt` と同じかを照らす（違えば止まる）
 2. 依存のライセンスの一覧 `build/pyinstaller/THIRD_PARTY_LICENSES.txt` を作る（全文が見つからない依存があれば止まる）
 3. 配る物のアイコンを確かめる。いつもピクセル風（DesignSheet の Business 版）で、Mac の `.app` は `src/commandpilot/gui/icons/CommandPilot_Business.icns`、Windows の exe は `CommandPilot_Business.ico` を、spec が直接指す（作り直さない）。ファイルがあり、SHA-256 が `release_common.py` の `ICON_SHA256` と同じでなければ、PyInstaller の前に止まる。キャラクター版（`CommandPilot_Character_*`）は、設定でオンにしたときの動いている間のアイコンだけに使う（`.app` の中のアイコンのファイルは書き換えない）。動いている間に使うアイコン（Mac のピクセル風は `.app` と同じ `.icns`、Mac のキャラクター版は新しい `CommandPilot_Character_Mac_1024.png`、Windows の `.ico`、ほかの OS の 1024 の png）も、`release_common.py` の `RUNNING_ICON_SHA256`（`ICON_SHA256` とは別の表）と同じかを、PyInstaller の前（`build.py`）と配る物の中（`check_dist.py`）で照らす。Mac 用のキャラクター版は、元の `CommandPilot_Character_1024.png` から `python packaging/mac_running_icon.py` で作った（`.icns` と同じ余白〈1024 のうち 100〜924〉と角丸。元の画像と `.ico` は変えない）
 4. PyInstaller を動かす（作業の場所 `build/pyinstaller/`、出力 `dist/`。どちらも `.gitignore` 済み）
@@ -43,12 +52,12 @@ Windows では `.venv\Scripts\python` と `.venv\Scripts\pip` を使う。リポ
 6. 配る物の中身を確かめる（`check_dist.py`。dmg は `hdiutil attach -readonly -nobrowse` でつないで見て、必ず外す）。Windows の ZIP は、更新の入れ替えが触らない名前（`settings`・`data`・`_update`）が `CommandPilot/` の直下に入っていたら止まる（REQ-90）
 7. 版なしの写しと `SHA256SUMS.txt` を `dist/` に作る（手元のビルドでは、**作った版つきの1つだけ**を `SHA256SUMS.txt` に書く）
 
-できる物（版は `src/commandpilot/__init__.py` の `__version__`。今は 0.1.1）：
+できる物（版は `src/commandpilot/__init__.py` の `__version__`。今は 0.1.2）：
 
 | OS | 出力 | 中身 |
 |---|---|---|
-| Mac | `dist/CommandPilot-0.1.1-macos-arm64.dmg` | `CommandPilot.app`（`Contents/MacOS/CommandPilot` と `commandpilot-cli`）・`LICENSE`・`NOTICE`・`THIRD_PARTY_LICENSES.txt` |
-| Windows | `dist/CommandPilot-0.1.1-windows-x64.zip` | `CommandPilot\`（`CommandPilot.exe`・`commandpilot-cli.exe`・`_internal\`・上の3つの文書） |
+| Mac | `dist/CommandPilot-0.1.2-macos-arm64.dmg` | `CommandPilot.app`（`Contents/MacOS/CommandPilot` と `commandpilot-cli`）・`LICENSE`・`NOTICE`・`THIRD_PARTY_LICENSES.txt` |
+| Windows | `dist/CommandPilot-0.1.2-windows-x64.zip` | `CommandPilot\`（`CommandPilot.exe`・`commandpilot-cli.exe`・`_internal\`・上の3つの文書） |
 | どちらも | `dist/CommandPilot-macos-arm64.dmg`・`dist/CommandPilot-windows-x64.zip` | 版なしの写し（中身は同じ） |
 | どちらも | `dist/SHA256SUMS.txt` | 「64 桁の小文字の 16 進 + 空白 2 つ + 名前」の行（改行は LF）。名前は版つきの物だけ |
 
@@ -57,7 +66,7 @@ Windows では `.venv\Scripts\python` と `.venv\Scripts\pip` を使う。リポ
 - bundle identifier は `io.github.yusaku-umemoto.commandpilot`。Mac の `Info.plist` に、マイクの文（`NSMicrophoneUsageDescription`「AI に頼む欄の音声入力に使います」）と版を入れる
 - 配布物に、実験室（`lab/`）・試験・開発用の文書は入らない（`check_dist.py` が確かめる）
 - 使い方の説明（`guide/ja/*.md`）は、アプリの中の `commandpilot/guide/ja/` に入る（`commandpilot.spec` が入れ、`check_dist.py` が入っていることを確かめる。AI の欄の「使い方の質問」が読む。ファイルの名前は `release_common.py` の `GUIDE_FILES`）
-- 配る物だけ確かめるとき：`python packaging/check_dist.py dist/CommandPilot-0.1.1-macos-arm64.dmg`（`.zip` は Windows 用）
+- 配る物だけ確かめるとき：`python packaging/check_dist.py dist/CommandPilot-0.1.2-macos-arm64.dmg`（`.zip` は Windows 用）
 - 依存のライセンスの一覧だけ作るとき：`python packaging/third_party_licenses.py <出力先のファイル>`
 
 ### LGPL のライブラリ（pyte・paramiko）の差し替え
@@ -120,18 +129,18 @@ codesign -d -r- dist/CommandPilot.app 2>&1 | grep designated     # 2回目：1�
 
 1. dmg を開き、`CommandPilot.app` を `/Applications` へ移し、開く。初めて開くときだけ macOS に止められるので、［完了］を押し、**「システム設定」→「プライバシーとセキュリティ」→「このまま開く」**で許可する（署名しても、公証していないので同じ。右クリック →「開く」で開けるのは macOS 14 以前だけ）
 2. 画面が開くこと。設定の窓の「安全」の欄に「接続先確認モード」が無いこと
-3. `CommandPilot.app/Contents/MacOS/commandpilot-cli --version` が `CommandPilot 0.1.1` を出すこと。`pilot-call capabilities` の `version` も `0.1.1` であること
+3. `CommandPilot.app/Contents/MacOS/commandpilot-cli --version` が `CommandPilot 0.1.2` を出すこと。`pilot-call capabilities` の `version` も `0.1.2` であること
 4. AI に頼む欄の音声入力のボタンを押すと、マイクの許可の文（「AI に頼む欄の音声入力に使います」）が出ること（**署名した後も出ること**。強化ランタイムを付けていないので出る）
 5. 署名した版：設定の窓の「AI」タブ・「認証情報」タブを何度開いて選んでも、キーチェーンの確認が出ないこと。「確認」を押したときだけ、その1つについて出ることがある（「常に許可」で止まる）
 
 ### Windows で作る（Windows での確かめは、作った後に別で行う）
 
 1. Windows に Python 3.14 を入れ、リポジトリを置く。**SSH の鍵が無い機械では、SSH での clone が止まる**。その場合は、`gh auth login` で GitHub にログインして、**HTTPS で clone する**（`gh repo clone <所有者>/<リポジトリ名>`、または `git clone https://github.com/<所有者>/<リポジトリ名>.git`）
-2. `python -m venv .venv` で venv を作り、`.venv\Scripts\pip install -e .`、`.venv\Scripts\pip install -r packaging\requirements-build.txt`、`.venv\Scripts\python packaging\build.py` の順に動かす（リポジトリの直下で）
+2. `python -m venv .venv` で venv を作り、`.venv\Scripts\pip install -e . -c packaging\constraints.txt`、`.venv\Scripts\pip install -r packaging\requirements-build.txt -c packaging\constraints.txt`、`.venv\Scripts\python packaging\build.py` の順に動かす（リポジトリの直下で）
    - **Windows PowerShell 5.1** では、pip が出す「新しい版の pip があります」の知らせが、**赤い文字（エラーのような見た目）**で出ることがある。知らせだけで**害は無い**（インストールは成功している。成否は終了コードで見る）。気になるときは `python -m pip install --upgrade pip` で上げる
-3. できた `dist\CommandPilot-0.1.1-windows-x64.zip` を展開し、`CommandPilot\CommandPilot.exe` を動かす。画面の部品に **WebView2 ランタイム**が要る（Windows 11 には入っている）
+3. できた `dist\CommandPilot-0.1.2-windows-x64.zip` を展開し、`CommandPilot\CommandPilot.exe` を動かす。画面の部品に **WebView2 ランタイム**が要る（Windows 11 には入っている）
 4. **署名していない**ので、初めて起動すると SmartScreen の警告（「Windows によって PC が保護されました」）が出ることがある。「詳細情報」→「実行」で開く。署名は公開の後に決める
-5. `CommandPilot\commandpilot-cli.exe --version` が `CommandPilot 0.1.1` を出すこと
+5. `CommandPilot\commandpilot-cli.exe --version` が `CommandPilot 0.1.2` を出すこと
 
 ## 公開用のリポジトリへ書き出す
 

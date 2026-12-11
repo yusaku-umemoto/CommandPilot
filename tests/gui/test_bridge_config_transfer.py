@@ -76,7 +76,7 @@ def assert_no_secret(value: object) -> None:
 def test_the_five_new_doors_are_public():
     for name in ("config_export", "config_import_preview", "config_import", "config_import_cancel", "config_choose_file"):
         assert name in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 137
+    assert len(PUBLIC_NAMES) == 138
 
 
 # ---- ファイルを選ぶ ----
@@ -149,7 +149,13 @@ def test_an_existing_file_is_asked_about_and_overwritten_only_when_told(rig: Rig
     before = (tmp_path / "out.cpconf").read_bytes()
     again = export(rig, tmp_path)
     assert again["ok"] is False and again["code"] == "exists" and (tmp_path / "out.cpconf").read_bytes() == before
-    assert export(rig, tmp_path, overwrite=True)["ok"] is True and (tmp_path / "out.cpconf").read_bytes() != before
+    # 上書きは、保存の窓（OS が上書きを確かめる）で選んだファイルにだけできる。打ったパスへの上書きは断る（画面の申告だけで書き換えさせない）
+    refused = export(rig, tmp_path, overwrite=True)
+    assert refused["ok"] is False and refused["code"] == "overwrite_not_chosen" and (tmp_path / "out.cpconf").read_bytes() == before
+    chosen = tmp_path / "chosen.cpconf"
+    chosen.write_bytes(before)
+    assert rig.api.config_choose_file("save", "")["path"] == str(chosen)
+    assert export(rig, tmp_path, file=str(chosen), overwrite=True)["ok"] is True and chosen.read_bytes() != before
 
 
 def test_an_unusable_place_for_the_files_is_refused_without_a_crash(tmp_path: Path):

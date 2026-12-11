@@ -279,7 +279,8 @@ def test_a_failure_while_writing_leaves_the_original_file_intact_and_no_temporar
     result = r.api.device_save("sw-a", {"host": "192.0.2.99"})
     assert result["ok"] is False and result["code"] == "write_error"
     assert path.read_bytes() == before
-    assert sorted(p.name for p in path.parent.iterdir() if p.name != "audit") == ["devices.json"]  # 一時ファイルも残らない
+    left = sorted(p.name for p in path.parent.iterdir() if p.name != "audit" and not p.name.endswith(".lock"))  # ロックファイル（空。file_lock）は残ってよい
+    assert left == ["devices.json"]  # 一時ファイルも残らない
     assert load_devices(path).find_device("sw-a").host == "192.0.2.11"
 
 

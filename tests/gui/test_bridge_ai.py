@@ -22,7 +22,7 @@ from tests.gui.ai_support import make_ai_rig
 from tests.gui.helpers import Rig, wait_for
 from tests.safety.gate.fake_device import FakeDevice
 
-AI_NAMES = ("ai_options", "ai_start", "ai_stop", "ai_manual", "ai_resume", "ai_conversations", "ai_open_conversation", "ai_new_conversation", "ai_conversation_report", "ai_answer", "ai_unfinished", "ai_record_close", "ai_report_export")
+AI_NAMES = ("ai_options", "ai_start", "ai_stop", "ai_manual", "ai_resume", "ai_conversations", "ai_open_conversation", "ai_new_conversation", "ai_conversation_report", "ai_answer", "ai_drawn", "ai_unfinished", "ai_record_close", "ai_report_export")
 RESTART = {"systemctl restart nginx": {"output": ""}}
 
 
@@ -108,7 +108,7 @@ def world(tmp_path):
 def test_the_ai_doors_are_public_methods_and_nothing_else_of_the_ai_part_is_public():
     for name in AI_NAMES:
         assert name in PUBLIC_NAMES and inspect.ismethod(getattr(Api, name)) is False and callable(getattr(Api, name))
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137  # REQ-86：［AI に戻す］と会話の4つの口（一覧・開く・新しい会話・詳しいレポート）を足した
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138  # REQ-86：［AI に戻す］と会話の4つの口（一覧・開く・新しい会話・詳しいレポート）を足した
     public = {name for name in dir(Api) if not name.startswith("_") and callable(getattr(Api, name))}
     assert public == set(PUBLIC_NAMES)  # 公開は、PUBLIC_NAMES のとおりだけ（AI の部品は _ で始まる）
     assert "approve" not in " ".join(name for name in PUBLIC_NAMES if name.startswith("ai_"))  # 承認だけを通す口は無い（ai_answer の照合を通る）
@@ -301,8 +301,8 @@ def test_shutting_down_the_app_cancels_every_tab(world):
     w.wait_event("ai_ask", 1)
     assert w.api.ai_start(second, "2")["ok"]
     w.wait_event("ai_ask", 2)
+    pane1, pane2 = w.api._ai.pane(first), w.api._ai.pane(second)  # 閉じた接続の欄は、作業が止まった後に捨てるので、先に持っておく
     w.api._shutdown()
-    pane1, pane2 = w.api._ai.pane(first), w.api._ai.pane(second)
     pane1.join(10)
     pane2.join(10)
     assert pane1.running is False and pane2.running is False

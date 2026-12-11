@@ -171,6 +171,10 @@ def test_a_source_with_a_bad_line_range_or_a_mixed_form_is_refused(source: dict)
 # --- 上限ちょうどと超えたとき ---
 
 
+def texts(memo: InvestigationMemo) -> list[str]:
+    return [item.text for item in memo.commands]
+
+
 def base_with_two_old_commands() -> InvestigationMemo:
     memo = add_command(InvestigationMemo(), "a" * 300)
     return add_command(memo, "b" * 300)
@@ -187,16 +191,27 @@ def test_a_memo_of_exactly_8000_chars_loses_nothing():
     base, command = last_command_for(MEMO_LIMIT)
     memo = add_command(base, command)
     assert chars(memo) == MEMO_LIMIT
-    assert memo.commands == ("a" * 300, "b" * 300, command) and memo.omitted_commands == 0
+    assert texts(memo) == ["a" * 300, "b" * 300, command] and memo.omitted_commands == 0
+    assert not any(item.compact for item in memo.commands)
     assert "省いた印" not in render_memo(memo).text
 
 
-def test_a_memo_of_8001_chars_loses_exactly_the_oldest_command():
+def test_a_memo_of_8001_chars_first_drops_only_the_original_of_the_oldest_command():
+    # 2026-12-09：まず古いコマンドの原文を省く（コマンドの行は残る）。コマンドそのものはまだ省かない
     base, command = last_command_for(MEMO_LIMIT + 1)
     memo = add_command(base, command)
-    assert memo.commands == ("b" * 300, command) and memo.omitted_commands == 1
+    assert texts(memo) == ["a" * 300, "b" * 300, command] and memo.omitted_commands == 0
+    assert [item.compact for item in memo.commands] == [True, False, False]
     assert chars(memo) <= MEMO_LIMIT
-    assert "（省いた印：古いコマンドを 1 件省いた）" in render_memo(memo).text
+    assert "a" * 59 + "…（原文は省いた）" in render_memo(memo).text
+
+
+def test_when_every_old_original_is_dropped_the_oldest_command_goes_next():
+    base, command = last_command_for(MEMO_LIMIT + 500)  # 原文を2件省いても足りない（2件で462文字減る）
+    memo = add_command(base, command)
+    assert texts(memo) == ["b" * 300, command] and memo.omitted_commands == 1
+    assert chars(memo) <= MEMO_LIMIT
+    assert "（省いた印：古いコマンドを" in render_memo(memo).text
 
 
 # --- 省く順番 ---
@@ -221,7 +236,7 @@ def test_commands_go_first_oldest_first_and_facts_are_kept_while_commands_remain
     probe, _ = add_fact(memo, "z", CMD)
     size = 1 + MEMO_LIMIT + 150 - chars(probe)  # 150 文字超える。コマンド1件（103文字）では足りず、2件で収まる
     result, _ = add_fact(memo, "z" * size, CMD)
-    assert result.commands == ("z" * 100,) and result.omitted_commands == 2
+    assert texts(result) == ["z" * 100] and result.omitted_commands == 2
     assert result.omitted_fact_ids == () and len(result.facts) == 4
 
 
@@ -231,7 +246,7 @@ def test_when_the_commands_run_out_the_oldest_fact_that_is_not_a_basis_goes_next
     size = 1 + MEMO_LIMIT + 800 - chars(probe)  # コマンドを全部省いても足りず、事実を1件省く
     result, new_id = add_fact(memo, "z" * size, CMD)
     assert new_id == "F4"
-    assert result.commands == () and result.omitted_commands == 3
+    assert texts(result) == [] and result.omitted_commands == 3
     assert result.omitted_fact_ids == ("F2",)  # F1 は仮説の根拠なので残り、根拠でない古い方の F2 が先
     assert [f.id for f in result.facts] == ["F1", "F3", "F4"]
     assert chars(result) <= MEMO_LIMIT

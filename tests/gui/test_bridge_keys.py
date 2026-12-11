@@ -405,4 +405,4 @@ def test_the_settings_view_fails_when_the_file_cannot_be_read_so_the_screen_can_
 
 def test_the_two_new_doors_are_public():
     assert "input_action" in PUBLIC_NAMES and "comfort_save" in PUBLIC_NAMES
-    assert len(PUBLIC_NAMES) == 137
+    assert len(PUBLIC_NAMES) == 138

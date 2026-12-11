@@ -53,6 +53,8 @@ class Rig:
         self.threads: list[threading.Thread] = []
 
     def _notify(self, event: dict) -> None:
+        if event["type"] == "ai_ask":  # 画面の代わりに、描き終えた合図を返す（2026-12-09。合図の無い問いは答えにならない）。知らせを並べる前に返す
+            self.asker.drawn(event["id"])
         with self._lock:
             self.events.append(event)
 

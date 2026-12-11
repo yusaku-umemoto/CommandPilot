@@ -21,6 +21,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Final
@@ -121,6 +122,18 @@ _USB_SPEC: Final = re.compile(r"usb:([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4}):([A-Za-z0-
 
 _CONTROL: Final = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]")  # 制御文字と行の区切りの文字
 _SPACE: Final = re.compile(r"\s")
+# 見えない文字・表示の向きを変える文字（ゼロ幅・左右の向き・BOM）。見た目が同じ別の名前や、画面の並びを入れ替える名前を作れるので、新しく書くときは断る
+_INVISIBLE: Final = re.compile("[\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]")
+# 新しく書くとき（画面・取り込み・AI の登録）だけの長さの上限。読むときは見ない（今ある機器一覧を読めなくしない）
+MAX_NAME_CHARS: Final = 128  # 機器名・フォルダ名
+MAX_HOST_CHARS: Final = 255  # ホスト・プロンプトのホスト名・ユーザー名
+MAX_FOLDER_DEPTH: Final = 64  # フォルダの入れ子の深さ（これより深い一覧は読まない・書かない。再帰で落ちないため）
+MAX_SERIAL_SPEED: Final = 12_000_000  # シリアルの速度（bps）の上限
+MAX_KEEPALIVE_SECONDS: Final = 86_400  # キープアライブの上限（1日）
+MAX_NUMBER_DIGITS: Final = 12  # 表の文字を数にするときの桁数の上限（int() が桁数で落ちるのを防ぐ）
+# ホストに使えない文字（シェル・コマンドの区切りや引用）。-始まりと合わせて、ホストが ssh・telnet のオプションやコマンドに化けるのを防ぐ。新しく書くときだけ
+_HOST_FORBIDDEN: Final = re.compile("[;|&$`<>(){}\"'!*?\\\\]")
+_SERIAL_HOST_FORBIDDEN: Final = re.compile("[;|&$`<>\"']")  # シリアルのポート名は Windows の ``\\.\COM10`` の形があるので、\ は許す
 
 
 class FieldError(ValueError):
@@ -685,21 +698,35 @@ def _is_ip(text: str) -> bool:
 
 
 # ---- 欄の確認 ----
-def name_key(name: str) -> str:
-    """機器の名前の重なりを見る形（大文字小文字を区別しない。Mac ではログのファイル名が分かれないため）。"""
-    return name.strip().casefold()
+def name_key(name: str, *, normalize: bool = True) -> str:
+    """機器の名前の重なりを見る形（大文字小文字を区別しない。Mac ではログのファイル名が分かれないため）。
+    ``normalize`` が真なら NFC にそろえてから比べる（「が」の1文字と「か」＋濁点は、見た目が同じなので同じ名前）。
+    偽は、NFC にそろえる前の見方（すでに保存されている機器一覧を読むときだけ。読めなくならないように）。"""
+    text = name.strip()
+    return (unicodedata.normalize("NFC", text) if normalize else text).casefold()
 
 
 def _has_control(text: str) -> bool:
     return _CONTROL.search(text) is not None
 
 
-def check_device_name(value: str) -> str:
+def _check_strict_text(text: str, label: str, limit: int) -> None:
+    """新しく書くときだけの確かめ：見えない文字・向きを変える文字は不可、長さの上限。"""
+    if _INVISIBLE.search(text):
+        raise FieldError(f"{label}に、見えない文字・表示の向きを変える文字は使えません")
+    if len(text) > limit:
+        raise FieldError(f"{label}は {limit} 文字までにしてください")
+
+
+def check_device_name(value: str, *, strict: bool = False) -> str:
+    """機器名。``strict`` は新しく書くとき（画面・取り込み）：見えない文字・向きを変える文字と、長すぎる名前も断る。"""
     name = value.strip()
     if not name:
         raise FieldError("機器名は空にできません")
     if _has_control(name):
         raise FieldError("機器名に制御文字は使えません")
+    if strict:
+        _check_strict_text(name, "機器名", MAX_NAME_CHARS)
     return name
 
 
@@ -810,12 +837,20 @@ def parse_backspace_text(text: str) -> str:
     return check_backspace(text) if text.strip() else DEFAULT_BACKSPACE
 
 
-def check_host(kind: str, value: str) -> str:
+def check_host(kind: str, value: str, *, strict: bool = False) -> str:
+    """ホスト（シリアルはポート）。``strict`` は新しく書くとき：見えない文字・長すぎる値、``-`` で始まる値、``;`` ``|`` ``$`` などのコマンドの
+    区切り・引用の文字を含む値も断る（ssh・telnet のオプションやコマンドに化けないように。IPv6・ホスト名・COM ポート・``/dev/…`` は通る）。"""
     host = value.strip()
     if not host:
         raise FieldError("ホストは空にできません")
     if _has_control(host) or _SPACE.search(host):
         raise FieldError("ホストに空白・制御文字は使えません")
+    if strict:
+        _check_strict_text(host, "ホスト", MAX_HOST_CHARS)
+        if host.startswith("-"):
+            raise FieldError("ホストは - で始められません")
+        if (_SERIAL_HOST_FORBIDDEN if kind == KIND_SERIAL else _HOST_FORBIDDEN).search(host):
+            raise FieldError("ホストに ; | & $ などの記号（コマンドの区切り・引用の文字）は使えません")
     if kind != KIND_SERIAL:
         return host
     if host.startswith(USB_PREFIX):
@@ -838,24 +873,32 @@ def check_port(kind: str, value: int | None) -> int:
     if type(value) is not int:
         raise FieldError("ポートは整数にしてください")
     if kind == KIND_SERIAL:
-        if value < 1:
-            raise FieldError("シリアルの速度は 1 以上の整数にしてください")
+        if not 1 <= value <= MAX_SERIAL_SPEED:
+            raise FieldError(f"シリアルの速度は 1〜{MAX_SERIAL_SPEED} の整数にしてください")
     elif not 1 <= value <= MAX_NETWORK_PORT:
         raise FieldError(f"ポートは 1〜{MAX_NETWORK_PORT} にしてください")
     return value
 
 
-def parse_port_text(text: str) -> int | None:
-    """表の文字をポートの数にする（空は None）。数字以外は FieldError。"""
-    stripped = text.strip()
-    if not stripped:
-        return None
+def _digits_to_int(stripped: str, message: str, too_big: str) -> int:
+    """数字だけの文字を数にする。桁が多すぎるものは ``FieldError``（4300 桁を超えると ``int()`` が ``ValueError`` で落ちるため、先に桁数で断る）。"""
     if not (stripped.isascii() and stripped.isdigit()):
-        raise FieldError("ポートは整数にしてください")
+        raise FieldError(message)
+    if len(stripped.lstrip("0")) > MAX_NUMBER_DIGITS:
+        raise FieldError(too_big)
     return int(stripped)
 
 
-def check_username(value: str | None) -> str | None:
+def parse_port_text(text: str) -> int | None:
+    """表の文字をポートの数にする（空は None）。数字以外・大きすぎる数は FieldError。"""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    return _digits_to_int(stripped, "ポートは整数にしてください", "ポートの数が大きすぎます")
+
+
+def check_username(value: str | None, *, strict: bool = False) -> str | None:
+    """ユーザー名。``strict`` は新しく書くとき：見えない文字・向きを変える文字と、長すぎる値も断る。"""
     if value is None:
         return None
     name = value.strip()
@@ -863,6 +906,8 @@ def check_username(value: str | None) -> str | None:
         return None
     if _has_control(name):
         raise FieldError("ユーザー名に制御文字は使えません")
+    if strict:
+        _check_strict_text(name, "ユーザー名", MAX_HOST_CHARS)
     return name
 
 
@@ -911,9 +956,70 @@ def login_pattern_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(f"(?:{pattern})\\s*$", re.IGNORECASE)
 
 
+# 「どの行にも当たる形」を断るための、ふつうの行（機器の出力・プロンプト・バナーの例）。これらのどれかに当たる形は、パスワードを送る条件として広すぎる。
+# 本物のパスワードのプロンプト（``Password:`` など）は、これらのどれにも当たらない
+_ORDINARY_LINES: Final = (
+    "", " ", "   ", "a", "x", "1", "abc", "#", ">", "$", ":", "x:", "x#", "x>", "x$", "show version", "R1#", "R1> ", "Router(config)#",
+    "Router# ", "[user@host ~]$ ", "Last login: Mon Dec  9 10:00:00 2026 from 192.0.2.1", "Welcome to the router",
+    "Type help or '?' for help.", "Connection established.", "total 0",
+)
+_MAX_REPEAT_BOUND: Final = 1000  # {n,m} の回数の上限（ひどく大きい回数で重くしない）
+
+
+def _regex_children(op: object, arg: object) -> list[object]:
+    """正規表現を読んだ木の1つの項目から、中にある並び（部分の木）を取り出す。"""
+    name = str(op)
+    if name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+        return [arg[2]]  # type: ignore[index]
+    if name == "SUBPATTERN":
+        return [arg[-1]]  # type: ignore[index]
+    if name == "ATOMIC_GROUP":
+        return [arg]
+    if name == "BRANCH":
+        return list(arg[1])  # type: ignore[index]
+    if name in ("ASSERT", "ASSERT_NOT"):
+        return [arg[1]]  # type: ignore[index]
+    if name == "GROUPREF_EXISTS":
+        return [part for part in arg[1:] if part is not None]  # type: ignore[index]
+    return []
+
+
+def _is_repeat(op: object) -> bool:
+    return str(op) in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT")
+
+
+def _has_variable_part(items: object) -> bool:
+    """この並びの中に、回数が決まっていない繰り返し・重なる選択肢があるか（外側の繰り返しと組むと、組み合わせが爆発する）。"""
+    for op, arg in items:  # type: ignore[attr-defined]
+        if _is_repeat(op) and arg[0] != arg[1]:
+            return True
+        if str(op) == "BRANCH":
+            firsts = [repr(list(branch)[:1]) for branch in arg[1]]
+            if len(set(firsts)) != len(firsts) or any(not list(branch) for branch in arg[1]):
+                return True
+        if any(_has_variable_part(child) for child in _regex_children(op, arg)):
+            return True
+    return False
+
+
+def _risky_repeat(items: object) -> bool:
+    """入れ子の繰り返し（``(a+)+b`` など。当たらないときに何万倍も遅くなる）や、ひどく大きい回数の繰り返しがあるか。"""
+    for op, arg in items:  # type: ignore[attr-defined]
+        if _is_repeat(op):
+            low, high, body = arg
+            if high != low and high > 1 and _has_variable_part(body):
+                return True
+            if (high != re._constants.MAXREPEAT and high > _MAX_REPEAT_BOUND) or low > _MAX_REPEAT_BOUND:  # type: ignore[attr-defined]
+                return True
+        if any(_risky_repeat(child) for child in _regex_children(op, arg)):
+            return True
+    return False
+
+
 def check_login_pattern(value: object) -> str:
-    """プロンプトのパターン（正規表現）1つ。文字で、200 文字まで、制御文字なし、正規表現として読め、空の行・空白だけの行に当たらないこと
-    （「.*」のようにどの行にも当たる形を断る）。"""
+    """プロンプトのパターン（正規表現）1つ。文字で、200 文字まで、制御文字なし、正規表現として読め、
+    ふつうの行（空の行・``show version``・``R1#``・``Last login: …``・1文字の行など。``_ORDINARY_LINES``）に当たらないこと
+    （``.*``・``\\S``・``:`` のように、どの行でもパスワードを送ってしまう形を断る）。入れ子の繰り返し（``(a+)+b`` など。ReDoS）も断る。"""
     if not isinstance(value, str):
         raise FieldError("プロンプトのパターンは文字にしてください")
     if not value.strip():
@@ -924,10 +1030,22 @@ def check_login_pattern(value: object) -> str:
         raise FieldError("プロンプトのパターンに制御文字は使えません")
     try:
         compiled = login_pattern_regex(value)
-    except re.error:
+    except (re.error, RecursionError, OverflowError):
         raise FieldError("プロンプトのパターンが正規表現として読めません") from None
-    if any(compiled.search(blank) is not None for blank in ("", " ", "   ")):
-        raise FieldError("プロンプトのパターンが、空の行や空白だけの行にも当たります（どの行にも当たる形は使えません）")
+    if any(compiled.search(line) is not None for line in _ORDINARY_LINES):
+        raise FieldError(
+            "プロンプトのパターンが、ふつうの行（空の行・コマンド・プロンプト・バナーなど）にも当たります"
+            "（どの行にも当たる形は使えません。「Password:」のように、プロンプトの文字を書いてください）")
+    try:
+        from re import _parser  # noqa: PLC0415 - 標準ライブラリの正規表現を読む部分。無い版では入れ子の確かめだけを飛ばす
+
+        tree = _parser.parse(f"(?:{value[4:] if value.startswith('(?i)') else value})\\s*$", re.IGNORECASE)
+    except ImportError:
+        return value
+    except Exception:  # noqa: BLE001 - 読めた形だけが来るはずだが、読めなければ安全側で断る
+        raise FieldError("プロンプトのパターンが正規表現として読めません") from None
+    if _risky_repeat(tree):
+        raise FieldError("プロンプトのパターンに、入れ子の繰り返し（(a+)+ など）や大きすぎる回数があります（処理が極端に遅くなるので使えません）")
     return value
 
 
@@ -947,7 +1065,8 @@ def check_login_prompts(value: LoginPrompts) -> LoginPrompts:
     )
 
 
-def check_hostname(value: str | None) -> str | None:
+def check_hostname(value: str | None, *, strict: bool = False) -> str | None:
+    """プロンプトのホスト名。``strict`` は新しく書くとき：見えない文字・向きを変える文字と、長すぎる値も断る。"""
     if value is None:
         return None
     hostname = value.strip()
@@ -955,6 +1074,8 @@ def check_hostname(value: str | None) -> str | None:
         return None
     if _has_control(hostname) or _SPACE.search(hostname):
         raise FieldError("プロンプトのホスト名に空白・制御文字は使えません")
+    if strict:
+        _check_strict_text(hostname, "プロンプトのホスト名", MAX_HOST_CHARS)
     return hostname
 
 
@@ -1000,8 +1121,8 @@ def check_jump_hosts(kind: str, value: Sequence[object], own_name: str | None = 
 def check_keepalive(value: int) -> int:
     if type(value) is not int:
         raise FieldError("キープアライブは整数（秒。0 はなし）にしてください")
-    if value < 0:
-        raise FieldError("キープアライブは 0 以上の整数にしてください")
+    if not 0 <= value <= MAX_KEEPALIVE_SECONDS:
+        raise FieldError(f"キープアライブは 0〜{MAX_KEEPALIVE_SECONDS} の整数（秒）にしてください")
     return value
 
 
@@ -1028,9 +1149,7 @@ def parse_keepalive_text(text: str) -> int:
     stripped = text.strip()
     if not stripped:
         return DEFAULT_KEEPALIVE
-    if not (stripped.isascii() and stripped.isdigit()):
-        raise FieldError("キープアライブは 0 以上の整数（秒）にしてください")
-    return int(stripped)
+    return _digits_to_int(stripped, "キープアライブは 0 以上の整数（秒）にしてください", "キープアライブの秒が大きすぎます")
 
 
 def parse_bool_text(text: str, label: str) -> bool:
@@ -1143,9 +1262,7 @@ def _parse_small_int(text: str, label: str, default: int) -> int:
     stripped = text.strip()
     if not stripped:
         return default
-    if not (stripped.isascii() and stripped.isdigit()):
-        raise FieldError(f"{label} は整数にしてください")
-    return int(stripped)
+    return _digits_to_int(stripped, f"{label} は整数にしてください", f"{label} の数が大きすぎます")
 
 
 def parse_data_bits_text(text: str) -> int:
@@ -1170,7 +1287,8 @@ def parse_on_off_text(text: str, label: str) -> bool:
     raise FieldError(f"{label} は オン・オフ（on・off）のどちらかにしてください")
 
 
-def check_folder_name(value: str) -> str:
+def check_folder_name(value: str, *, strict: bool = False) -> str:
+    """フォルダの名前。``strict`` は新しく書くとき：``.``・``..``、見えない文字・向きを変える文字、長すぎる名前も断る。"""
     name = value.strip()
     if not name:
         raise FieldError("フォルダの名前は空にできません")
@@ -1178,14 +1296,23 @@ def check_folder_name(value: str) -> str:
         raise FieldError(f"フォルダの名前に {PATH_SEPARATOR} は使えません")
     if _has_control(name):
         raise FieldError("フォルダの名前に制御文字は使えません")
+    if strict:
+        if name in (".", ".."):
+            raise FieldError("フォルダの名前に . と .. は使えません")
+        _check_strict_text(name, "フォルダの名前", MAX_NAME_CHARS)
     return name
 
 
-def parse_folder_path(text: str) -> tuple[str, ...]:
-    """``東京/本社/コア`` を名前の並びにする。空の区切り（``東京//コア``・先頭や末尾の ``/``）は誤り。"""
+def parse_folder_path(text: str, *, strict: bool = False) -> tuple[str, ...]:
+    """``東京/本社/コア`` を名前の並びにする。空の区切り（``東京//コア``・先頭や末尾の ``/``）は誤り。``strict`` は ``check_folder_name`` と同じ。"""
     if not text.strip():
         raise FieldError("フォルダのパスは空にできません")
-    return tuple(check_folder_name(part) for part in text.split(PATH_SEPARATOR))
+    return tuple(check_folder_name(part, strict=strict) for part in text.split(PATH_SEPARATOR))
+
+
+def folder_name_key(name: str) -> str:
+    """兄弟のフォルダ名の重なりを見る形（機器名と同じ：大文字小文字を区別せず、NFC にそろえる）。"""
+    return name_key(name)
 
 
 def folder_text(path: Sequence[str]) -> str:
@@ -1204,17 +1331,27 @@ def check_profile_ids(ids: Sequence[object]) -> tuple[str, ...]:
     return tuple(str(item) for item in ids)
 
 
-def check_device_list(devices: DeviceList) -> None:
-    """一覧全体の整合：兄弟のフォルダ名が重ならない、機器のフォルダが木にある、機器の名前が重ならない。"""
+def check_device_list(devices: DeviceList, *, loading: bool = False) -> None:
+    """一覧全体の整合：兄弟のフォルダ名が重ならない（大文字小文字・NFC の違いは区別しない）、機器のフォルダが木にある、機器の名前が重ならない、
+    フォルダの入れ子が深すぎない。機器の欄（名前・ホスト・方式・ポート・ユーザー名・文字コード・プロンプトのホスト名・乗り込むときのオプション・
+    SSH・シリアルの欄など）も、devices.json を読むときと同じ確かめを通す（書いた直後に読めなくなる一覧を書かない）。
+    ``loading`` は devices.json を読むとき：フォルダ名の重なりを大文字小文字・NFC を区別せずに見る確かめだけは、前と同じ（完全に同じ名前だけ）にする
+    （すでに保存されている一覧を読めなくしないため）。"""
 
-    def siblings(nodes: list[Folder]) -> None:
+    def siblings(nodes: list[Folder], depth: int) -> None:
+        if depth > MAX_FOLDER_DEPTH:
+            raise FieldError(f"フォルダの入れ子が深すぎます（{MAX_FOLDER_DEPTH} 段まで）")
         names = [n.name for n in nodes]
-        if len(set(names)) != len(names):
-            raise FieldError("同じフォルダの中でフォルダの名前が重なっています")
+        keys = names if loading else [folder_name_key(name) for name in names]
+        if len(set(keys)) != len(keys):
+            raise FieldError("同じフォルダの中でフォルダの名前が重なっています（大文字小文字は区別しません）")
         for node in nodes:
-            siblings(node.children)
+            if not isinstance(node.name, str):
+                raise FieldError("フォルダの名前は文字にしてください")
+            check_folder_name(node.name)
+            siblings(node.children, depth + 1)
 
-    siblings(devices.roots)
+    siblings(devices.roots, 1)
 
     def folder_prompts(nodes: list[Folder]) -> None:
         for node in nodes:
@@ -1245,10 +1382,28 @@ def check_device_list(devices: DeviceList) -> None:
     for device in devices.devices:
         if devices.chain(device.folder) is None:
             raise FieldError("機器のフォルダが一覧にありません")
-        key = name_key(device.name)
+        key = name_key(device.name, normalize=not loading)
         if key in seen:
             raise FieldError("機器の名前が重なっています")
         seen.add(key)
+        # 読むときと同じ欄の確かめ（書く前にも通す）。方式を先に確かめる（ほかの欄が方式に頼るため）
+        for text in (device.name, device.host, device.kind, device.encoding):
+            if not isinstance(text, str):
+                raise FieldError("機器の名前・ホスト・接続方式・文字コードは文字にしてください")
+        check_device_name(device.name)
+        check_kind(device.kind)
+        check_host(device.kind, device.host)
+        check_port(device.kind, device.port)
+        for optional in (device.username, device.hostname):
+            if optional is not None and not isinstance(optional, str):
+                raise FieldError("ユーザー名・プロンプトのホスト名は文字か空にしてください")
+        check_username(device.username)
+        check_encoding(device.encoding)
+        check_hostname(device.hostname)
+        for part in device.folder:
+            check_folder_name(part)
+        check_hop_vrf(device.hop_vrf)
+        check_hop_source(device.hop_source)
         check_ssh_fields(device)
         check_serial_fields(device)
         check_enter(device.enter)

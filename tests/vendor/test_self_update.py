@@ -69,7 +69,16 @@ def test_every_name_of_the_source_is_still_there(name: str):
     source, copy = top_names(MATERIAL / f"{name}.py"), top_names(UPDATE / f"{name}.py")
     assert source <= copy, sorted(source - copy)
     if name != "errors":
-        assert copy == source, sorted(copy - source)
+        assert copy - ADDED_BY_COMMANDPILOT.get(name, set()) == source, sorted(copy - source)
+
+
+# CommandPilot が足した名前（写し元に無い。バグ調査の直し。vendor.toml の「直した点」に書く）
+ADDED_BY_COMMANDPILOT = {
+    "apply": {"PS", "_other_running_in", "_other_instance_running"},  # Mac で別の CommandPilot が動いている間は入れ替えない
+    "download": {"TOTAL_BASE_SECONDS", "MIN_BYTES_PER_SECOND", "deadline_seconds", "_WIN_RESERVED"},  # 全体の締め切り・Windows の予約名
+    "prepare": {"OWNER_PID_NAME", "_process_alive", "_owner_pids", "_owner_running",  # 掃除が動いている準備を消さない
+                "check_signed_version"},  # 2026-12-09：署名の後の一覧の名前の版で、古い版への巻き戻しを防ぐ
+}
 
 
 def test_verify_keeps_the_logic_of_the_source():

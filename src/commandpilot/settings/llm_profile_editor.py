@@ -283,6 +283,14 @@ def base_url_has_extras() -> str:
     return f"{FIELD_BASE_URL}に ? と # は書けません。{FIELD_QUERY}の欄に書いてください。{_NOT_SAVED}"
 
 
+def model_invalid(problem: str) -> str:
+    return f"モデル{problem}。{_NOT_SAVED}"
+
+
+def base_url_has_spaces() -> str:
+    return f"{FIELD_BASE_URL}に空白・タブ・改行・制御文字は書けません。{_NOT_SAVED}"
+
+
 def base_url_has_credentials() -> str:
     return f"{FIELD_BASE_URL}にユーザー名やパスワードは書けません（キーはOS の認証情報ストアに保存してください）。{_NOT_SAVED}"
 
@@ -895,7 +903,11 @@ def parse_input(inp: ProfileInput, checks: Checks = NO_CHECKS) -> dict[str, Any]
         return profile_name_empty()
     if inp.api_format not in API_FORMATS:
         return f"API の形式の選択が違います。{_NOT_SAVED}"
+    if (problem := llm_profiles.model_problem(inp.api_format, inp.model.strip())) is not None:
+        return model_invalid(problem)
     url = inp.base_url.strip()
+    if llm_profiles.has_unsafe_url_chars(url):
+        return base_url_has_spaces()
     if _has_url_extras(url):
         return base_url_has_extras()
     if _has_url_credentials(url):
@@ -958,7 +970,7 @@ def save_selected(path: Path, profile_id: str, inp: ProfileInput, checks: Checks
         return ProfileAction(False, send, profile_id)
     name = inp.name.strip()
     try:
-        with llm_profiles.PROFILES_LOCK:
+        with llm_profiles.profiles_locked(path):
             current = llm_profiles.load_profiles(path)
             other = _find(current, name)
             if other is not None and other.id != profile_id:
@@ -1005,7 +1017,7 @@ def save_as_new(path: Path, source_id: str, inp: ProfileInput, checks: Checks = 
         return ProfileAction(False, send, source_id)
     name = inp.name.strip()
     try:
-        with llm_profiles.PROFILES_LOCK:
+        with llm_profiles.profiles_locked(path):
             current = llm_profiles.load_profiles(path)
             if current is None and source_id != DEFAULT_PROFILE_ID:
                 return ProfileAction(False, profile_not_found(), source_id)
@@ -1047,7 +1059,7 @@ def add_new_profile(path: Path, template: str = DEFAULT_TEMPLATE) -> ProfileActi
             return template_profile_name(label, n)
 
     try:
-        with llm_profiles.PROFILES_LOCK:
+        with llm_profiles.profiles_locked(path):
             profiles = llm_profiles.ensure_saved(path)
             profile = llm_profiles.add_profile(
                 path,
@@ -1066,7 +1078,7 @@ def add_new_profile(path: Path, template: str = DEFAULT_TEMPLATE) -> ProfileActi
 def duplicate_selected(path: Path, profile_id: str) -> ProfileAction:
     """「複製」。「<名前> のコピー」で形式・モデル・接続先などを写す。キーと env_suffix は写さない。"""
     try:
-        with llm_profiles.PROFILES_LOCK:
+        with llm_profiles.profiles_locked(path):
             current = llm_profiles.load_profiles(path)
             if current is None and profile_id != DEFAULT_PROFILE_ID:
                 return ProfileAction(False, profile_not_found(), profile_id)
@@ -1091,7 +1103,7 @@ def delete_selected(
 ) -> ProfileAction:
     """「削除」（確認の後）。プロファイルを消し、そのキーもOS の認証情報ストアから消す。キーを消せなかったときは、その理由を添える。"""
     try:
-        with llm_profiles.PROFILES_LOCK:
+        with llm_profiles.profiles_locked(path):
             profiles = llm_profiles.load_profiles(path)
             if profiles is None or len(profiles.profiles) == 1:
                 return ProfileAction(False, profile_delete_last(), profile_id)
@@ -1114,7 +1126,7 @@ def delete_selected(
 def use_selected(path: Path, profile_id: str) -> ProfileAction:
     """［既定にする］。もう既定のものなら「既定です」と言うだけで書かない（保存の値 active は変えない）。"""
     try:
-        with llm_profiles.PROFILES_LOCK:
+        with llm_profiles.profiles_locked(path):
             profiles = llm_profiles.load_profiles(path)
             if profiles is None:
                 if profile_id != DEFAULT_PROFILE_ID:

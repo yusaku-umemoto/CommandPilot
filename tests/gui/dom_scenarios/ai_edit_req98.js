@@ -3,6 +3,7 @@
 // 確かめること：
 //  - 確かめの表（edit_table）：出てから 1 秒は押せない・人が実際に押した（動かした）ときだけ受ける・文字は textContent（機器名に <img onerror> を入れても要素にならない）・
 //    チェックを外すと select が送られる（行の番号と dest）・チェックが 0 なら［実行］は押せない・実行の答えは { action: 'run', rows, dest }・やめるは文字 cancel だけ。
+//    select が断られたら、チェックと移す先はカードが出たときの選択に戻る（決定者 2026-12-09）。
 //  - フォルダの候補（exclusive）は1つだけ選べる・移す先（親）を選び直すと select に dest が付く（作られたイベントは受けない）・問題（problem）があれば押せない。
 //  - 中身ごと消える表の注意・印・行の理由。
 //  - 戻すカード（undo_confirm）に戻す変更の行（lines）が出る。変更したことの知らせ（ai_app_changed）の［元に戻す］が ai_app_undo を1回だけ呼ぶ。
@@ -100,7 +101,8 @@ module.exports = async h => {
   close('e2');
   result.tableBasics = true;
 
-  // ---- チェックを外すと select が送られる（外した行は入らない）。0 のときは［実行］が押せない。答えが断られると問いは残る
+  // ---- チェックを外すと select が送られる（外した行は入らない）。答えが断られると問いは残り、選択はカードが出たときに戻る（決定者 2026-12-09）。
+  // 0 のときは［実行］が押せない（本体が出し直した、チェックが 0 のカードで見る）
   answerResult = { ok: false, code: 'too_soon', message: 'まだ答えられません' };
   h.receive(editAsk('e3'));
   await h.settle();
@@ -112,28 +114,32 @@ module.exports = async h => {
   a.equal(answers().length, before + 1);
   a.equal(lastAnswer(), JSON.stringify([PANE, 'e3', { action: 'select', rows: [0, 2], dest: null }, null]));
   result.selectOnUncheck = JSON.parse(lastAnswer());
-  boxes()[0].checked = false;
-  boxes()[0].dispatch('change', { trusted: true });
+  a.deepEqual(boxes().map(box => box.checked), [true, true, true]);   // 断られた：カードが出たときの選択に戻る
+  close('e3');
   await h.settle();
-  boxes()[2].checked = false;
-  boxes()[2].dispatch('change', { trusted: true });
+  const unchecked = [row(0, 'sw1', { checked: false }), row(1, EVIL, { checked: false }), row(2, 'sw3', { checked: false })];
+  h.receive(editAsk('e3b', { rows: unchecked }));   // 本体が出し直した、チェックが 0 のカード
   await h.settle();
+  h.advance(1000);
   a.deepEqual(boxes().map(box => box.checked), [false, false, false]);
   a.equal(buttonByText('3 台のホストを変更').disabled, true);   // 0 件は押せない
   const zero = answers().length;
   buttonByText('3 台のホストを変更').humanClick();
   await h.settle();
   a.equal(answers().length, zero);
-  boxes()[2].checked = true;
-  boxes()[2].dispatch('change', { trusted: true });
+  close('e3b');
   await h.settle();
+  h.receive(editAsk('e3c', { rows: [row(0, 'sw1', { checked: false }), row(1, EVIL, { checked: false }), row(2, 'sw3')] }));   // 3 行目だけを選んだカード
+  await h.settle();
+  h.advance(1000);
   a.equal(buttonByText('3 台のホストを変更').disabled, false);
   buttonByText('3 台のホストを変更').humanClick();
   await h.settle();
-  a.equal(lastAnswer(), JSON.stringify([PANE, 'e3', { action: 'run', rows: [2], dest: null }, null]));   // 外した行は入らない
+  a.equal(lastAnswer(), JSON.stringify([PANE, 'e3c', { action: 'run', rows: [2], dest: null }, null]));   // 外した行は入らない
   result.zeroDisabled = true;
-  close('e3');
+  close('e3c');
   await h.settle();
+  answerResult = { ok: true };   // ここからは選び直しを受ける（本体は、作り直したカードを新しい問いで出し直す）
 
   // ---- 行えない行（error）は選べない・理由が出る・印が出る・問題があれば押せない
   h.receive(editAsk('e4', {
@@ -171,13 +177,21 @@ module.exports = async h => {
   boxes()[0].dispatch('change', { trusted: true });
   await h.settle();
   a.equal(lastAnswer(), JSON.stringify([PANE, 'e5', { action: 'select', rows: [0], dest: null }, null]));
+  close('e5');
+  await h.settle();
+  h.receive(editAsk('e5b', {   // 本体が出し直した、1つめを選んだカード
+    op: 'delete_folder', title: 'フォルダの削除の確認', exclusive: true, whole_delete: true, run_label: 'フォルダ「東京」を中身ごと削除', notes: [],
+    rows: [row(0, 'フォルダ 東京', { lines: [], details: [], note: '' }), row(1, `フォルダ ${EVIL}`, { lines: [], details: [], note: '', checked: false })]
+  }));
+  await h.settle();
+  h.advance(1000);
+  a.deepEqual(boxes().map(box => box.checked), [true, false]);
   boxes()[1].checked = true;
   boxes()[1].dispatch('change', { trusted: true });
   await h.settle();
-  a.deepEqual(boxes().map(box => box.checked), [false, true]);   // 1つだけ
-  a.equal(lastAnswer(), JSON.stringify([PANE, 'e5', { action: 'select', rows: [1], dest: null }, null]));
+  a.equal(lastAnswer(), JSON.stringify([PANE, 'e5b', { action: 'select', rows: [1], dest: null }, null]));   // 1つだけ（前に選んだ行は外れる）
   result.exclusive = true;
-  close('e5');
+  close('e5b');
   await h.settle();
 
   // ---- 移す先（親）の選び直し：select に dest が付く。作られたイベントは受けない。選んだ後の［実行］の答えにも dest が付く
@@ -205,10 +219,19 @@ module.exports = async h => {
   a.equal(answers().length, destBefore + 1);
   a.equal(lastAnswer(), JSON.stringify([PANE, 'e6', { action: 'select', rows: [0, 1, 2], dest: 1 }, null]));
   result.destSelect = JSON.parse(lastAnswer());
+  close('e6');
+  await h.settle();
+  h.receive(editAsk('e6b', {   // 本体が出し直した、移す先を選んだカード
+    op: 'move_devices', title: '機器の移動の確認', dests: ['大阪', '東京/支社', EVIL], dest_label: '移す先のフォルダ', dest_chosen: 1, run_label: '3 台を移動',
+    rows: [row(0, 'sw1'), row(1, 'sw2'), row(2, 'sw3')]
+  }));
+  await h.settle();
+  h.advance(1000);
+  a.equal(askBox.querySelectorAll('select')[0].value, '1');
   buttonByText('3 台を移動').humanClick();
   await h.settle();
-  a.equal(lastAnswer(), JSON.stringify([PANE, 'e6', { action: 'run', rows: [0, 1, 2], dest: 1 }, null]));
-  close('e6');
+  a.equal(lastAnswer(), JSON.stringify([PANE, 'e6b', { action: 'run', rows: [0, 1, 2], dest: 1 }, null]));
+  close('e6b');
   await h.settle();
   answerResult = { ok: true };
 

@@ -50,9 +50,15 @@ def binding_hash(
     lines: Sequence[Classification],
     stage: ApprovalStage,
     unit: ApprovalUnit,
+    reply: str | None = None,
+    hop: str | None = None,
 ) -> str:
-    """承認に結び付ける中身のハッシュ。目印の番号は入れない。"""
-    body = {
+    """承認に結び付ける中身のハッシュ。目印の番号は入れない。
+
+    確認の質問への答え（``reply``）と乗り込みの行き先（``hop``）は、コマンドの並びに文字で足さず、別の欄に入れる（まとまりの行 ``reply:y`` などと
+    取り違えないため）。どちらも無いときの値は今までと同じ。
+    """
+    body: dict[str, object] = {
         "v": HASH_VERSION,
         "device": name_key(device),
         "hostname": hostname,
@@ -61,6 +67,10 @@ def binding_hash(
         "stage": stage.value,
         "unit": unit.value,
     }
+    if reply is not None:
+        body["reply"] = reply
+    if hop is not None:
+        body["hop"] = hop
     text = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

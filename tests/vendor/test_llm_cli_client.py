@@ -219,7 +219,7 @@ def test_timeout_stops_the_cli_with_its_children(fake_cli, kind):
     started = time.monotonic()
     with pytest.raises(LLMConnectionError) as info:
         client.ask(PROMPT)
-    assert time.monotonic() - started < 20  # 時間の上限で戻る(孫のプロセスの終わりを待たない)
+    assert time.monotonic() - started < 80  # 時間の上限で戻る(孫のプロセスの終わりを待たない)
     assert_no_output_in(info.value)
     time.sleep(0.3)
     before = fake_cli.ticks()

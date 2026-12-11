@@ -40,7 +40,7 @@ MAX_USER_FILE_BYTES = 512 * 1024
 VERSION = 1
 
 ENTRY_KEYS = frozenset(
-    {"command", "subcommand", "value_options", "with_any", "without", "unless_all", "only_options", "args_any", "args_all", "args_none",
+    {"command", "subcommand", "value_options", "flags", "with_any", "without", "unless_all", "only_options", "args_any", "args_all", "args_none",
      "max_args", "min_args", "check", "note", "example", "when"}
 )
 WHEN_VALUES = ("always", "touches_management")
@@ -172,7 +172,7 @@ def _parse_entry(raw: Any, location: str, errs: _Errors, *, source: str, section
         texts = _strings([value] if isinstance(value, str) else value, f"{here} の subcommand", errs)
         subcommands = tuple(parse_subcommand(text) for text in texts)
     lists: dict[str, tuple[str, ...]] = {}
-    for key in ("value_options", "with_any", "without", "only_options"):
+    for key in ("value_options", "flags", "with_any", "without", "only_options"):
         if key in raw:
             lists[key] = _strings(raw[key], f"{here} の {key}", errs, prefix_dash=True, allow_empty=key == "only_options")
     unless_all: tuple[tuple[str, ...], ...] = ()
@@ -237,6 +237,7 @@ def _parse_entry(raw: Any, location: str, errs: _Errors, *, source: str, section
         commands=commands,
         subcommands=subcommands,
         value_options=lists.get("value_options", ()),
+        flags=lists.get("flags", ()),
         with_any=lists.get("with_any", ()),
         without=lists.get("without", ()),
         unless_all=unless_all,

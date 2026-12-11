@@ -472,7 +472,7 @@ def test_a_memo_over_8000_chars_is_refused_before_anything_is_sent_with_exit_cod
 def test_a_memo_of_exactly_8000_chars_is_accepted(tmp_path: Path):
     input_data, answer = case_pair(CASE_NAMES[0])
     memo = InvestigationMemo.model_validate(input_data["memo"])
-    probe = memo.model_copy(update={"commands": ("c",)})
+    probe = InvestigationMemo.model_validate({**memo.model_dump(), "commands": ["c"]})
     command = "c" * (1 + MEMO_LIMIT - render_memo(probe).chars)
     input_data["memo"]["commands"] = [command]
     assert render_memo(InvestigationMemo.model_validate(input_data["memo"])).chars == MEMO_LIMIT

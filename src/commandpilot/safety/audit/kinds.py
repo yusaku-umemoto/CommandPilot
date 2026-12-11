@@ -90,6 +90,9 @@ KINDS: Mapping[str, KindSpec] = {
     "config_exported": KindSpec(frozenset({GUI, CLI}), {"file": TEXT, "contents": VALUE, "encrypted": BOOL_OR_NULL}, {}),
     "config_imported": KindSpec(frozenset({GUI, CLI}), {"file": TEXT, "contents": VALUE, "encrypted": BOOL_OR_NULL},
                                 {"backup": TEXT_OR_NULL}),
+    # 機器一覧（TSV・CSV・Excel・台帳）の取り込み：足した機器の数・作ったフォルダの数・変えた既存の機器の数（今は常に 0。取り込みは既存の機器を変えない）・
+    # 中身が同じで飛ばした数。機器の名前は device_placed が1台ずつ残す。ファイルの中身・パスワードは残さない。入口（gui・cli）は actor に入る
+    "devices_imported": KindSpec(frozenset({GUI, CLI}), {"added": VALUE, "changed": VALUE, "folders_added": VALUE, "skipped": VALUE}, {}),
     # REQ-33：設定の覚え方（①persistent・②file・③memory）。モードを変えたこと（手元を消したか・②のファイルの名前）、②で前回のファイルを読んだこと、
     # ②でファイルへ書き戻した（書き出した）こと。ファイルは名前だけ（場所は入れない）。中身・合言葉は残さない。画面と CLI から書ける
     "storage_mode_changed": KindSpec(frozenset({GUI, CLI}), {"before": TEXT, "after": TEXT, "local_removed": BOOL_OR_NULL},

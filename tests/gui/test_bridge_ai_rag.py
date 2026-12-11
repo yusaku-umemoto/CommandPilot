@@ -97,7 +97,7 @@ def test_the_doors_are_the_decided_ones_and_the_old_project_doors_are_gone():
         assert name in PUBLIC_NAMES and callable(getattr(Api, name)), name
     for gone in ("ai_attach_add", "ai_project_cases", "ai_project_choose_cli", "ai_project_index", "ai_project_search", "ai_project_use", "ai_project_remove"):
         assert gone not in PUBLIC_NAMES and not hasattr(Api, gone), gone
-    assert len(PUBLIC_NAMES) == 137 and len(set(PUBLIC_NAMES)) == 137
+    assert len(PUBLIC_NAMES) == 138 and len(set(PUBLIC_NAMES)) == 138
     assert "rag" in inspect.signature(Api.ai_start).parameters  # 「PartsPilot-RAG」のチェック
     assert list(inspect.signature(Api.rag_cases).parameters) == ["self"] and list(inspect.signature(Api.rag_index).parameters) == ["self", "case"]
 
